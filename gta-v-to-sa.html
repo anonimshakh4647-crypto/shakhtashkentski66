@@ -8004,6 +8004,21 @@ function wnScan(bytes){
   const m0=measured[0];
   return{err:'',kind:tg.kind,ctx:tg.ctx,count:measured.length,diam:m0.R*2,width:m0.W,rRim:m0.rRim,rBar:m0.rBar,uOutLip:m0.uOutLip,uInEdge:m0.uInEdge,method:m0.method,hasPriorNeon:measured.some(m=>m.hasPriorNeon),measured,list:tg.list,bytes};
 }
+/* Geometriyaning material ro'yxati: har material indeksi uchun asl MATERIAL chunk (havolali takrorlar ham) */
+function geomMatChunks(gc){
+  const ml=gc&&child(gc,T.MATLIST);if(!ml)return null;
+  const st=child(ml,T.STRUCT);if(!st||st.data.length<4)return null;
+  const dv=dvOf(st.data),n=dv.getUint32(0,true),mats=childs(ml,T.MATERIAL),out=[];let k=0;
+  for(let i=0;i<n;i++){const r=dv.getInt32(4+i*4,true);out.push(r<0?(mats[k++]||null):(out[r]||null));}
+  return out;
+}
+/* Yangi geometriyada saqlangan (keepIdx tartibidagi) materiallar o'rniga asl chunklarni qo'yadi -- ambient/specular/MatFX/plaginlar o'zgarmaydi */
+function wnKeepMats(newG,oldG,keepIdx){
+  const oc=geomMatChunks(oldG),ml=child(newG,T.MATLIST);if(!oc||!ml)return 0;
+  const mats=childs(ml,T.MATERIAL);let n=0;
+  keepIdx.forEach((oi,j)=>{const src=oc[oi],dst=mats[j];if(!src||!dst)return;const ci=ml.children.indexOf(dst);if(ci>=0){ml.children[ci]=cloneChunk(src);n++;}});
+  return n;
+}
 /* Asl g'ildiraklarga neon halqa (tashqari + ichki) va ichki baraban LED diodlarini o'rnatish */
 function wnApply(bytes,opt){
   opt=opt||{};
@@ -8127,6 +8142,7 @@ function wnApply(bytes,opt){
     const outTris=new Uint16Array(baseNT*4+built.aTris.length);outTris.set(baseTris);outTris.set(built.aTris,baseNT*4);
     const ex=child(ctx.G[targetGIdx],T.EXT),fc=ex&&child(ex,T.FX2D),fx2d=fc?fc.data:null;
     const oldG=ctx.G[targetGIdx],newG=buildGeometry({pos:outPos,nrm:outNrm,uv:outUv,day:outDay,night:outNight,tris:outTris,materials:built.newMats,fx2d},ver);
+    wnKeepMats(newG,oldG,[...matRemap.keys()]);   // asl materiallar (va boshqa qo'shimchalar) bayt-bayt saqlanadi
     const glIdx=ctx.gl.children.indexOf(oldG);if(glIdx>=0)ctx.gl.children[glIdx]=newG;
     ctx.G[targetGIdx]=newG;
     wheelsDone++;trisAdded+=built.aTris.length/4;
@@ -8470,6 +8486,7 @@ function wtApply(bytes,opt){
     const outTris=new Uint16Array(baseNT*4+aTris.length);outTris.set(baseTris);outTris.set(aTris,baseNT*4);
     const ex=child(ctx.G[targetGIdx],T.EXT),fc=ex&&child(ex,T.FX2D),fx2d=fc?fc.data:null;
     const oldG=ctx.G[targetGIdx],newG=buildGeometry({pos:outPos,nrm:outNrm,uv:outUv,day:outDay,night:outNight,tris:outTris,materials:newMats,fx2d},ver);
+    wnKeepMats(newG,oldG,[...matRemap.keys()]);   // neon halqa (ambient 14) va asl materiallar bayt-bayt saqlanadi -- yozuv qo'shilganda halqa o'chib qolmaydi
     const glIdx=ctx.gl.children.indexOf(oldG);if(glIdx>=0)ctx.gl.children[glIdx]=newG;
     ctx.G[targetGIdx]=newG;
     wheelsDone++;trisAdded+=aTris.length/4;
@@ -13709,7 +13726,7 @@ function hlApply(bytes,opt){
   return{dff:serialize(ctx.roots),report};
 }
 
-root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
+root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
 })(GV);
 /* ---- extension: DFF materials with textures list helper, RW 3.6 version constants ---- */
 (function(G){
