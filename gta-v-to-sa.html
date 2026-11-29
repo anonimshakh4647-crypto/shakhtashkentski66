@@ -4671,14 +4671,14 @@ function wheelTarget(bytes){
   const under=(f,re)=>{let a=f,n=0;while(a&&n++<64){if(re.test(a.name||''))return a;a=a.par;}return null;};
   const lodUp=f=>{let a=f,n=0;while(a&&n++<64){const nm=a.name||'';if(WH_LOD.test(nm)||WH_SKIP.test(nm))return true;a=a.par;}return false;};
   /* nishonlar: (1) «wheel» qismi; (2) wheel_*_dummy ostidagi modellar; (3) mototsikl: wheel_front / wheel_rear; (4) dummy bo'lmasa wheel_lf/rf/lb/rb/lr/rr; (5) nomida wheel/whl/koleso */
-  let kind='car',atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/^wheel$/i)})).filter(x=>x.R);
+  let kind='car',atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/^wheel$/i)||under(a.frame,/^itwh_w_(lf|rf|lb|rb|lm|rm)$/i)})).filter(x=>x.R);
   if(!atoms.length){kind='dummy';atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/wheel.*dummy/i)})).filter(x=>x.R);}
   if(!atoms.length){kind='bike';atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/^wheel_(front|rear)$/i)})).filter(x=>x.R);}
   if(!atoms.length){kind='dummy';atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/^wheel_([lr][fmrb]|fl|fr|rl|rr)(_ok)?$/i)})).filter(x=>x.R);}
   if(!atoms.length){kind='dummy';atoms=A.filter(a=>!lodUp(a.frame)).map(a=>({a,R:under(a.frame,/(wheel|whl|koleso)/i)})).filter(x=>x.R&&!/steer|dam|col|shadow/i.test(x.R.name||''));}
   if(!atoms.length)return{ctx,atoms:[],err:'Bu mashinada g‘ildirak («wheel» qismi, wheel_*_dummy ostida model yoki mototsiklda wheel_front / wheel_rear) topilmadi'};
   const T1=[];
-  for(const {a,R} of atoms){let g=null;try{g=decodeGeometry(G[a.geom],rwv);}catch(e){}if(!g||g.native||!g.pos||!g.nV)continue;
+  for(const {a,R} of atoms){let g=null;try{g=decodeGeometry(G[a.geom],rwv);}catch(e){}if(!g||g.native||!g.pos||!g.nV||whIsStub(g))continue;
     if(g.tris&&g.nTri){const q=whCompact(g);if(q&&q.nV&&q.nTri)g=q;}   // o'lcham faqat ishlatilgan vertexlar bo'yicha
     T1.push({a,R,g,W:fWorld(a.frame)});}
   if(!T1.length)return{ctx,atoms:atoms.map(x=>x.a),err:'Mashinaning g‘ildirak geometriyasini o‘qib bo‘lmadi'};
@@ -4906,6 +4906,115 @@ function wheelApply(carBytes,srcBytes,opt){
   const usedTex=[...new Set(mats.map(m=>(m.tex||'').toLowerCase()).filter(Boolean))].map(t=>rename.get(t)||t);
   return{dff:serialize(ctx.roots),report:{tris:tris.length/4,verts:nV,mats:mats.length,parts:S.parts.length,mode:S.mode,axle:'XYZ'[S.axle],flip,auto,pick:S.pick,cands:S.cands.length,targets:done.size,wheels,shine:hasFx,sepCal:calCount>0,calCount,origStripped,
     oldDiam:TG.diam,oldWidth:TG.width,newDiam:first?first.newDiam:0,newWidth:first?first.newWidth:0,srcDiam:Dn,srcWidth:Wn,oldTris:TG.tris,tex:usedTex,warn:S.warn}};
+}
+/* ===========================================================================================
+ * OLD VA ORQA G'ILDIRAKLAR ALOHIDA (2 ta old + 2 ta orqa -- har xil balon)
+ * O'yin (CVehicleModelInfo::PreprocessHierarchy) wheel_rf_dummy dagi BIRINCHI atomicni "asosiy g'ildirak" deb olib, uni qolgan
+ * g'ildirak dummylariga nusxalaydi; dummy larning o'z ichidagi atomiclar ham chiziladi va g'ildirak bilan birga aylanadi.
+ * Shu sababli: wheel_rf_dummy ga to'g'ridan-to'g'ri ko'rinmas «stub» (asosiy) qo'yiladi -- nusxalari ham ko'rinmaydi; har bir
+ * g'ildirak dummy siga o'z balon modeli (old -- old balon, orqa -- orqa balon) alohida atomic bo'lib qo'yiladi.
+ * Dummy larning burilishi o'yindagidek qilinadi (o'ng -- I, chap -- Z atrofida 180°): o'yin dummy burilishini har kadrda qayta yozadi.
+ * =========================================================================================== */
+const WS_STUB_EPS=0.0004;
+function whIsStub(g){
+  if(!g||!g.pos||g.nTri>2||g.nV>6)return false;
+  let e=0;for(let i=0;i<g.nV;i++)for(let c=0;c<3;c++)e=Math.max(e,Math.abs(g.pos[i*3+c]));
+  return e<0.005;
+}
+function wsAxle(f){
+  let a=f,n=0;
+  while(a&&n++<64){const nm=(a.name||'').toLowerCase();
+    const m=/^wheel_([lr])([fbm])_dummy$/.exec(nm);if(m)return{side:m[1],ax:m[2]==='f'?'F':'R',suf:m[1]+m[2],D:a};
+    if(nm==='wheel_front')return{ax:'F',suf:'front',D:a};if(nm==='wheel_rear')return{ax:'R',suf:'rear',D:a};
+    a=a.par;}
+  return null;
+}
+/* g'ildirak dummy larining burilishini o'yindagidek qilish (joyi o'zgarmaydi) */
+function whNormWheelDummies(bytes){
+  const ctx=dffCtx(bytes);let n=0;
+  for(const f of ctx.F){const m=/^wheel_([lr])[fbm]_dummy$/i.exec(f.name||'');if(!m)continue;
+    const R=m[1].toLowerCase()==='l'?[-1,0,0,0,-1,0,0,0,1]:[1,0,0,0,1,0,0,0,1];
+    if(f.r.some((v,i)=>Math.abs(v-R[i])>1e-5)){f.r=R.slice();f.dirty=true;n++;}}
+  if(!n)return{dff:bytes,changed:0};
+  anWriteFrames(ctx,ctx.F);
+  return{dff:serialize(ctx.roots),changed:n};
+}
+/* yangi freymlar + atomiclar (mavjud geometriya indeksiga yoki yangi geometriya bo'lagiga) */
+function wsCommit(ctx,tail,ents){
+  const {F,A,ver}=ctx,idx=anWriteFrames(ctx,F.concat(tail));
+  for(const a of A){const fi=idx.get(a.frame);if(fi!==a.fi){const d=new Uint8Array(a.st.data);dvOf(d).setUint32(0,fi,true);a.st.data=d;a.fi=fi;}}
+  for(const e of ents){if(e.g){e.gi=ctx.G.length;ctx.gl.children.push(e.g);ctx.G.push(e.g);}}
+  const gd=new Uint8Array(ctx.gst.data);dvOf(gd).setUint32(0,ctx.G.length,true);ctx.gst.data=gd;
+  if(!ents.length)return idx;
+  const mk=e=>{const c=atomicChunk(idx.get(e.f),e.gi,ver,false),st=child(c,T.STRUCT),d=new Uint8Array(st.data);
+    dvOf(d).setUint32(8,e.flags==null?5:e.flags,true);st.data=d;
+    if(e.ext){const i=c.children.findIndex(k=>k.type===T.EXT);if(i>=0)c.children[i]=cloneChunk(e.ext);}
+    return c;};
+  const clump=ctx.clump,cst=child(clump,T.STRUCT);let last=-1;clump.children.forEach((k,i)=>{if(k.type===T.ATOMIC)last=i;});
+  if(last<0)throw new Error('atomic yo‘q');
+  clump.children.splice(last+1,0,...ents.map(mk));
+  const cd=new Uint8Array(cst.data);dvOf(cd).setUint32(0,dvOf(cd).getUint32(0,true)+ents.length,true);cst.data=cd;
+  return idx;
+}
+const wsAtomFlags=a=>dvOf(a.st.data).getUint32(8,true);
+/* opt: {front:{...wheelApply opt}, rear:{...wheelApply opt, rename}} */
+function wheelSplitApply(carBytes,srcF,srcR,optF,optR){
+  optF=optF||{};optR=optR||{};
+  const nd=whNormWheelDummies(carBytes);carBytes=nd.dff;
+  const TG0=wheelTarget(carBytes);if(TG0.err)throw new Error(TG0.err);
+  const kind=TG0.kind;
+  const rF=wheelApply(carBytes,srcF,optF),rR=wheelApply(carBytes,srcR,optR);
+  const ctx=dffCtx(rF.dff),ctxR=dffCtx(rR.dff),ver=ctx.ver;
+  if(ctx.A.length!==ctxR.A.length&&kind!=='car'){/* tuzilmasi farq qilsa ham nom bo'yicha topamiz */}
+  const TGF=wheelTarget(rF.dff),TGR=wheelTarget(rR.dff);
+  if(TGF.err||TGR.err)throw new Error(TGF.err||TGR.err);
+  const ixF=TGF.list.map(t=>TGF.ctx.A.indexOf(t.a)),ixR=TGR.list.map(t=>TGR.ctx.A.indexOf(t.a));
+  const addG=gc=>{const c=cloneChunk(gc);ctx.gl.children.push(c);ctx.G.push(c);return ctx.G.length-1;};
+  const setGeom=(a,gi)=>{const d=new Uint8Array(a.st.data);dvOf(d).setUint32(4,gi,true);a.st.data=d;a.geom=gi;};
+  const tail=[],ents=[],drop=new Set();let explicit=0,replaced=0,stub=false;
+  const byName=nm=>ctx.F.find(f=>(f.name||'').toLowerCase()===nm);
+  if(kind==='car'){
+    // asosiy «wheel» atomic (old balon) -- birinchi nishon; orqa balon -- orqa natijadagi xuddi shu atomic geometriyasi
+    const iMain=ixF[0],aF=ctx.A[iMain],aR=ctxR.A[ixR[0]];
+    if(!aF||!aR)throw new Error('Asosiy «wheel» atomic topilmadi');
+    const gF=aF.geom,gR=addG(ctxR.G[aR.geom]);
+    const extF=child(aF.chunk,T.EXT),extR=child(aR.chunk,T.EXT),flF=wsAtomFlags(aF),flR=wsAtomFlags(aR);
+    for(const f of ctx.F){const m=/^wheel_([lr])([fbm])_dummy$/i.exec(f.name||'');if(!m)continue;
+      const suf=(m[1]+m[2]).toLowerCase();if(suf==='rf')continue;
+      const front=m[2].toLowerCase()==='f',nm='itwh_w_'+suf;
+      let fr=ctx.F.find(x=>x.name===nm&&x.par===f)||tail.find(x=>x.name===nm);
+      if(!fr){fr=anNewFrame(nm,f,[1,0,0,0,1,0,0,0,1],[0,0,0],ver);tail.push(fr);}
+      ents.push({f:fr,gi:front?gF:gR,ext:front?extF:extR,flags:front?flF:flR});explicit++;}
+  }else{
+    // har bir dummy da o'z modeli bor: orqa (va mototsiklda wheel_rear) atomiclari orqa balon geometriyasini oladi
+    for(let k=0;k<TGF.list.length;k++){const i=ixF[k],a=ctx.A[i];const ax=wsAxle(a.frame);if(!ax||ax.ax!=='R')continue;
+      const aR=ctxR.A[i]&&ctxR.A[i].frame&&ctxR.A[i].frame.name===a.frame.name?ctxR.A[i]:ctxR.A.find((x,j)=>ixR.includes(j)&&x.frame.name===a.frame.name);
+      if(!aR)continue;setGeom(a,addG(ctxR.G[aR.geom]));replaced++;}
+  }
+  if(kind!=='bike'){
+    // ko'rinmas asosiy (stub) -- wheel_rf_dummy ning O'ZIGA; u yerdagi boshqa atomiclar bola freymga o'tkaziladi (o'yin birinchi atomicni oladi)
+    const RF=byName('wheel_rf_dummy');
+    if(RF){
+      const direct=ctx.A.filter(a=>a.frame===RF);
+      if(direct.length){let fr=tail.find(x=>x.name==='itwh_w_rf');if(!fr){fr=anNewFrame('itwh_w_rf',RF,[1,0,0,0,1,0,0,0,1],[0,0,0],ver);tail.push(fr);}for(const a of direct)a.frame=fr;}
+      const e=WS_STUB_EPS,sg=buildGeometry({pos:new Float32Array([0,0,0,0,e,0,0,0,e]),nrm:new Float32Array([1,0,0,1,0,0,1,0,0]),uv:new Float32Array(6),day:null,night:null,
+        tris:new Uint16Array([0,1,2,0]),materials:[{color:[0,0,0,255],tex:'',mask:''}],fx2d:null},ver);
+      ents.push({f:RF,g:sg,flags:5});stub=true;
+    }
+  }
+  // orqa tormoz supportlari (itwh_cal_lb/rb/lm/rm): orqa balon o'lchamidagisi
+  const calR=new Map();ctxR.A.forEach(a=>{const m=/^itwh_cal_(lb|rb|lm|rm)$/i.exec(a.frame.name||'');if(m)calR.set(m[1].toLowerCase(),a);});
+  const calF=new Map();ctx.A.forEach((a,i)=>{const m=/^itwh_cal_(lb|rb|lm|rm)$/i.exec(a.frame.name||'');if(m)calF.set(m[1].toLowerCase(),{a,i});});
+  for(const [suf,o] of calF){const aR=calR.get(suf);if(aR)setGeom(o.a,addG(ctxR.G[aR.geom]));else drop.add(o.i);}
+  for(const [suf,aR] of calR){if(calF.has(suf))continue;
+    const fR=aR.frame,par=fR.par&&byName((fR.par.name||'').toLowerCase());if(!par)continue;
+    const fr=anNewFrame(fR.name,par,fR.r,fR.p,ver);tail.push(fr);
+    ents.push({g:cloneChunk(ctxR.G[aR.geom]),f:fr,ext:child(aR.chunk,T.EXT),flags:wsAtomFlags(aR)});}
+  wsCommit(ctx,tail,ents);
+  let out=serialize(ctx.roots);
+  if(drop.size)out=removeAtomics(out,drop).dff;
+  return{dff:out,report:{kind,front:rF.report,rear:rR.report,explicit,replaced,stub,dummiesNormalized:nd.changed,calDropped:drop.size,
+    newDiamF:rF.report.newDiam,newDiamR:rR.report.newDiam,newWidthF:rF.report.newWidth,newWidthR:rR.report.newWidth,oldDiam:rF.report.oldDiam}};
 }
 /* Asl mashina g'ildiraklaridan yaltirashni (MatFX / Reflection / Specular) olib tashlash */
 function wheelStripShine(carBytes){
@@ -5987,8 +6096,8 @@ const GOLD_STYLES=[
   {id:'damask',    nm:'Naqshli Oyna Tilla (Damask)', pure:false, mc:[255,180,12],  g:[228,166,30],  d:[56,28,8],  m:[164,104,18], h:[255,234,148], sh:'pat',     ek:'gold'},
 ];
 const GOLD_SHINES={
-  dx3:    {lbl:'🌟 SA_DirectX 3.0 / ENB 24K Oltin Xrom (tavsiya)',            env:1.0, refl:0.95, spec:1.0, sx:1.00, amb:0.55, dif:0.85, prelitVal:205},
-  dx3deep:{lbl:'🔥 SA_DirectX 3.0 Chuqur Xrom (kuchliroq aks kontrasti)',     env:1.0, refl:0.95, spec:1.0, sx:1.00, amb:0.35, dif:0.65, prelitVal:165},
+  dx3:    {lbl:'🌟 SA_DirectX 3.0 / ENB 24K Oyna-Xrom (aks kuzovga «pishiriladi» — tavsiya)', env:0.6, refl:0.80, spec:1.0, sx:1.00, amb:0.80, dif:0.90, prelitVal:232, bake:true},
+  dx3deep:{lbl:'🔥 SA_DirectX 3.0 Chuqur Oyna-Xrom (kuchliroq kontrast, «pishirilgan» aks)',   env:0.75,refl:0.90, spec:1.0, sx:1.00, amb:0.62, dif:0.80, prelitVal:205, bake:true},
   vanilla:{lbl:'💎 Oddiy GTA SA / Mobil 24K Xrom (ENB siz, to‘q asos)',       env:1.0, refl:0.95, spec:1.0, sx:0.85, amb:0.14, dif:0.28, prelit:0.16},
   pat:    {lbl:'✨ Naqshli Xrom Tilla (SA_DirectX + Oddiy)',                   env:1.0, refl:0.92, spec:1.0, sx:0.95, amb:0.65, dif:0.90, prelitVal:205},
   satin:  {lbl:'Satin (mayin metallik tilla)',                                env:0.75,refl:0.48, spec:0.8, sx:1.00, amb:0.70, dif:0.90, prelitVal:215},
@@ -6042,6 +6151,47 @@ function goldEnvTex(kind,bright){
     }
   }
   const t={name:pal.nm,rgba:o,w:W,h:W};GOLD_TEX_CACHE.set(ck,t);return t;
+}
+/* SA_DirectX 3.0 / ENB uchun «pishirilgan» oyna-xrom teksturasi (v -- qaytgan nurning tik burchagi, u -- yon siljish):
+ * tepa -- oqish osmon, ufqdan yuqorida -- to'q shahar siluetlari, ufq -- keskin oq chiziq, pastda -- to'q yer va ingichka tilla/oq chiziqlar. */
+function goldBakeTex(kind,bright){
+  kind=GOLD_ENV_PAL[kind]?kind:'gold';
+  const br=Math.max(0.75,Math.min(1.25,+bright||1)),ck='bake2_'+kind+'_'+Math.round(br*100);if(GOLD_TEX_CACHE.has(ck))return GOLD_TEX_CACHE.get(ck);
+  const pal=GOLD_ENV_PAL[kind],{g,h,alt,liquid,stealth}=pal,W=256,o=new Uint8Array(W*W*4);
+  const cl=v=>Math.max(0,Math.min(255,Math.round(v*br))),ss=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+  const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+  const hsh=n=>{const v=Math.sin(n*127.1+311.7)*43758.5453;return v-Math.floor(v);};
+  const dk=stealth?[14,9,3]:[Math.round(g[0]*0.16),Math.round(g[1]*0.11),Math.round(g[2]*0.08)],md=mix(dk,g,0.55),px=1/W;
+  // shahar siluetlari: turli kenglikdagi binolar (u bo'ylab), balandligi tasodifiy, ba'zilari baland minora
+  const skyline=u=>{let x=0,i=0;while(i<200){const wdt=0.018+hsh(i*3.1)*0.05;if(u<x+wdt)break;x+=wdt;i++;}
+    const hgt=0.06+hsh(i*7.7)*0.16+(hsh(i*1.3)>0.86?0.12:0);return -0.035-hgt;};
+  for(let y=0;y<W;y++){const hy=(y+0.5)/W*2-1;
+    for(let x=0;x<W;x++){const u=(x+0.5)/W;let c;
+      if(hy<-0.035){
+        // osmon: tepada oqish, pastga qarab tilla; ingichka bulut chiziqlari
+        // tilla osmon: zenitda och tilla, ufqqa yaqin to'yingan tilla; quyosh chaqnashi va bulut chiziqlari (oq emas -- tilla rangida qoladi)
+        const t=(hy+1)/0.965;c=mix(mix(g,h,liquid?0.40:0.30),g,ss(0.0,1.0,t));
+        const glare=Math.exp(-Math.pow((hy+0.72+0.04*Math.sin(u*7.0))*9,2))*0.55;c=mix(c,h,glare);
+        const cloud=Math.exp(-Math.pow((hy+0.40+0.05*Math.sin(u*9.0))*18,2))*0.30;c=mix(c,mix(g,h,0.6),cloud);
+        const shade=Math.exp(-Math.pow((hy+0.22)*10,2))*0.22;c=mix(c,md,shade);
+        // binolar (silliq chegara -- tishsiz)
+        const top=skyline(u),b=ss(top-1.5*px*2,top+1.5*px*2,hy);
+        let bc=mix(dk,md,0.18+0.25*hsh(Math.floor(u*60)));
+        const win=(Math.sin(u*W*0.9)>0.6&&Math.sin(hy*W*0.55)>0.55)?0.35:0;bc=mix(bc,g,win);
+        c=mix(c,bc,b*(stealth?0.95:0.88));
+      }else{
+        // ufq: keskin oq chiziq, keyin to'q yer, ingichka tilla va oq chiziqlar
+        const hor=Math.exp(-Math.pow((hy+0.005)/0.022,2));
+        const t=hy;
+        c=mix(dk,md,ss(0.10,0.30,t)*(1-ss(0.62,0.95,t)));
+        c=mix(c,g,Math.exp(-Math.pow((t-0.40)/0.07,2))*0.85);
+        c=mix(c,h,Math.exp(-Math.pow((t-0.27)/0.012,2))*0.9);
+        c=mix(c,g,Math.exp(-Math.pow((t-0.72)/0.05,2))*0.5);
+        c=mix(c,h,hor);
+      }
+      if(alt){const ka=Math.max(0,Math.min(1,0.5+0.5*Math.sin(u*6+hy*3.5)))*0.45;c=mix(c,mix(c,alt,0.6),ka);}
+      const i=(y*W+x)*4;o[i]=cl(c[0]);o[i+1]=cl(c[1]);o[i+2]=cl(c[2]);o[i+3]=255;}}
+  const t={name:(pal.nm+'b').slice(0,31),rgba:o,w:W,h:W};GOLD_TEX_CACHE.set(ck,t);return t;
 }
 /* Naqshli uslublar (brushed, flake, carbon, honey, damask) uchun to'q kontrastli tri-planar diffuz tekstura */
 function goldTex(styleId,bright){
@@ -6108,7 +6258,9 @@ function goldApply(bytes,opt){
   const st=GOLD_STYLES.find(x=>x.id===opt.style)||GOLD_STYLES[0];
   const shId=GOLD_SHINES[opt.shine]?opt.shine:(st.sh||'dx3'),sh=GOLD_SHINES[shId];
   const envMode=opt.envMode||'gold',scale=Math.max(0.3,Math.min(4,+opt.scale||1));
-  const diffTex=goldTex(st.id,opt.bright);
+  // SA_DirectX 3.0 / ENB: sof oyna-xromda muhit aksi diffuz teksturaga "pishiriladi" (UV -- vertex normalidan), aks holda PBR shader uni oddiy sariq bo'yoq qilib qo'yadi
+  const bake=!!(st.pure&&sh.bake);
+  const diffTex=bake?goldBakeTex(st.ek,opt.bright):goldTex(st.id,opt.bright);
   const envTex=envMode==='gold'?goldEnvTex(st.ek,opt.bright):null;
   const envName=envMode==='gold'?envTex.name:(envMode==='xchrome'?'xvehicleenv128':'vehicleenvmap128');
   // pure oyna xrom uchun scale slayderi envmap masshtabini (lentalar kengligini) ham sozlaydi!
@@ -6117,9 +6269,32 @@ function goldApply(bytes,opt){
   const ctx=dffCtx(bytes),{A,G,rwv}=ctx,skipped=[],modified=new Set();
   const bad=new Set();for(const a of A)if(livSkipFrame(a.frame))bad.add(a.geom);
   const gW=new Map();for(const a of A){if(bad.has(a.geom)||gW.has(a.geom))continue;gW.set(a.geom,fWorld(a.frame));}
+  // mashina o'lchami (virtual kuzatuvchi joyi uchun) -- dekod natijasi asosiy siklda qayta ishlatiladi
+  const gDec=new Map(),cmn=[1e9,1e9,1e9],cmx=[-1e9,-1e9,-1e9];
+  for(const [gi,W] of gW){const gc=G[gi];if(!gc)continue;let g0=null;try{g0=decodeGeometry(gc,rwv);}catch(e){}gDec.set(gi,g0);if(!g0||g0.native||!g0.pos)continue;
+    const st=Math.max(1,(g0.nV/3000)|0);for(let i=0;i<g0.nV;i+=st){const q=TF.pt([g0.pos[i*3],g0.pos[i*3+1],g0.pos[i*3+2]],W);for(let k=0;k<3;k++){if(q[k]<cmn[k])cmn[k]=q[k];if(q[k]>cmx[k])cmx[k]=q[k];}}}
+  if(cmn[0]>cmx[0]){cmn[0]=cmn[1]=cmn[2]=-1;cmx[0]=cmx[1]=cmx[2]=1;}
+  /* Statik oyna-xrom: 4 ta virtual kuzatuvchi (o'ng, chap, old, orqa; ko'z balandligi ~1.55 m, 4.2 m narida) -- har vertex uchun
+     ko'rish nuri sirtdan qaytadi (R = V - 2(V·N)N); R ning tik qismi -- osmon / ufq / yer qatori (v), yon qismi -- binolar siluetini siljitadi (u).
+     Shunda tekis yon eshikda ham ufq chizig'i va to'q xrom chiziqlar paydo bo'ladi, kapot/tom osmonni aks ettiradi. Kuzatuvchilar normal
+     yo'nalishiga qarab silliq aralashtiriladi (chok yo'q). */
+  const ccx=(cmn[0]+cmx[0])/2,ccy=(cmn[1]+cmx[1])/2,hwX=Math.max(0.5,(cmx[0]-cmn[0])/2),hlY=Math.max(1,(cmx[1]-cmn[1])/2),zCam=cmn[2]+1.55,DST=4.2;
+  const CAMS=[[1,0],[-1,0],[0,1],[0,-1]].map(([dx,dy])=>({d:[dx,dy],C:[ccx+dx*(hwX+DST),ccy+dy*(hlY+DST),zCam],p:[-dy,dx]}));
+  const chromeUV=(P,N)=>{
+    const hx=N[0],hy=N[1],hl=Math.hypot(hx,hy);let sw=0,su=0,sv=0;
+    for(const c of CAMS){
+      let w=hl>0.2?Math.max(0,(hx*c.d[0]+hy*c.d[1])/hl):(c.d[0]!==0&&((P[0]-ccx>=0?1:-1)===c.d[0])?1:0);
+      w=w*w;if(w<1e-4)continue;
+      let V=[P[0]-c.C[0],P[1]-c.C[1],P[2]-c.C[2]];const vl=Math.hypot(V[0],V[1],V[2])||1;V=[V[0]/vl,V[1]/vl,V[2]/vl];
+      const dn=V[0]*N[0]+V[1]*N[1]+V[2]*N[2],R=[V[0]-2*dn*N[0],V[1]-2*dn*N[1],V[2]-2*dn*N[2]];
+      sw+=w;sv+=w*(-R[2]);su+=w*(R[0]*c.p[0]+R[1]*c.p[1]);
+    }
+    if(sw<1e-6)return[0.5,0.5];
+    return[0.5+0.46*Math.max(-1,Math.min(1,su/sw*0.95*scale)),0.5+0.48*Math.tanh(sv/sw*1.9*scale)];
+  };
   let selTris=0,dupVerts=0,matsChanged=0;
   for(const [gi,W] of gW){
-    const gc=G[gi];if(!gc)continue;const g=decodeGeometry(gc,rwv);if(g.native||!g.pos)continue;
+    const gc=G[gi];if(!gc)continue;const g=gDec.has(gi)?gDec.get(gi):decodeGeometry(gc,rwv);if(!g||g.native||!g.pos)continue;
     const sel=new Uint8Array(g.materials.length);let any=false;
     g.materials.forEach((m,i)=>{if(m&&keys.has(livKey(m))){sel[i]=1;any=true;}});
     if(!any)continue;
@@ -6133,6 +6308,14 @@ function goldApply(bytes,opt){
     if(needGeomEdit){
       const wp=diffTex?new Float32Array(nV*3):null;
       if(wp)for(let i=0;i<nV;i++){const q=TF.pt([g.pos[i*3],g.pos[i*3+1],g.pos[i*3+2]],W);wp[i*3]=q[0];wp[i*3+1]=q[1];wp[i*3+2]=q[2];}
+      // "pishirilgan" xrom: har vertexning mashina fazosidagi normali (geometriyada normal bo'lmasa -- yuzalardan)
+      let wn=null;
+      if(bake){wn=new Float32Array(nV*3);
+        if(g.nrm){for(let i=0;i<nV;i++){const n=vm3([g.nrm[i*3],g.nrm[i*3+1],g.nrm[i*3+2]],W.r);wn[i*3]=n[0];wn[i*3+1]=n[1];wn[i*3+2]=n[2];}}
+        else{for(let t=0;t<nT;t++){const a=g.tris[t*4]*3,b=g.tris[t*4+1]*3,c=g.tris[t*4+2]*3;
+          const e1=[wp[b]-wp[a],wp[b+1]-wp[a+1],wp[b+2]-wp[a+2]],e2=[wp[c]-wp[a],wp[c+1]-wp[a+1],wp[c+2]-wp[a+2]],n=v3x(e1,e2);
+          for(const v of [a,b,c]){wn[v]+=n[0];wn[v+1]+=n[1];wn[v+2]+=n[2];}}}
+        for(let i=0;i<nV;i++){const l=Math.hypot(wn[i*3],wn[i*3+1],wn[i*3+2]);if(l>1e-12){wn[i*3]/=l;wn[i*3+1]/=l;wn[i*3+2]/=l;}else{wn[i*3]=1;wn[i*3+1]=0;wn[i*3+2]=0;}}}
       const buildMap=(triplanar)=>{
         const outO=[],outSel=[],outUV=[],outT=[],rm=new Map();
         const emitV=(o,pl)=>{
@@ -6140,6 +6323,8 @@ function goldApply(bytes,opt){
           let ni=rm.get(k);if(ni!==undefined)return ni;
           ni=outO.length;rm.set(k,ni);outO.push(o);outSel.push(pl>0?1:0);
           if(!diffTex||pl===0){outUV.push(uv0?uv0[o*2]:0,uv0?uv0[o*2+1]:0);}
+          else if(bake){   // statik muhit xaritasi: yon tomon -- ufq chizig'i, tepa -- osmon, past -- yer; ikkala yon tomon simmetrik
+            const uv=chromeUV([wp[o*3],wp[o*3+1],wp[o*3+2]],[wn[o*3],wn[o*3+1],wn[o*3+2]]);outUV.push(uv[0],uv[1]);}
           else{const x=wp[o*3],y=wp[o*3+1],z=wp[o*3+2];if(pl===1)outUV.push(y*scale,z*scale);else if(pl===2)outUV.push(x*scale,z*scale);else outUV.push(x*scale,y*scale);}
           return ni;
         };
@@ -6147,7 +6332,7 @@ function goldApply(bytes,opt){
           const mi=g.tris[t*4+3],a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2];
           if(!sel[mi]){outT.push(emitV(a,0),emitV(b,0),emitV(c,0),mi);continue;}
           let pl=1;
-          if(diffTex&&triplanar){
+          if(diffTex&&triplanar&&!bake){
             const a3=a*3,b3=b*3,c3=c*3;
             const e1x=wp[b3]-wp[a3],e1y=wp[b3+1]-wp[a3+1],e1z=wp[b3+2]-wp[a3+2];
             const e2x=wp[c3]-wp[a3],e2y=wp[c3+1]-wp[a3+1],e2z=wp[c3+2]-wp[a3+2];
@@ -6232,8 +6417,8 @@ function goldApply(bytes,opt){
     const mf=child(ex,T.MATFX);if(!mf){const w=new BW();w.u32(1);ex.children.push(leaf(T.MATFX,ex.ver,w.done()));}
     else if(mf.data.length>=4&&!dvOf(mf.data).getUint32(0,true)){const d=new Uint8Array(mf.data);dvOf(d).setUint32(0,1,true);mf.data=d;}
   }
-  const tex=[];if(diffTex)tex.push(diffTex);if(envTex)tex.push(envTex);
-  return{dff:serialize(ctx.roots),tex,stats:{geoms:modified.size,tris:selTris,mats:matsChanged,dupVerts,skipped:skipped.length,style:st.id,styleName:st.nm,shine:shId,envTex:fx.envTex,texName:diffTex?diffTex.name:'(teksturasiz — 100% jonli xrom)'}};
+  const tex=[];if(diffTex)tex.push(diffTex);if(envTex&&envTex!==diffTex)tex.push(envTex);
+  return{dff:serialize(ctx.roots),tex,stats:{geoms:modified.size,tris:selTris,mats:matsChanged,dupVerts,skipped:skipped.length,style:st.id,styleName:st.nm,shine:shId,bake,envTex:fx.envTex,texName:diffTex?diffTex.name+(bake?' (aks kuzovga pishirilgan)':''):'(teksturasiz — 100% jonli xrom)'}};
 }
 
 
@@ -13726,7 +13911,7 @@ function hlApply(bytes,opt){
   return{dff:serialize(ctx.roots),report};
 }
 
-root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
+root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
 })(GV);
 /* ---- extension: DFF materials with textures list helper, RW 3.6 version constants ---- */
 (function(G){
@@ -13908,7 +14093,8 @@ function modelFromDff(bytes,filename,opt){
     parts.push({key:'dff:'+at.frame+':'+at.geom,name:fr[at.frame]&&fr[at.frame].name||('frame'+at.frame),lod:'high',matrix:world(at.frame),meshes,source:'dff',atomic:ai,hidden:!((at.flags>>>0)&4)});
   });
   // viewer: SA clones the "wheel" object (even multi-atomic) onto every wheel_*_dummy
-  const wParts=parts.filter(p=>p.name==='wheel');
+  const rfMain=dff.atomics.some(at=>/^wheel_rf_dummy$/i.test((fr[at.frame]&&fr[at.frame].name)||''));   // alohida old/orqa balon: asosiy -- ko'rinmas stub
+  const wParts=rfMain?[]:parts.filter(p=>p.name==='wheel');
   if(wParts.length){
     const wMeshes=wParts.flatMap(p=>p.meshes),wAt=wParts[0].atomic,clones=[];
     fr.forEach((f,i)=>{const m=/^wheel_([lr])([fbm])_dummy$/.exec(f.name||'');if(!m)return;
@@ -18320,7 +18506,30 @@ async function editPipeline(why){
     if(S.wheel&&S.wheel.on&&((S.wheel.tab||'cat')==='cat'||S.wheel.src)){ // g'ildirak (balon) almashtirish: tayyor katalog YOKI o'z DFF+TXD
       const WM=S.wheel;
       try{
-        if((WM.tab||'cat')==='cat'){
+        if((WM.tab||'cat')==='cat'&&WM.split&&WM.rear){
+          const ovOf=A=>({rimCol:A.rimCol,lipCol:A.lipCol,calCol:A.calCol,sw:A.sw,prof:A.prof||'auto',swText:A.swText||'',swTextCol:A.swTextCol||'auto',swTextMode:A.swTextMode||'both',led:A.led,ledC:A.ledC,shine:!!WM.shine});
+          const ckOf=(A,ov)=>[A.idx,ov.rimCol,ov.lipCol,ov.calCol,ov.sw,ov.prof,ov.swText,ov.swTextCol,ov.swTextMode,ov.led,ov.ledC,ov.shine?1:0].join('|');
+          const RR=WM.rear,ovF=ovOf(WM),ovR=ovOf(RR),ckF=ckOf(WM,ovF),ckR=ckOf(RR,ovR);
+          let bF=WM.catCache&&WM.catCache.k===ckF?WM.catCache.v:null;if(!bF){bF=G.DFF.whBuild(WM.idx,ovF);WM.catCache={k:ckF,v:bF};}
+          let bR=WM.catCacheR&&WM.catCacheR.k===ckR?WM.catCacheR.v:null;if(!bR){bR=G.DFF.whBuild(RR.idx,ovR);WM.catCacheR={k:ckR,v:bR};}
+          // bir xil nomli, lekin mazmuni boshqa teksturalar (masalan shina yozuvi) orqa balonda qayta nomlanadi -- bir-birini bosib ketmaydi
+          const same=(a,b)=>{if(a.w!==b.w||a.h!==b.h||a.rgba.length!==b.rgba.length)return false;for(let i=0;i<a.rgba.length;i+=7)if(a.rgba[i]!==b.rgba[i])return false;return true;};
+          const fm=new Map(bF.tex.map(t=>[t.name.toLowerCase(),t])),rename=new Map(),texR=[];
+          for(const t of bR.tex){const f=fm.get(t.name.toLowerCase());if(!f){texR.push(t);continue;}if(same(f,t))continue;
+            const nn=('itwr'+t.name.slice(4)).slice(0,31);rename.set(t.name.toLowerCase(),nn);texR.push(Object.assign({},t,{name:nn}));}
+          const base={flip:WM.flip,noShine:!WM.shine,sepCal:WM.sepCal!==false};
+          const wr=G.DFF.wheelSplitApply(dff,bF.dff,bR.dff,Object.assign({size:WM.size,width:WM.width},base),Object.assign({size:RR.size,width:RR.width,rename},base)),R=wr.report;
+          dff=wr.dff;changed=true;
+          wheelRep=Object.assign({},R.front,{txd:(bF.tex.length+texR.length)>0,catName:bF.preset.name,catIdx:WM.idx,split:true,rearName:bR.preset.name,rearIdx:RR.idx,
+            newDiamR:R.newDiamR,newWidthR:R.newWidthR,trisR:R.rear.tris,splitKind:R.kind,explicit:R.explicit,calCountR:R.rear.calCount});
+          for(const t of bF.tex.concat(texR)){txd=G.txdPutTexture(txd,G.makeTxdTexture(t.name,t.rgba,t.w,t.h,{compress:(t.name==='itsh_goldenv'||/^itwh_l[rdb]_/.test(t.name))?'none':'auto',mips:true}));whTex=true;
+            G.poolAdd({name:t.name,w:t.w,h:t.h,rgba:t.rgba,src:null,fmtName:'Balon katalogi',levels:1,origin:'wheel:'+t.name});}
+          if(viewer&&viewer.ok)viewer.invalidateTextures();
+          info.push('🛞 Old va orqa balonlar alohida: OLD — «'+bF.preset.name+'» (№'+(WM.idx+1)+'), diametri '+R.newDiamF.toFixed(2)+' m, kengligi '+R.newWidthF.toFixed(2)+' m; ORQA — «'+bR.preset.name+'» (№'+(RR.idx+1)+'), diametri '+R.newDiamR.toFixed(2)+' m, kengligi '+R.newWidthR.toFixed(2)+' m (asl '+R.oldDiam.toFixed(2)+' m). '+
+            (R.kind==='car'?'O‘yindagi asosiy «wheel» nusxasi ko‘rinmas qilindi, har bir g‘ildirakka o‘z balon modeli qo‘yildi ('+R.explicit+' ta).':R.kind==='bike'?'Mototsikl: old va orqa g‘ildirak modellari alohida almashtirildi.':'Har bir dummy dagi orqa g‘ildirak modeli orqa balonga almashtirildi.'));
+          if(Math.abs(R.newDiamF-R.newDiamR)>0.005||Math.abs(R.newDiamF-R.oldDiam)>0.01)warn.push('Balon o‘lchami o‘zgardi — o‘yinda balon yerga to‘g‘ri tegishi uchun vehicles.ide dagi shu mashina qatorida 13-qiymat (WheelScale_Front) = '+R.newDiamF.toFixed(3)+', 14-qiymat (WheelScale_Rear) = '+R.newDiamR.toFixed(3)+' qiling (aks holda katta balon yerga botadi, kichigi havoda qoladi).');
+          if(whTex&&!tp&&!(L.on&&L.img)&&!LGs.items.length)warn.push('Mashinaning TXD fayli yuklanmagan — yuklab olinadigan TXD da faqat g‘ildirak teksturalari bor. Mashinaning o‘z TXD sini «Fayllar» ga qo‘shing.');
+        }else if((WM.tab||'cat')==='cat'){
           const ov={rimCol:WM.rimCol,lipCol:WM.lipCol,calCol:WM.calCol,sw:WM.sw,prof:WM.prof||'auto',swText:WM.swText||'',swTextCol:WM.swTextCol||'auto',swTextMode:WM.swTextMode||'both',led:WM.led,ledC:WM.ledC,shine:!!WM.shine},ck=[WM.idx,ov.rimCol,ov.lipCol,ov.calCol,ov.sw,ov.prof,ov.swText,ov.swTextCol,ov.swTextMode,ov.led,ov.ledC,ov.shine?1:0].join('|');
           let built=WM.catCache&&WM.catCache.k===ck?WM.catCache.v:null;
           if(!built){built=G.DFF.whBuild(WM.idx,ov);WM.catCache={k:ck,v:built};}
@@ -18559,7 +18768,7 @@ function paneGold(p,it){
   const GD=S.gold,D=G.DFF,scan=(()=>{try{return livScan(it);}catch(e){return null;}})();
   p.appendChild(el('h3',{text:'✨ Gold (tilla) yaltiroq kuzov teksturasi — 12 xil'}));
   const c=el('div',{class:'card',style:'border-color:rgba(246,200,52,.35)'});p.appendChild(c);
-  c.appendChild(el('div',{class:'note',html:'Mashina kuzovini <b>24K yaltiroq tilla (Dubai Gold Chrome)</b>, suyuq tilla, chiziqli, zarli, pushti tilla, tilla karbon yoki asalari tilla teksturaga o‘tkazing. <b>SA_DirectX 3.0 / ENB va oddiy GTA SA uchun 24K tilla xrom:</b> <code>SA_DirectX 3.0</code> rejimida issiq 24K oltin rang (<code>[255,178,8]</code>) + <code>vehicleenvmap128</code> + <code>Reflection 0.95 / Specular 1.0</code> + muvozanatli <code>ambient 0.55 / prelit 205</code> qo‘yiladi (limon-sariq bo‘lib ketmaydi va <code>uint8</code> 0 ga tushib qolmaydi). <b>Eslatma:</b> SA_DirectX 3.0 o‘zining PBR shaderi orqali yon eshiklardagi aksni cheklaydi — to‘liq oyna-xrom uchun o‘yinda <code>Shift+Enter → [VEHICLE]</code> dan aks/xrom darajasini oshiring.'}));
+  c.appendChild(el('div',{class:'note',html:'Mashina kuzovini <b>24K yaltiroq tilla (Dubai Gold Chrome)</b>, suyuq tilla, chiziqli, zarli, pushti tilla, tilla karbon yoki asalari tilla teksturaga o‘tkazing. <b>SA_DirectX 3.0 / ENB uchun:</b> bu grafikaning PBR shaderi MatFX aksini deyarli ko‘rsatmaydi — teksturasiz «sof xrom» o‘yinda oddiy sariq bo‘yoq bo‘lib qolardi. Endi <code>SA_DirectX 3.0</code> rejimida oyna-xrom aksi (osmon, ufq chizig‘i, yorqin chaqnashlar) <b>kuzov teksturasining o‘ziga «pishiriladi»</b> (har vertexning yo‘nalishiga qarab) va ustiga jonli <code>Reflection / Specular</code> ham qo‘shiladi — shuning uchun SA_DirectX 3.0, ENB, oddiy GTA SA va telefonda ham yaltiroq oyna-tilla bo‘lib ko‘rinadi. «Naqsh zichligi» aks chiziqlarining zichligini o‘zgartiradi. Faqat oddiy GTA SA (ENB siz) uchun to‘q asosli jonli xrom — «Oddiy GTA SA / Mobil» rejimi.'}));
   if(!scan){c.appendChild(el('div',{class:'note',style:'color:#fb7185',text:'Bu DFF da kuzov materiallarini o‘qib bo‘lmadi.'}));return;}
   // 12 xil tilla tekstura kartochkalari
   const grid=el('div',{class:'ggrid',id:'goldGrid'});
@@ -19592,8 +19801,10 @@ function paneEgzoz(p,it){
 
 /* ---------- SA tahrir: G'ILDIRAK (BALON) ALMASHTIRISH (500+ xil real katalog + o'z DFF/TXD) ---------- */
 S.wheel={on:false,tab:'cat',fam:26,idx:476,q:'',rimCol:'auto',lipCol:'auto',calCol:'auto',sw:'auto',prof:'auto',swText:'',swTextCol:'auto',swTextMode:'both',led:'auto',ledC:'auto',shine:false,sepCal:true,stripOrig:false,catCache:null,
-  src:null,srcName:'',txd:null,txdName:'',pick:null,size:100,width:'prop',flip:false,scan:null,scanErr:'',tgtFor:null,tgt:null};
+  src:null,srcName:'',txd:null,txdName:'',pick:null,size:100,width:'prop',flip:false,scan:null,scanErr:'',tgtFor:null,tgt:null,split:false,axle:'front',rear:null,catCacheR:null};
 const WH_FAM_ORDER=[26,25,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24];
+const WH_AX_KEYS=['idx','rimCol','lipCol','calCol','sw','prof','swText','swTextCol','swTextMode','led','ledC','size','width'];
+function whRearInit(M){const r={};for(const k of WH_AX_KEYS)r[k]=M[k];return r;}
 const WH_SIZES=[[85,'85% — kichik (lowrider)'],[90,'90% — kichikroq'],[95,'95%'],[100,'Asl g‘ildirak o‘lchamida (tavsiya)'],[105,'105%'],[110,'110%'],[115,'115% — katta sport'],[120,'120% — juda katta'],[125,'125% — maks']];
 const WH_WIDTHS=[['prop','Yangi g‘ildirakning o‘z nisbatida (tavsiya)'],['orig','Asl g‘ildirak kengligida'],['wide','+18% kengroq (sport)'],['xwide','+32% juda keng (drift / superkar)']];
 (function(){try{const st=document.createElement('style');st.textContent=
@@ -19637,7 +19848,27 @@ function paneWheel(p,it){
   const done=M.on&&S.result&&S.result.kind==='edit'&&S.result.src===it.file&&S.result.wheel;
 
   if(M.tab!=='file'){
+    if(M.split&&!M.rear)M.rear=whRearInit(M);
+    const AX=M.split&&M.axle==='rear'?M.rear:M;
     c.appendChild(el('div',{class:'note',html:'<b>Real hayotiy kovka va ultra-ingichka 25/30-seriya sport balonlar + o‘zingiz yozadigan aylana shina matni</b> (jami <b>'+D.WH_CAT.length+' xil</b>). Istalgan balonni bosing — 3D da darhol almashadi; qalinligini, rangi va balon atrofiga chiqadigan yozuvni pastda sozlang. Asl g‘ildirak: diametri <b>'+tg.diam.toFixed(2)+' m</b>, kengligi '+tg.width.toFixed(2)+' m.'}));
+    // ---- 🔀 Old va orqa alohida ----
+    const spBox=el('div',{id:'whSplitBox',style:'border:1px solid '+(M.split?'var(--amber)':'var(--line2)')+';border-radius:10px;padding:8px 10px;background:var(--bg2);margin:6px 0'});
+    const spCb=el('input',{type:'checkbox',id:'whSplit',checked:!!M.split});
+    spCb.addEventListener('change',()=>{M.split=spCb.checked;if(M.split&&!M.rear)M.rear=whRearInit(M);if(!M.split)M.axle='front';if(M.on)editPipeline('wheel').then(()=>renderPane());else renderPane();});
+    spBox.appendChild(el('label',{class:'row',style:'gap:8px;align-items:center;cursor:pointer;margin:0'},[spCb,el('span',{style:'font-size:12px',html:'🔀 <b>Old va orqa g‘ildiraklar alohida</b> — 2 ta old va 2 ta orqa g‘ildirakka har xil balon (model, o‘lcham, kenglik, rang)'})]));
+    if(M.split){
+      const RR=M.rear,wl=v=>((WH_WIDTHS.find(x=>x[0]===v)||[])[1]||v).split(' (')[0];
+      spBox.appendChild(el('div',{class:'row',style:'gap:6px;flex-wrap:wrap;margin-top:6px'},[
+        el('button',{class:'btn'+(M.axle!=='rear'?' pri':''),type:'button',id:'btnWhAxF',onclick:()=>{M.axle='front';renderPane();}},['⬅ Old 2 ta g‘ildirak']),
+        el('button',{class:'btn'+(M.axle==='rear'?' pri':''),type:'button',id:'btnWhAxR',onclick:()=>{M.axle='rear';renderPane();}},['Orqa 2 ta g‘ildirak ➡']),
+        el('button',{class:'btn',type:'button',id:'btnWhGasser',title:'Old — kichik va ingichka, orqa — katta va juda keng (drag / gasser)',onclick:()=>{M.size=90;M.width='prop';RR.size=120;RR.width='xwide';if(M.on)editPipeline('wheel').then(()=>renderPane());else renderPane();}},['🏁 Gasser / Drag: old kichik, orqa katta']),
+        el('button',{class:'btn',type:'button',id:'btnWhCopyAx',onclick:()=>{const src=M.axle==='rear'?RR:M,dst=M.axle==='rear'?M:RR;for(const k of WH_AX_KEYS)dst[k]=src[k];if(M.on)editPipeline('wheel').then(()=>renderPane());else renderPane();}},['⇄ Shu balonni '+(M.axle==='rear'?'oldiga':'orqasiga')+' ham qo‘yish'])]));
+      const nmOf=A=>{try{return D.whPreset(A.idx).name;}catch(e){return '№'+(A.idx+1);}};
+      spBox.appendChild(el('div',{class:'note',id:'whSplitSum',style:'margin:6px 0 0 0;line-height:1.5',html:
+        (M.axle!=='rear'?'▶ ':'')+'Old: <b>«'+esc(nmOf(M))+'»</b> · '+M.size+'% · '+esc(wl(M.width))+'<br>'+(M.axle==='rear'?'▶ ':'')+'Orqa: <b>«'+esc(nmOf(RR))+'»</b> · '+RR.size+'% · '+esc(wl(RR.width))+
+        '<br><span style="color:var(--amber)">Hozir <b>'+(M.axle==='rear'?'ORQA':'OLD')+'</b> g‘ildiraklar tahrirlanmoqda</span> — pastdagi katalog, rang, yozuv, o‘lcham va kenglik shu o‘qqa tegishli.'}));
+    }
+    c.appendChild(spBox);
     const qIn=el('input',{type:'text',id:'whSearch',placeholder:'Qidirish: ultralow, michelin, pirelli, neon, gold, Forgiato, BBS, TE37…',value:M.q||''});
     qIn.addEventListener('input',()=>{M.q=qIn.value;fillGrid();});
     c.appendChild(row('Qidirish',qIn));
@@ -19645,7 +19876,7 @@ function paneWheel(p,it){
     for(const k of WH_FAM_ORDER){const f=D.WH_FAMS[k];if(f)fams.appendChild(el('button',{class:'btn'+(M.fam===k?' pri':''),type:'button',title:f.desc,onclick:()=>{M.fam=k;M.q='';qIn.value='';renderPane();}},[f.nm]));}
     c.appendChild(fams);
     const grid=el('div',{class:'whgrid',id:'whGrid',style:'overflow-anchor:none'});c.appendChild(grid);
-    const curOv=()=>({rimCol:M.rimCol,lipCol:M.lipCol,calCol:M.calCol,sw:M.sw,prof:M.prof||'auto',swText:M.swText||'',swTextCol:M.swTextCol||'auto',swTextMode:M.swTextMode||'both',led:M.led,ledC:M.ledC});
+    const curOv=()=>({rimCol:AX.rimCol,lipCol:AX.lipCol,calCol:AX.calCol,sw:AX.sw,prof:AX.prof||'auto',swText:AX.swText||'',swTextCol:AX.swTextCol||'auto',swTextMode:AX.swTextMode||'both',led:AX.led,ledC:AX.ledC});
     const fillGrid=()=>{
       grid.innerHTML='';
       const q=(M.q||'').trim().toLowerCase(),list=[];
@@ -19659,8 +19890,8 @@ function paneWheel(p,it){
       if(!list.length){grid.appendChild(el('div',{class:'note',style:'grid-column:1/-1;padding:12px',text:'Hech narsa topilmadi — boshqa so‘z yozing.'}));return;}
       for(const i of list){
         const pr=D.whPreset(i),pTag=pr.prof==='ultralow'?'25-seriya':pr.prof==='thin'?'30-seriya':pr.prof==='stretch'?'stretch':pr.prof==='thick'?'qalin':pr.prof==='slick'?'slick':pr.n+' spitsa';
-        const card=el('div',{class:'whc'+(M.idx===i?' on':''),title:'№'+(i+1)+' · '+pr.name,html:D.whSvg(i)+( '<b>'+esc(pr.name)+'</b><small>#'+(i+1)+' · '+pTag+'</small>' )});
-        card.addEventListener('click',()=>{M.idx=i;if(M.on){editPipeline('wheel').then(()=>renderPane());}else renderPane();});
+        const card=el('div',{class:'whc'+(AX.idx===i?' on':''),title:'№'+(i+1)+' · '+pr.name,html:D.whSvg(i)+( '<b>'+esc(pr.name)+'</b><small>#'+(i+1)+' · '+pTag+'</small>' )});
+        card.addEventListener('click',()=>{AX.idx=i;if(M.on){editPipeline('wheel').then(()=>renderPane());}else renderPane();});
         grid.appendChild(card);
       }
     };
@@ -19668,22 +19899,22 @@ function paneWheel(p,it){
     // Tanlangan balon jonli studiya ko'rinishi (aylana matn va qalinlik bilan darhol yangilanadi)
     const pvBox=el('div',{class:'whpv'}),pvSvg=el('div',{id:'whLiveSvg'}),pvMeta=el('div',{id:'whLiveMeta',style:'flex:1;min-width:0'});
     const syncLive=()=>{
-      const pr=D.whPreset(M.idx),prRes=D.whResolve(M.idx,curOv());
+      const pr=D.whPreset(AX.idx),prRes=D.whResolve(AX.idx,curOv());
       const ledNm=(D.WH_LED_STYLES.find(x=>x[0]===prRes.led)||[])[1]||prRes.led,ledCNm=(D.WH_LED_COLS.find(x=>x[0]===prRes.ledC)||[])[1]||prRes.ledC;
       const profNm=(D.WH_PROFS.find(x=>x[0]===prRes.prof)||[])[1]||prRes.prof;
-      pvSvg.innerHTML=D.whSvg(M.idx,curOv(),118);
-      pvMeta.innerHTML='<div style="font-weight:700;font-size:13px;margin-bottom:4px">'+esc(pr.name)+' <span style="color:var(--mute);font-weight:400">(№'+(M.idx+1)+' / '+D.WH_CAT.length+')</span></div>'+
+      pvSvg.innerHTML=D.whSvg(AX.idx,curOv(),118);
+      pvMeta.innerHTML='<div style="font-weight:700;font-size:13px;margin-bottom:4px">'+esc(pr.name)+' <span style="color:var(--mute);font-weight:400">(№'+(AX.idx+1)+' / '+D.WH_CAT.length+')</span></div>'+
         '<div class="note" style="margin:0;line-height:1.5">Profil: <b>'+esc(profNm)+'</b> · '+pr.n+' spitsa<br>Disk: <b>'+esc((D.WH_COLS[prRes.rc]||[])[1]||prRes.rc)+'</b>, polka: <b>'+esc((D.WH_COLS[prRes.lc]||[])[1]||prRes.lc)+'</b>'+(prRes.cal!=='none'?', support: <b>'+esc((D.WH_CAL.find(x=>x[0]===prRes.cal)||[])[1]||prRes.cal)+'</b>':'')+
         (prRes.swText?'<br>🏷 Aylana matn: <b>«'+esc(prRes.swText)+'»</b>':(prRes.sw!=='plain'?'<br>🏷 Shina brendi: <b>'+esc((D.WH_SW.find(x=>x[0]===prRes.sw)||[])[1]||prRes.sw)+'</b>':''))+
         (prRes.led!=='none'?'<br>💡 LED: <b>'+esc(ledNm)+' · '+esc(ledCNm)+'</b>':'')+'</div>';
     };
     pvBox.append(pvSvg,pvMeta);c.appendChild(pvBox);syncLive();
 
-    const pr=D.whPreset(M.idx);
+    const pr=D.whPreset(AX.idx);
     // Balon qalinligi (ingichka sport / stretch / qalin) + shina atrofiga maxsus matn bo'limi
     const profDefL=(D.WH_PROFS.find(x=>x[0]===pr.prof)||[])[1]||pr.prof;
-    const profSel=el('select',{id:'whProf'},[['auto','Balonning o‘zi ('+profDefL+')']].concat(D.WH_PROFS.slice(1)).map(([v,t])=>el('option',{value:v,text:t,selected:(M.prof||'auto')===v})));
-    profSel.addEventListener('change',()=>{M.prof=profSel.value;syncLive();wheelSoon(true);});
+    const profSel=el('select',{id:'whProf'},[['auto','Balonning o‘zi ('+profDefL+')']].concat(D.WH_PROFS.slice(1)).map(([v,t])=>el('option',{value:v,text:t,selected:(AX.prof||'auto')===v})));
+    profSel.addEventListener('change',()=>{AX.prof=profSel.value;syncLive();wheelSoon(true);});
     c.appendChild(row('🏁 Balon qalinligi (sport ingichka)',profSel));
 
     const mkColSel=(id,cur,defId,onCh)=>{
@@ -19691,56 +19922,56 @@ function paneWheel(p,it){
       const s=el('select',{id},[['auto','Balonning o‘zi ('+defL+')']].concat(D.WH_COL_IDS.map(k=>[k,D.WH_COLS[k][1]])).map(([v,t])=>el('option',{value:v,text:t,selected:cur===v})));
       s.addEventListener('change',()=>onCh(s.value));return s;
     };
-    c.appendChild(row('Disk rangi',mkColSel('whRimCol',M.rimCol,pr.rc,v=>{M.rimCol=v;syncLive();wheelSoon(true);})));
-    c.appendChild(row('Polka (chet) rangi',mkColSel('whLipCol',M.lipCol,pr.lc,v=>{M.lipCol=v;syncLive();wheelSoon(true);})));
-    const calSel=el('select',{id:'whCalCol'},[['auto','Balonning o‘zi ('+((D.WH_CAL.find(x=>x[0]===pr.cal)||[])[1]||pr.cal)+')']].concat(D.WH_CAL.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:M.calCol===v})));
-    calSel.addEventListener('change',()=>{M.calCol=calSel.value;syncLive();wheelSoon(true);});
+    c.appendChild(row('Disk rangi',mkColSel('whRimCol',AX.rimCol,pr.rc,v=>{AX.rimCol=v;syncLive();wheelSoon(true);})));
+    c.appendChild(row('Polka (chet) rangi',mkColSel('whLipCol',AX.lipCol,pr.lc,v=>{AX.lipCol=v;syncLive();wheelSoon(true);})));
+    const calSel=el('select',{id:'whCalCol'},[['auto','Balonning o‘zi ('+((D.WH_CAL.find(x=>x[0]===pr.cal)||[])[1]||pr.cal)+')']].concat(D.WH_CAL.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:AX.calCol===v})));
+    calSel.addEventListener('change',()=>{AX.calCol=calSel.value;syncLive();wheelSoon(true);});
     c.appendChild(row('Tormoz supporti',calSel));
-    const swSel=el('select',{id:'whSw'},[['auto','Balonning o‘zi ('+((D.WH_SW.find(x=>x[0]===pr.sw)||[])[1]||pr.sw)+')']].concat(D.WH_SW.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:M.sw===v})));
-    swSel.addEventListener('change',()=>{M.sw=swSel.value;syncLive();wheelSoon(true);});
+    const swSel=el('select',{id:'whSw'},[['auto','Balonning o‘zi ('+((D.WH_SW.find(x=>x[0]===pr.sw)||[])[1]||pr.sw)+')']].concat(D.WH_SW.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:AX.sw===v})));
+    swSel.addEventListener('change',()=>{AX.sw=swSel.value;syncLive();wheelSoon(true);});
     c.appendChild(row('Shina halqasi / tayyor brend',swSel));
 
     // Balon atrofiga maxsus yozuv bo'limi
     const swTxtBox=el('div',{style:'border:1px solid var(--line2);border-radius:10px;padding:8px 10px;background:var(--bg2);margin:6px 0'});
     swTxtBox.appendChild(el('div',{style:'font-weight:700;font-size:12px;margin-bottom:6px',text:'🏷 Balon atrofiga aylana matn yozish (Text bo‘limi)'}));
-    const swTxtIn=el('input',{type:'text',id:'whSwText',maxLength:28,placeholder:'Yozing: PIRELLI P ZERO · MICHELIN · UZBEKISTAN · SHAKH…',value:M.swText||''});
-    swTxtIn.addEventListener('input',()=>{M.swText=swTxtIn.value;syncLive();wheelSoon(true);});
+    const swTxtIn=el('input',{type:'text',id:'whSwText',maxLength:28,placeholder:'Yozing: PIRELLI P ZERO · MICHELIN · UZBEKISTAN · SHAKH…',value:AX.swText||''});
+    swTxtIn.addEventListener('input',()=>{AX.swText=swTxtIn.value;syncLive();wheelSoon(true);});
     swTxtBox.appendChild(row('Yoziladigan matn',swTxtIn));
     const swChips=el('div',{style:'display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px 0'});
     for(const sample of ['MICHELIN PILOT','PIRELLI P ZERO','TOYO PROXES','IT SHAKH','UZBEKISTAN','SPORT 25']){
-      swChips.appendChild(el('button',{type:'button',class:'btn',style:'padding:2px 7px;font-size:11px',onclick:()=>{M.swText=sample;swTxtIn.value=sample;syncLive();wheelSoon(true);}},[sample]));
+      swChips.appendChild(el('button',{type:'button',class:'btn',style:'padding:2px 7px;font-size:11px',onclick:()=>{AX.swText=sample;swTxtIn.value=sample;syncLive();wheelSoon(true);}},[sample]));
     }
-    swChips.appendChild(el('button',{type:'button',class:'btn',style:'padding:2px 7px;font-size:11px',onclick:()=>{M.swText='';swTxtIn.value='';syncLive();wheelSoon(true);}},['✕ Tozalash']));
+    swChips.appendChild(el('button',{type:'button',class:'btn',style:'padding:2px 7px;font-size:11px',onclick:()=>{AX.swText='';swTxtIn.value='';syncLive();wheelSoon(true);}},['✕ Tozalash']));
     swTxtBox.appendChild(swChips);
-    const swModeSel=el('select',{id:'whSwMode'},D.WH_TEXT_MODES.map(([v,t])=>el('option',{value:v,text:t,selected:(M.swTextMode||'both')===v})));
-    swModeSel.addEventListener('change',()=>{M.swTextMode=swModeSel.value;syncLive();wheelSoon(true);});
+    const swModeSel=el('select',{id:'whSwMode'},D.WH_TEXT_MODES.map(([v,t])=>el('option',{value:v,text:t,selected:(AX.swTextMode||'both')===v})));
+    swModeSel.addEventListener('change',()=>{AX.swTextMode=swModeSel.value;syncLive();wheelSoon(true);});
     swTxtBox.appendChild(row('Aylana joylashuvi',swModeSel));
-    const swColSel=el('select',{id:'whSwCol'},D.WH_TEXT_COLS.map(([v,t])=>el('option',{value:v,text:t,selected:(M.swTextCol||'auto')===v})));
-    swColSel.addEventListener('change',()=>{M.swTextCol=swColSel.value;syncLive();wheelSoon(true);});
+    const swColSel=el('select',{id:'whSwCol'},D.WH_TEXT_COLS.map(([v,t])=>el('option',{value:v,text:t,selected:(AX.swTextCol||'auto')===v})));
+    swColSel.addEventListener('change',()=>{AX.swTextCol=swColSel.value;syncLive();wheelSoon(true);});
     swTxtBox.appendChild(row('Matn rangi',swColSel));
     c.appendChild(swTxtBox);
 
     const ledDefL=(D.WH_LED_STYLES.find(x=>x[0]===pr.led)||[])[1]||pr.led;
-    const ledSel=el('select',{id:'whLed'},[['auto','Balonning o‘zi ('+ledDefL+')']].concat(D.WH_LED_STYLES).map(([v,t])=>el('option',{value:v,text:t,selected:M.led===v})));
-    ledSel.addEventListener('change',()=>{M.led=ledSel.value;syncLive();wheelSoon(true);});
+    const ledSel=el('select',{id:'whLed'},[['auto','Balonning o‘zi ('+ledDefL+')']].concat(D.WH_LED_STYLES).map(([v,t])=>el('option',{value:v,text:t,selected:AX.led===v})));
+    ledSel.addEventListener('change',()=>{AX.led=ledSel.value;syncLive();wheelSoon(true);});
     c.appendChild(row('💡 Balon neon LED',ledSel));
     const ledCDefL=(D.WH_LED_COLS.find(x=>x[0]===pr.ledC)||[])[1]||pr.ledC;
-    const ledCSel=el('select',{id:'whLedC'},[['auto','Balonning o‘zi ('+ledCDefL+')']].concat(D.WH_LED_COLS.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:M.ledC===v})));
-    ledCSel.addEventListener('change',()=>{M.ledC=ledCSel.value;if(M.led==='none'||(M.led==='auto'&&pr.led==='none'))M.led='both';syncLive();wheelSoon(true);});
+    const ledCSel=el('select',{id:'whLedC'},[['auto','Balonning o‘zi ('+ledCDefL+')']].concat(D.WH_LED_COLS.map(x=>[x[0],x[1]])).map(([v,t])=>el('option',{value:v,text:t,selected:AX.ledC===v})));
+    ledCSel.addEventListener('change',()=>{AX.ledC=ledCSel.value;if(AX.led==='none'||(AX.led==='auto'&&pr.led==='none'))AX.led='both';syncLive();wheelSoon(true);});
     c.appendChild(row('🌈 Neon LED rangi',ledCSel));
     const ledDots=el('div',{style:'display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 8px 0'});
     for(const lc of D.WH_LED_COLS){
       const bg=lc[0]==='rgb'?'conic-gradient(#ff1a3a,#ff9a00,#d4ff00,#00ff66,#00c8ff,#a020ff,#ff1a3a)':lc[0]==='police'?'linear-gradient(135deg,#ff1826 50%,#1278ff 50%)':'rgb('+lc[2].join(',')+')';
-      const prCur=D.whResolve(M.idx,curOv());
+      const prCur=D.whResolve(AX.idx,curOv());
       const on=prCur.led!=='none'&&prCur.ledC===lc[0];
       const b=el('button',{type:'button',title:lc[1],style:'width:22px;height:22px;border-radius:50%;border:2px solid '+(on?'#fff':'rgba(255,255,255,.28)')+';background:'+bg+';box-shadow:'+(on?'0 0 10px '+(lc[0]==='rgb'?'#00e5ff':'rgb('+lc[2].join(',')+')'):'none')+';padding:0'});
-      b.addEventListener('click',()=>{M.ledC=lc[0];if(M.led==='none'||(M.led==='auto'&&pr.led==='none'))M.led='both';if(M.on)editPipeline('wheel').then(()=>renderPane());else renderPane();});
+      b.addEventListener('click',()=>{AX.ledC=lc[0];if(AX.led==='none'||(AX.led==='auto'&&pr.led==='none'))AX.led='both';if(M.on)editPipeline('wheel').then(()=>renderPane());else renderPane();});
       ledDots.appendChild(b);
     }
     c.appendChild(ledDots);
-    const sz=el('select',{id:'whSize'},WH_SIZES.map(([v,t])=>el('option',{value:v,text:t,selected:+M.size===v})));sz.addEventListener('change',()=>{M.size=+sz.value;wheelSoon();});
+    const sz=el('select',{id:'whSize'},WH_SIZES.map(([v,t])=>el('option',{value:v,text:t,selected:+AX.size===v})));sz.addEventListener('change',()=>{AX.size=+sz.value;wheelSoon();});
     c.appendChild(row('O‘lchami',sz));
-    const wd=el('select',{id:'whWidth'},WH_WIDTHS.map(([v,t])=>el('option',{value:v,text:t,selected:M.width===v})));wd.addEventListener('change',()=>{M.width=wd.value;wheelSoon();});
+    const wd=el('select',{id:'whWidth'},WH_WIDTHS.map(([v,t])=>el('option',{value:v,text:t,selected:AX.width===v})));wd.addEventListener('change',()=>{AX.width=wd.value;wheelSoon();});
     c.appendChild(row('Kengligi',wd));
     const shCb=el('input',{type:'checkbox',id:'whShine',checked:!!M.shine});
     shCb.addEventListener('change',()=>{M.shine=shCb.checked;wheelSoon();renderPane();});
@@ -19756,21 +19987,25 @@ function paneWheel(p,it){
         '2) Tormoz diski (rotor) balon bilan aylanadi, rangli support (itwh_cal_*) esa alohida turadi va AYLANMAYDI.',
         '3) Old g‘ildiraklar burilganda va amortizatorda yurganida support ham birga burilishi uchun:',
         AND?'   Android/data/com.rockstargames.gtasa/cleo/ papkasiga tormoz_support.csa ni tashlang (32-bit GTA SA 2.00 AML CLEO).':'   GTA San Andreas\\CLEO\\ papkasiga tormoz_support.cs ni tashlang (CLEO 4 / CLEO 5).',
-        '   Skript barcha itwh_cal_* freymli mashinalarda avtomatik ishlaydi.'].join('\r\n');
+        '   Skript barcha itwh_cal_* freymli mashinalarda avtomatik ishlaydi.'].concat(R.wheel&&R.wheel.split?['','OLD VA ORQA BALON ALOHIDA: old «'+R.wheel.catName+'» Ø'+R.wheel.newDiam.toFixed(3)+' m, orqa «'+R.wheel.rearName+'» Ø'+R.wheel.newDiamR.toFixed(3)+' m.','4) data\\vehicles.ide (telefonda: Android/data/com.rockstargames.gtasa/files/data/vehicles.ide) da shu mashina qatorini toping va','   13-qiymat (WheelScale_Front) = '+R.wheel.newDiam.toFixed(3)+', 14-qiymat (WheelScale_Rear) = '+R.wheel.newDiamR.toFixed(3)+' qiling — balonlar yerga to‘g‘ri tegadi.','   Masalan: «…, -1, 0.7, 0.7, 1» qatori «…, -1, '+R.wheel.newDiam.toFixed(3)+', '+R.wheel.newDiamR.toFixed(3)+', 1» bo‘ladi (-1 dan keyingi ikki son).','5) Bu mashinaga Transfender / Loco Low Co da tuning g‘ildirak qo‘ymang (o‘yin ularni ustiga qo‘shadi).']:[]).join('\r\n');
       files.push({name:'OQING_tormoz_support.txt',data:new TextEncoder().encode(t)});save(nm+'_balon_support.zip',G.zipStore(files),'application/zip');log('Balon + Support ZIP yuklab olindi','o');}catch(e){toast('Xato: '+e.message);}}},['⬇ Balon + Support ZIP']);
     const br=el('div',{class:'row',style:'flex-wrap:wrap'},[
       el('button',{class:'btn pri',type:'button',id:'btnWhApply',onclick:async()=>{M.on=true;M.stripOrig=false;await editPipeline('wheel');renderPane();if(viewer&&viewer.ok){viewer.cam.yaw=Math.PI*0.35;viewer.cam.pitch=0.12;viewer.fit();}}},[done?'🛞 QAYTA QO‘LLASH':'🛞 BALONNI ALMASHTIRISH']),
       calScrBtn,calZipBtn]);
     if(!M.on)br.appendChild(el('button',{class:'btn'+(M.stripOrig?' pri':''),type:'button',id:'btnWhStripOrig',onclick:async()=>{M.stripOrig=!M.stripOrig;await editPipeline('wheel');renderPane();}},[M.stripOrig?'✓ Asl balon yaltirashi o‘chirilgan':'🚫 Asl balondan yaltirashni olib tashlash']));
-    if(M.rimCol!=='auto'||M.lipCol!=='auto'||M.calCol!=='auto'||M.sw!=='auto'||(M.prof&&M.prof!=='auto')||M.swText||(M.swTextCol&&M.swTextCol!=='auto')||(M.swTextMode&&M.swTextMode!=='both')||M.led!=='auto'||M.ledC!=='auto'||M.shine||M.sepCal===false)br.appendChild(el('button',{class:'btn',type:'button',onclick:()=>{M.rimCol=M.lipCol=M.calCol=M.sw=M.prof=M.swTextCol=M.led=M.ledC='auto';M.swText='';M.swTextMode='both';M.shine=false;M.sepCal=true;if(M.on)wheelSoon();renderPane();}},['🎨 Rang va yozuvni aslga']));
+    if(AX.rimCol!=='auto'||AX.lipCol!=='auto'||AX.calCol!=='auto'||AX.sw!=='auto'||(AX.prof&&AX.prof!=='auto')||AX.swText||(AX.swTextCol&&AX.swTextCol!=='auto')||(AX.swTextMode&&AX.swTextMode!=='both')||AX.led!=='auto'||AX.ledC!=='auto'||M.shine||M.sepCal===false)br.appendChild(el('button',{class:'btn',type:'button',onclick:()=>{AX.rimCol=AX.lipCol=AX.calCol=AX.sw=AX.prof=AX.swTextCol=AX.led=AX.ledC='auto';AX.swText='';AX.swTextMode='both';M.shine=false;M.sepCal=true;if(M.on)wheelSoon();renderPane();}},['🎨 Rang va yozuvni aslga']));
     if(M.on)br.appendChild(el('button',{class:'btn',type:'button',id:'btnWhOff',onclick:async()=>{M.on=false;await editPipeline('wheel');renderPane();}},['↩ Asl g‘ildirakka qaytarish']));
     c.appendChild(br);
-    if(done){const R=S.result.wheel;c.appendChild(el('div',{class:'note',id:'whDone',style:'border-left:3px solid #34d399;padding-left:10px',html:'✓ Almashtirildi'+(R.catName?' («<b>'+esc(R.catName)+'</b>»)':'')+': '+R.tris.toLocaleString()+' poligon, diametri '+R.newDiam.toFixed(2)+' m, kengligi '+R.newWidth.toFixed(2)+' m'+(R.sepCal?', <b>'+R.calCount+' ta aylanmaydigan support</b>':'')+(R.origStripped?' (avvalgi eski supportlar avtomatik olib tashlandi)':'')+', yaltirash: <b>'+(M.shine?'yoqiq':'o‘chiq')+'</b>. Endi DFF/TXD yoki <b>⬇ Balon + Support ZIP</b> ni yuklab oling (rul burilishida ham support yurishi uchun skriptni CLEO ga tashlang).'}));}
+    if(done&&S.result.wheel.split){const R=S.result.wheel;c.appendChild(el('div',{class:'note',id:'whDone',style:'border-left:3px solid #34d399;padding-left:10px;line-height:1.55',html:'✓ Alohida almashtirildi — <b>OLD:</b> «'+esc(R.catName)+'» Ø'+R.newDiam.toFixed(2)+' m, eni '+R.newWidth.toFixed(2)+' m; <b>ORQA:</b> «'+esc(R.rearName)+'» Ø'+R.newDiamR.toFixed(2)+' m, eni '+R.newWidthR.toFixed(2)+' m.'+
+      '<br>📄 <b>vehicles.ide</b> (shu mashina qatori): 13-qiymat <code>WheelScale_Front</code> = <b>'+R.newDiam.toFixed(3)+'</b>, 14-qiymat <code>WheelScale_Rear</code> = <b>'+R.newDiamR.toFixed(3)+'</b> — balonlar yerga to‘g‘ri tegadi (100% o‘lchamda o‘zgartirish shart emas).'+
+      '<br>⚠ Transfender / Loco Low Co da bu mashinaga tuning g‘ildirak qo‘ymang — o‘yin ularni ustiga qo‘shadi. Endi DFF va TXD ni yuklab oling (ZIP tugmasi).'}));}
+    else if(done){const R=S.result.wheel;c.appendChild(el('div',{class:'note',id:'whDone',style:'border-left:3px solid #34d399;padding-left:10px',html:'✓ Almashtirildi'+(R.catName?' («<b>'+esc(R.catName)+'</b>»)':'')+': '+R.tris.toLocaleString()+' poligon, diametri '+R.newDiam.toFixed(2)+' m, kengligi '+R.newWidth.toFixed(2)+' m'+(R.sepCal?', <b>'+R.calCount+' ta aylanmaydigan support</b>':'')+(R.origStripped?' (avvalgi eski supportlar avtomatik olib tashlandi)':'')+', yaltirash: <b>'+(M.shine?'yoqiq':'o‘chiq')+'</b>. Endi DFF/TXD yoki <b>⬇ Balon + Support ZIP</b> ni yuklab oling (rul burilishida ham support yurishi uchun skriptni CLEO ga tashlang).'}));}
     else if(M.stripOrig&&S.result&&S.result.wheel&&S.result.wheel.stripOrig){const R=S.result.wheel;c.appendChild(el('div',{class:'note',id:'whDone',style:'border-left:3px solid #34d399;padding-left:10px',text:R.changed?'✓ Asl mashina balonlaridan yaltirash olib tashlandi ('+R.mats+' ta material). Endi DFF ni yuklab oling.':'ℹ Asl balonlarda yaltirash (MatFX) topilmadi — allaqachon o‘chiq.'}));}
     return;
   }
 
   // ---- O'z DFF / TXD faylidan almashtirish ----
+  c.appendChild(el('div',{class:'note',style:'border-left:3px solid var(--amber);padding-left:8px',html:'🔀 Old va orqa g‘ildiraklarga <b>har xil balon</b> qo‘yish — «📚 Tayyor katalog» bo‘limida («Old va orqa g‘ildiraklar alohida»).'}));
   c.appendChild(el('div',{class:'note',html:'Boshqa g‘ildirak modelini tanlang — sayt uni shu mashinaning g‘ildiragi o‘rniga qo‘yadi. Qabul qilinadi: <b>g‘ildirak DFF ning o‘zi</b> yoki <b>DFF + uning TXD si</b> (boshqa mashinaning DFF i ham bo‘ladi).'}));
   const fi=el('input',{type:'file',id:'whFile',accept:'.dff,.txd',multiple:true,style:'display:none'});
   fi.addEventListener('change',()=>{const fs=[...fi.files];fi.value='';if(fs.length)wheelFiles(fs,it);});c.appendChild(fi);
