@@ -6096,8 +6096,9 @@ const GOLD_STYLES=[
   {id:'damask',    nm:'Naqshli Oyna Tilla (Damask)', pure:false, mc:[255,180,12],  g:[228,166,30],  d:[56,28,8],  m:[164,104,18], h:[255,234,148], sh:'pat',     ek:'gold'},
 ];
 const GOLD_SHINES={
-  dx3:    {lbl:'🌟 SA_DirectX 3.0 / ENB 24K Oyna-Xrom (aks kuzovga «pishiriladi» — tavsiya)', env:0.6, refl:0.80, spec:1.0, sx:1.00, amb:0.80, dif:0.90, prelitVal:232, bake:true},
-  dx3deep:{lbl:'🔥 SA_DirectX 3.0 Chuqur Oyna-Xrom (kuchliroq kontrast, «pishirilgan» aks)',   env:0.75,refl:0.90, spec:1.0, sx:1.00, amb:0.62, dif:0.80, prelitVal:205, bake:true},
+  dx3:    {lbl:'🌟 SA_DirectX 3.0 JONLI oyna-tilla (real-time aks, yurganda oqadi — tavsiya)',          env:0.75,refl:0.85, spec:1.0, sx:1.00, amb:0.85, dif:1.0, prelitVal:232, live:'chrome'},
+  dx3gold:{lbl:'🔆 SA_DirectX 3.0 jonli tilla (tilla tus kuchliroq, aks yumshoqroq)',                env:0.70,refl:0.80, spec:1.0, sx:1.00, amb:0.85, dif:1.0, prelitVal:232, live:'mix'},
+  dx3bake:{lbl:'🖼 Pishirilgan statik aks (eski usul — aks chizilgan, harakatlanmaydi)',              env:0.6, refl:0.80, spec:1.0, sx:1.00, amb:0.80, dif:0.90, prelitVal:232, bake:true},
   vanilla:{lbl:'💎 Oddiy GTA SA / Mobil 24K Xrom (ENB siz, to‘q asos)',       env:1.0, refl:0.95, spec:1.0, sx:0.85, amb:0.14, dif:0.28, prelit:0.16},
   pat:    {lbl:'✨ Naqshli Xrom Tilla (SA_DirectX + Oddiy)',                   env:1.0, refl:0.92, spec:1.0, sx:0.95, amb:0.65, dif:0.90, prelitVal:205},
   satin:  {lbl:'Satin (mayin metallik tilla)',                                env:0.75,refl:0.48, spec:0.8, sx:1.00, amb:0.70, dif:0.90, prelitVal:215},
@@ -6193,6 +6194,45 @@ function goldBakeTex(kind,bright){
       const i=(y*W+x)*4;o[i]=cl(c[0]);o[i+1]=cl(c[1]);o[i+2]=cl(c[2]);o[i+3]=255;}}
   const t={name:(pal.nm+'b').slice(0,31),rgba:o,w:W,h:W};GOLD_TEX_CACHE.set(ck,t);return t;
 }
+/* SA_DirectX (Makarus) enbvehicle.fx «Chrome» niqobi -- shader kodidagi formulalar (tex -- faqat diffuz tekstura namunasi):
+ *   L=|tex|, n=tex/L;  mask3 = sat(max_i L^9 * n_i^-5.9)   -- tekstura juda qora bo'lmasin
+ *                      mask2 = sat(max_i L^-34 * n_i^3)    -- tekstura juda yorug' bo'lmasin (oq / yorqin sariqda 0!)
+ *   gg = sat(1.1 * mask0(specular>0) * mask3 * mask2 * mask5(0.6 -- shaffof emas));  r0 = lerp(r0, jonli aks, gg)
+ * Oq yoki yorqin tilla teksturada xrom O'CHADI -- avvalgi «tekis sariq» va «qotib qolgan chiziqlar» sababi shu. */
+function goldSadxMask(rgb){
+  const t=[0,1,2].map(i=>Math.max(1,+rgb[i]||0)/255),L=Math.hypot(t[0],t[1],t[2]),n=t.map(x=>x/L);
+  const m3=Math.min(1,Math.max(...n.map(x=>Math.pow(L,9)*Math.pow(x,-5.9)))),m2=Math.min(1,Math.max(...n.map(x=>Math.pow(L,-34)*x*x*x)));
+  return{L,m2,m3,gg:Math.min(1,1.1*m2*m3*0.6)};
+}
+/* rang tusi (hue) bo'yicha niqob oynasiga tushadigan bayt rang: 'chrome' -- oynaning o'rtasi (to'liq xrom, zaxira bilan),
+   'mix' -- mask2 ~ 0.5 (xrom ~ yarmi, qolgani tilla diffuz) */
+function goldLiveSolve(hue,mode){
+  const h=[0,1,2].map(i=>Math.max(14,+hue[i]||0)),hl=Math.hypot(h[0],h[1],h[2]),n=h.map(v=>v/hl);
+  const at=L=>n.map(x=>Math.max(10,Math.min(255,Math.round(x*L*255))));
+  if(mode!=='mix'){for(let L=0.88;L>0.5;L-=0.01){const c=at(L),m=goldSadxMask(c);if(m.m2>=0.999&&m.m3>=0.999)return c;}return at(0.8);}
+  let best=null,bd=9;
+  for(let L=0.90;L<=1.15;L+=0.0005){const c=at(L),m=goldSadxMask(c),d=Math.abs(m.m2-0.5);if(m.m3>=0.999&&d<bd){bd=d;best=c;}}
+  return best||at(1.0);
+}
+/* SA_DirectX JONLI oyna-tilla teksturasi: bir tekis (Kamalakda -- tilla/binafsha silliq o'tish), har piksel niqob oynasida.
+   Siqilmaydi (DXT rangni siljitib niqobdan chiqarib yuborishi mumkin). */
+function goldLiveTex(styleId,mode){
+  const st=GOLD_STYLES.find(x=>x.id===styleId)||GOLD_STYLES[0];mode=mode==='mix'?'mix':'chrome';
+  const ck='lv2_'+st.id+'_'+mode;if(GOLD_TEX_CACHE.has(ck))return GOLD_TEX_CACHE.get(ck);
+  const pal=GOLD_ENV_PAL[st.ek]||GOLD_ENV_PAL.gold,alt=pal.alt||null,grad=!!alt,W=grad?128:32,o=new Uint8Array(W*W*4),memo=new Map();
+  const solveK=k=>{if(!memo.has(k)){const hue=alt?[0,1,2].map(i=>st.g[i]+(alt[i]-st.g[i])*k):st.g;memo.set(k,goldLiveSolve(hue,mode));}return memo.get(k);};
+  let sr=0,sg=0,sb=0;
+  for(let y=0;y<W;y++)for(let x=0;x<W;x++){
+    let k=0;if(grad){const u=x/W,v=y/W;k=0.36+0.34*Math.sin(Math.PI*2*u)*Math.cos(Math.PI*2*v);k=Math.round(k*48)/48;}
+    const c=solveK(k),i=(y*W+x)*4;o[i]=c[0];o[i+1]=c[1];o[i+2]=c[2];o[i+3]=255;sr+=c[0];sg+=c[1];sb+=c[2];}
+  const N=W*W,t={name:('itsh_'+st.id+(mode==='mix'?'_lvm':'_lv')).slice(0,31),rgba:o,w:W,h:W,raw:true,grad,mode,avg:[sr/N,sg/N,sb/N]};
+  GOLD_TEX_CACHE.set(ck,t);return t;
+}
+/* jonli rejimda material rangi: tekstura x material = uslubning tilla rangi (255 dan oshmaydi) */
+function goldLiveMc(st,tex,br){
+  const E=st.id==='stealth'?[128,88,14]:st.mc;
+  return[0,1,2].map(i=>Math.max(0,Math.min(255,Math.round(255*E[i]*br/Math.max(1,tex.avg[i])))));
+}
 /* Naqshli uslublar (brushed, flake, carbon, honey, damask) uchun to'q kontrastli tri-planar diffuz tekstura */
 function goldTex(styleId,bright){
   const st=GOLD_STYLES.find(x=>x.id===styleId)||GOLD_STYLES[0];
@@ -6259,8 +6299,11 @@ function goldApply(bytes,opt){
   const shId=GOLD_SHINES[opt.shine]?opt.shine:(st.sh||'dx3'),sh=GOLD_SHINES[shId];
   const envMode=opt.envMode||'gold',scale=Math.max(0.3,Math.min(4,+opt.scale||1));
   // SA_DirectX 3.0 / ENB: sof oyna-xromda muhit aksi diffuz teksturaga "pishiriladi" (UV -- vertex normalidan), aks holda PBR shader uni oddiy sariq bo'yoq qilib qo'yadi
-  const bake=!!(st.pure&&sh.bake);
-  const diffTex=bake?goldBakeTex(st.ek,opt.bright):goldTex(st.id,opt.bright);
+  // SA_DirectX JONLI rejim: tekstura «Chrome» niqobi oynasida -> shader real-time aks beradi (yurganda / kamera aylanganda oqadi)
+  const live=st.pure&&sh.live?sh.live:null;
+  const bake=!live&&!!(st.pure&&sh.bake);
+  const diffTex=live?goldLiveTex(st.id,live):bake?goldBakeTex(st.ek,opt.bright):goldTex(st.id,opt.bright);
+  const lvUni=!!(live&&!diffTex.grad),pS=live?0.2*scale:scale;
   const envTex=envMode==='gold'?goldEnvTex(st.ek,opt.bright):null;
   const envName=envMode==='gold'?envTex.name:(envMode==='xchrome'?'xvehicleenv128':'vehicleenvmap128');
   // pure oyna xrom uchun scale slayderi envmap masshtabini (lentalar kengligini) ham sozlaydi!
@@ -6325,14 +6368,15 @@ function goldApply(bytes,opt){
           if(!diffTex||pl===0){outUV.push(uv0?uv0[o*2]:0,uv0?uv0[o*2+1]:0);}
           else if(bake){   // statik muhit xaritasi: yon tomon -- ufq chizig'i, tepa -- osmon, past -- yer; ikkala yon tomon simmetrik
             const uv=chromeUV([wp[o*3],wp[o*3+1],wp[o*3+2]],[wn[o*3],wn[o*3+1],wn[o*3+2]]);outUV.push(uv[0],uv[1]);}
-          else{const x=wp[o*3],y=wp[o*3+1],z=wp[o*3+2];if(pl===1)outUV.push(y*scale,z*scale);else if(pl===2)outUV.push(x*scale,z*scale);else outUV.push(x*scale,y*scale);}
+          else if(lvUni){outUV.push(0.5,0.5);}   // bir tekis jonli tekstura: UV ahamiyatsiz (piksel markazi)
+          else{const x=wp[o*3],y=wp[o*3+1],z=wp[o*3+2];if(pl===1)outUV.push(y*pS,z*pS);else if(pl===2)outUV.push(x*pS,z*pS);else outUV.push(x*pS,y*pS);}
           return ni;
         };
         for(let t=0;t<nT;t++){
           const mi=g.tris[t*4+3],a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2];
           if(!sel[mi]){outT.push(emitV(a,0),emitV(b,0),emitV(c,0),mi);continue;}
           let pl=1;
-          if(diffTex&&triplanar&&!bake){
+          if(diffTex&&triplanar&&!bake&&!lvUni){
             const a3=a*3,b3=b*3,c3=c*3;
             const e1x=wp[b3]-wp[a3],e1y=wp[b3+1]-wp[a3+1],e1z=wp[b3+2]-wp[a3+2];
             const e2x=wp[c3]-wp[a3],e2y=wp[c3+1]-wp[a3+1],e2z=wp[c3+2]-wp[a3+2];
@@ -6389,7 +6433,7 @@ function goldApply(bytes,opt){
     // materiallar: pure xromda diffuz tekstura YO'Q (isTextured = 0) -> 100% real-time jonli oyna aksi!
     const ml=child(gc,T.MATLIST),mats=childs(ml,T.MATERIAL),mdv=dvOf(child(ml,T.STRUCT).data),cnt=mdv.getUint32(0,true),slot=[];let k=0;
     for(let i=0;i<cnt;i++){const idx=mdv.getInt32(4+i*4,true);slot.push(idx<0?mats[k++]:slot[idx]);}
-    const doneM=new Set(),brK=Math.max(0.75,Math.min(1.25,+opt.bright||1)),mcCol=diffTex?[255,255,255]:st.mc.map(v=>Math.max(0,Math.min(255,Math.round(v*brK))));
+    const doneM=new Set(),brK=Math.max(0.75,Math.min(1.25,+opt.bright||1)),mcCol=live?goldLiveMc(st,diffTex,brK):diffTex?[255,255,255]:st.mc.map(v=>Math.max(0,Math.min(255,Math.round(v*brK))));
     for(let i=0;i<cnt;i++){
       if(!sel[i]||!slot[i]||doneM.has(slot[i]))continue;doneM.add(slot[i]);matsChanged++;
       const mc=slot[i],ver=mc.ver,ms=child(mc,T.STRUCT),d=new Uint8Array(ms.data.length<28?28:ms.data.length);
@@ -6418,7 +6462,7 @@ function goldApply(bytes,opt){
     else if(mf.data.length>=4&&!dvOf(mf.data).getUint32(0,true)){const d=new Uint8Array(mf.data);dvOf(d).setUint32(0,1,true);mf.data=d;}
   }
   const tex=[];if(diffTex)tex.push(diffTex);if(envTex&&envTex!==diffTex)tex.push(envTex);
-  return{dff:serialize(ctx.roots),tex,stats:{geoms:modified.size,tris:selTris,mats:matsChanged,dupVerts,skipped:skipped.length,style:st.id,styleName:st.nm,shine:shId,bake,envTex:fx.envTex,texName:diffTex?diffTex.name+(bake?' (aks kuzovga pishirilgan)':''):'(teksturasiz — 100% jonli xrom)'}};
+  return{dff:serialize(ctx.roots),tex,stats:{geoms:modified.size,tris:selTris,mats:matsChanged,dupVerts,skipped:skipped.length,style:st.id,styleName:st.nm,shine:shId,bake,live,sadx:live?goldSadxMask(diffTex.avg):null,envTex:fx.envTex,texName:diffTex?diffTex.name+(bake?' (aks kuzovga pishirilgan)':live?' (SA_DirectX jonli xrom niqobida)':''):'(teksturasiz — 100% jonli xrom)'}};
 }
 
 
@@ -13911,7 +13955,7 @@ function hlApply(bytes,opt){
   return{dff:serialize(ctx.roots),report};
 }
 
-root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
+root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldLiveTex,goldLiveSolve,goldSadxMask,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdBuild,hdDescribe,HD_F,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply};
 })(GV);
 /* ---- extension: DFF materials with textures list helper, RW 3.6 version constants ---- */
 (function(G){
@@ -18480,12 +18524,13 @@ async function editPipeline(why){
         const gr=G.DFF.goldApply(dff,{keys:goldKeys(it),style:GD.style,shine:GD.shine,envMode:GD.envMode,scale:GD.scale,bright:GD.bright}),gs=gr.stats;
         dff=gr.dff;changed=true;goldRep=gs;
         for(const t of gr.tex){
-          txd=G.txdPutTexture(txd,G.makeTxdTexture(t.name,t.rgba,t.w,t.h,{compress:t.name.endsWith('env')?'none':(GD.compress||'none'),mips:true}));goldTexAdded=true;
+          txd=G.txdPutTexture(txd,G.makeTxdTexture(t.name,t.rgba,t.w,t.h,{compress:(t.raw||t.name.endsWith('env'))?'none':(GD.compress||'none'),mips:true}));goldTexAdded=true;
           G.poolAdd({name:t.name,w:t.w,h:t.h,rgba:t.rgba,src:null,fmtName:'Gold tekstura',levels:1,origin:'gold:'+t.name});
         }
         if(gr.tex.length&&viewer&&viewer.ok)viewer.invalidateTextures();
         const shL=(G.DFF.GOLD_SHINES[gs.shine]||{}).lbl||gs.shine;
         info.push('✨ Gold (tilla) tekstura («'+gs.styleName+'»): '+gs.geoms+' ta geometriya, '+gs.tris.toLocaleString()+' poligon, '+gs.mats+' ta material yaltiroq tillaga o‘tkazildi (yaltirash: '+shL+', aks: «'+gs.envTex+'»). TXD ga '+gr.tex.length+' ta tekstura qo‘shildi ('+gr.tex.map(t=>t.name).join(', ')+').');
+        if(gs.live)info.push('SA_DirectX jonli xrom: o‘yinda Shift+Enter → ENBVEHICLE → «Chrome: Enable» belgilangan bo‘lsin (aks kuchi — «Chrome - Brightness»). Kuzov teksturasi «'+gs.texName.split(' ')[0]+'» siqilmagan holda qo‘shildi — uni DXT ga siqmang va boshqa teksturaga almashtirmang.');
         if(gs.skipped)warn.push('Gold tekstura: '+gs.skipped+' ta geometriyada (breakable/skin/juda zich) qo‘llanmadi.');
         if(!tp&&!(L.on&&L.img))warn.push('Mashinaning TXD fayli yuklanmagan — yuklab olinadigan TXD da faqat Gold teksturalari bor. Mashinaning o‘z TXD sini «Fayllar» ga qo‘shing.');
       }catch(e){warn.push('Gold tekstura qo‘llanmadi: '+e.message);}
@@ -18768,7 +18813,7 @@ function paneGold(p,it){
   const GD=S.gold,D=G.DFF,scan=(()=>{try{return livScan(it);}catch(e){return null;}})();
   p.appendChild(el('h3',{text:'✨ Gold (tilla) yaltiroq kuzov teksturasi — 12 xil'}));
   const c=el('div',{class:'card',style:'border-color:rgba(246,200,52,.35)'});p.appendChild(c);
-  c.appendChild(el('div',{class:'note',html:'Mashina kuzovini <b>24K yaltiroq tilla (Dubai Gold Chrome)</b>, suyuq tilla, chiziqli, zarli, pushti tilla, tilla karbon yoki asalari tilla teksturaga o‘tkazing. <b>SA_DirectX 3.0 / ENB uchun:</b> bu grafikaning PBR shaderi MatFX aksini deyarli ko‘rsatmaydi — teksturasiz «sof xrom» o‘yinda oddiy sariq bo‘yoq bo‘lib qolardi. Endi <code>SA_DirectX 3.0</code> rejimida oyna-xrom aksi (osmon, ufq chizig‘i, yorqin chaqnashlar) <b>kuzov teksturasining o‘ziga «pishiriladi»</b> (har vertexning yo‘nalishiga qarab) va ustiga jonli <code>Reflection / Specular</code> ham qo‘shiladi — shuning uchun SA_DirectX 3.0, ENB, oddiy GTA SA va telefonda ham yaltiroq oyna-tilla bo‘lib ko‘rinadi. «Naqsh zichligi» aks chiziqlarining zichligini o‘zgartiradi. Faqat oddiy GTA SA (ENB siz) uchun to‘q asosli jonli xrom — «Oddiy GTA SA / Mobil» rejimi.'}));
+  c.appendChild(el('div',{class:'note',html:'Mashina kuzovini <b>24K yaltiroq tilla (Dubai Gold Chrome)</b>, suyuq tilla, pushti tilla, chiziqli, zarli, tilla karbon yoki asalari tilla teksturaga o‘tkazing. <b>SA_DirectX 3.0 uchun — «JONLI» rejim (tavsiya):</b> SA_DirectX mashina shaderi kuzovga real-time oyna-xrom aksini faqat diffuz tekstura yorqinligi o‘rta oraliqda bo‘lganda beradi — oq yoki yorqin sariq teksturada «Chrome» o‘chadi (shuning uchun avval tekis sariq, keyin «pishirilgan» qotib qolgan chiziqlar ko‘rindi). Jonli rejimda kuzovga shu oraliqqa aniq tushadigan bir tekis o‘rta-tilla tekstura qo‘yiladi: SA_DirectX unga osmon, binolar va yo‘l aksini beradi — mashina yurganda va kamera aylanganda aks oqib, tovlanib turadi. O‘yinda <b>Shift+Enter → ENBVEHICLE → «Chrome: Enable»</b> belgilangan bo‘lishi shart, aks kuchi — «Chrome - Brightness». Aksning o‘z rangini SA_DirectX beradi (kumushrangroq) — tilla tus kuchliroq bo‘lsin desangiz «jonli tilla» rejimini tanlang. Eski «pishirilgan» (statik) rejim ham qoldi; oddiy GTA SA / mobil uchun — «Oddiy GTA SA / Mobil» rejimi.'}));
   if(!scan){c.appendChild(el('div',{class:'note',style:'color:#fb7185',text:'Bu DFF da kuzov materiallarini o‘qib bo‘lmadi.'}));return;}
   // 12 xil tilla tekstura kartochkalari
   const grid=el('div',{class:'ggrid',id:'goldGrid'});
@@ -18782,11 +18827,11 @@ function paneGold(p,it){
   }
   c.appendChild(grid);
   const curSt=D.GOLD_STYLES.find(x=>x.id===GD.style)||D.GOLD_STYLES[0];
-  c.appendChild(el('div',{class:'note',style:'border-left:3px solid #f6c834;padding-left:8px',html:'Tanlangan: <b>'+esc(curSt.nm)+'</b> — '+(curSt.pure?'<b>sof jonli oyna-xrom</b> (diffuz teksturasiz, statik chiziq yo‘q)':'naqshli tilla (<code>itsh_gold_'+esc(curSt.id)+'</code>) + jonli xrom aksi')+'.'}));
+  c.appendChild(el('div',{class:'note',style:'border-left:3px solid #f6c834;padding-left:8px',html:'Tanlangan: <b>'+esc(curSt.nm)+'</b> — '+(curSt.pure?((D.GOLD_SHINES[GD.shine]||{}).live?'<b>SA_DirectX jonli oyna-tilla</b> (o‘rta-tilla tekstura <code>itsh_'+esc(curSt.id)+((D.GOLD_SHINES[GD.shine]||{}).live==='mix'?'_lvm':'_lv')+'</code> — SA_DirectX «Chrome» niqobiga mos, aks real-time)':(D.GOLD_SHINES[GD.shine]||{}).bake?'<b>pishirilgan statik aks</b> (aks teksturaga chizilgan, harakatlanmaydi)':'<b>sof jonli oyna-xrom</b> (diffuz teksturasiz — oddiy GTA SA / mobil uchun)'):'naqshli tilla (<code>itsh_gold_'+esc(curSt.id)+'</code>) + jonli xrom aksi')+'.'}));
   const row=(label,ctl)=>el('div',{class:'row'},[el('label',{text:label}),ctl]);
   // yaltirash darajasi
   const shSel=el('select',{id:'goldShine'},Object.entries(D.GOLD_SHINES).map(([k,v])=>el('option',{value:k,text:v.lbl,selected:GD.shine===k})));
-  shSel.addEventListener('change',()=>{GD.shine=shSel.value;if(GD.shine==='vanilla')GD.envMode='gold';else if(GD.shine==='dx3'||GD.shine==='dx3deep')GD.envMode='game';if(GD.on)editPipeline('gold').then(()=>renderPane());else renderPane();});
+  shSel.addEventListener('change',()=>{GD.shine=shSel.value;if(GD.shine==='vanilla')GD.envMode='gold';else if(/^dx3/.test(GD.shine))GD.envMode='game';if(GD.on)editPipeline('gold').then(()=>renderPane());else renderPane();});
   c.appendChild(row('Yaltirash (xrom aksi)',shSel));
   // aks teksturasi (EnvMap)
   const envSel=el('select',{id:'goldEnv'},[['game','vehicleenvmap128 (SA_DirectX 3.0 / ENB — doim ishlaydigan aks, tavsiya)'],['gold','itsh_goldenv (oddiy ENB-siz GTA SA / Mobil — 24K oyna xaritasi)'],['xchrome','xvehicleenv128 (SkyGFX / maxsus xrom)']].map(([v,t])=>el('option',{value:v,text:t,selected:GD.envMode===v})));
