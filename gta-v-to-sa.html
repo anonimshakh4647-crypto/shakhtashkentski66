@@ -17021,8 +17021,9 @@ async function buildYtd(texs){ // texs: [{name, enc}]
   for(let i=1;i<list.length;i++)if(list[i].hash===list[i-1].hash)throw new Error('Tekstura nomlari to‘qnashdi: '+list[i].name);
   const n=list.length;
   // gfx: piksellar
-  const gblocks=list.map(t=>({size:al(t.enc.data.length,16)}));
-  const gp=packPages(gblocks,0x2000,256,false,120);
+  // har tekstura 4 KB chegarasidan, 4 KB ga yaxlitlangan joy bilan (GTA 5 tekstura sarlavhasidagi fizik hajm shu)
+  const gblocks=list.map(t=>({size:al(t.enc.data.length,4096)}));
+  const gp=packPages(gblocks,0x2000,4096,false,120);
   // sys: dict(0x40) + pagesinfo + hash[] + ptr[] + tex(0x90)[] + nomlar
   const sysBlocks=[{size:0x40},{size:0},{size:al(n*4,16)},{size:al(n*8,16)}];
   list.forEach(()=>sysBlocks.push({size:0x90}));
@@ -17040,7 +17041,10 @@ async function buildYtd(texs){ // texs: [{name, enc}]
   sysBuf[PI-SYS+8]=sp.pages.length;sysBuf[PI-SYS+9]=gp.pages.length;
   list.forEach((t,i)=>{
     w32(HASH+i*4,t.hash);wp(PTRS+i*8,TX(i));
-    const a=TX(i),e=t.enc;w32(a,0x40617568);wp(a+0x28,NM(i));w32(a+0x30,0x00800001);w32(a+0x40,e.usage||20);
+    const a=TX(i),e=t.enc,argb=e.fmt===21,phys=al(e.data.length,4096);
+    if(phys>=0x1000000)throw new Error('Tekstura juda katta: '+t.name);
+    // +0x40: fizik hajm (4 KB) | turi — 0 bo'lsa o'yin ERR_SYS_INVALIDRESOURCE_5 beradi
+    w32(a,0xB6F0EE97);w32(a+4,argb?0:1);wp(a+0x28,NM(i));w32(a+0x30,0x00800001);w32(a+0x40,(phys|(argb?0x20000001:0))>>>0);
     w16(a+0x50,e.w);w16(a+0x52,e.h);w16(a+0x54,1);w16(a+0x56,e.stride);w32(a+0x58,e.fmt);sysBuf[a-SYS+0x5D]=e.levels;
     const go=gp.off[i];gfxBuf.set(e.data,go);wp(a+0x70,GFX+go);
     for(let k=0;k<t.name.length;k++)sysBuf[NM(i)-SYS+k]=t.name.charCodeAt(k)&127;
