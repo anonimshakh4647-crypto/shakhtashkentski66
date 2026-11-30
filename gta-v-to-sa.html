@@ -2046,7 +2046,7 @@ function applyLogos(bytes,opt){
  *    chegaralar yangilanadi. 2DFX nur nuqtalari ham suriladi. G'ildirak geometriyasi (wheel) o'zgarmaydi. */
 const LIMO_WHEEL=f=>{let p=f,n=0;while(p&&n++<64){if(/^wheel/i.test(p.name||''))return true;p=p.par;}return false;};
 /* Mashinani o'lchab, kesish joyi variantlarini beradi (dunyo Y koordinatasi) */
-function limoScan(bytes){
+function limoScan(bytes,opt){
   const ctx=dffCtx(bytes),{F,A,G,rwv}=ctx,W=new Map();F.forEach(f=>W.set(f,fWorld(f)));
   const wf=[],wr=[],wzs=[];for(const f of F){const m=/^wheel_([lr])([fbm])_dummy$/i.exec(f.name||'');if(m){(m[2].toLowerCase()==='f'?wf:wr).push(W.get(f).p[1]);wzs.push(W.get(f).p[2]);}}
   let r=0.33;const wa=A.find(a=>/^wheel$/i.test(a.frame.name||''));
@@ -2058,8 +2058,31 @@ function limoScan(bytes){
   if(mn[0]>mx[0])throw new Error('Mashina geometriyasi topilmadi');
   // yon siluet (sxema uchun): har Y bo'lagida eng yuqori va eng past nuqta
   const NB=96,top=new Array(NB).fill(-1e30),bot=new Array(NB).fill(1e30),bi=y=>Math.max(0,Math.min(NB-1,Math.floor((y-mn[1])/((mx[1]-mn[1])||1)*NB)));
-  for(const a of seen){const gc=G[a.geom];let g;try{g=decodeGeometry(gc,rwv);}catch(e){continue;}if(g.native||!g.pos)continue;const Wf=W.get(a.frame);
-    for(let i=0;i<g.nV;i++){const q=TF.pt([g.pos[i*3],g.pos[i*3+1],g.pos[i*3+2]],Wf),k=bi(q[1]);if(q[2]>top[k])top[k]=q[2];if(q[2]<bot[k])bot[k]=q[2];}}
+  // tom chizig'i (kesish joyini tanlash uchun): har 1 sm da ko'ndalang kesimning eng yuqori nuqtasi -- uchburchaklar bo'yicha
+  // (vertexlar orasida bo'shliq qolmaydi). Yon tomondagi kesmalar (|x| > 0.6 yarim kenglik): shaffof material -- oyna, aks holda -- ustun/kuzov.
+  const RD=0.01,RN=Math.max(8,Math.ceil((mx[1]-mn[1])/RD)+1),rTop=new Float64Array(RN).fill(-1e30),hw=(mx[0]-mn[0])/2,xc=(mx[0]+mn[0])/2,sideS=[],sideT=[],fyr=new Map(),gws=[];
+  for(const a of seen){const gc=G[a.geom];let g;try{g=decodeGeometry(gc,rwv);}catch(e){continue;}if(g.native||!g.pos)continue;const Wf=W.get(a.frame),dam=/_dam$/i.test(a.frame.name||''),wp=new Float64Array(g.nV*3);
+    let fy=dam?null:fyr.get(a.frame);if(!fy&&!dam)fyr.set(a.frame,fy=[1e30,-1e30]);
+    for(let i=0;i<g.nV;i++){const q=TF.pt([g.pos[i*3],g.pos[i*3+1],g.pos[i*3+2]],Wf),k=bi(q[1]);wp[i*3]=q[0];wp[i*3+1]=q[1];wp[i*3+2]=q[2];if(q[2]>top[k])top[k]=q[2];if(q[2]<bot[k])bot[k]=q[2];
+      if(fy){if(q[1]<fy[0])fy[0]=q[1];if(q[1]>fy[1])fy[1]=q[1];}}
+    if(!dam&&g.nTri){const tg=opt&&typeof opt.tex==='function'?opt.tex:null,uv=g.uvs&&g.uvs[0]||null;
+      gws.push({g,wp,opq:(g.materials||[]).map(m=>!(m&&m.color&&m.color[3]<250)),uv,tx:tg&&uv?(g.materials||[]).map(m=>{let t=null;try{t=m&&m.tex?tg(m.tex):null;}catch(e){}return t&&t.rgba&&t.w>0&&t.h>0&&t.rgba.length>=t.w*t.h*4?t:null;}):null});}}
+  {// tezlik: tomdan ancha pastdagi uchburchaklar (pol, salon pasti, ostona) o'tkazib yuboriladi. Chegara -- shu joy atrofidagi (±3 bo'lak)
+   // eng past "eng yuqori nuqta" dan 0.5 m pastda: tor do'ngliklar (antenna, migalka) chegarani ko'tarmaydi, qiya joylarda esa chegara pastroq (xavfsiz)
+   const lim=new Float64Array(NB);for(let k=0;k<NB;k++){let m=1e30;for(let j=Math.max(0,k-3);j<=Math.min(NB-1,k+3);j++)if(top[j]>-1e29&&top[j]<m)m=top[j];lim[k]=m>=1e29?-1e30:m-0.5;}
+   const sl1=(g,wp,opq,uv,tx)=>{const T=g.tris,y00=mn[1],lh=0.6*hw;
+    for(let t=0;t<g.nTri;t++){const i0=T[t*4]*3,i1=T[t*4+1]*3,i2=T[t*4+2]*3,za=wp[i0+2],zb=wp[i1+2],zd=wp[i2+2],ya=wp[i0+1],yb=wp[i1+1],yd=wp[i2+1];
+      if(tx){const tex=opq[T[t*4+3]]===false?null:tx[T[t*4+3]];if(tex&&Math.max(Math.abs(wp[i0]-xc),Math.abs(wp[i1]-xc),Math.abs(wp[i2]-xc))>lh)sideT.push({wp,uv,tex,i0,i1,i2});}   // yon sirt teksturasi (yozuvlar)
+      if(Math.max(za,zb,zd)<lim[bi((ya+yb+yd)/3)])continue;
+      const k0=Math.max(0,Math.ceil((Math.min(ya,yb,yd)-y00)/RD)),k1=Math.min(RN-1,Math.floor((Math.max(ya,yb,yd)-y00)/RD));if(k1<k0)continue;
+      const xa=wp[i0]-xc,xb=wp[i1]-xc,xd=wp[i2]-xc,side=Math.max(Math.abs(xa),Math.abs(xb),Math.abs(xd))>lh,op=opq[T[t*4+3]]===false?0:1;
+      for(let k=k0;k<=k1;k++){const ys=y00+k*RD;let n=0,x0=0,z0=0,x1=0,z1=0;
+        if((ya-ys)*(yb-ys)<=0&&ya!==yb){const u=(ys-ya)/(yb-ya);x0=xa+(xb-xa)*u;z0=za+(zb-za)*u;n=1;}
+        if((yb-ys)*(yd-ys)<=0&&yb!==yd){const u=(ys-yb)/(yd-yb),x=xb+(xd-xb)*u,z=zb+(zd-zb)*u;if(n){x1=x;z1=z;}else{x0=x;z0=z;}n++;}
+        if(n<2&&(yd-ys)*(ya-ys)<=0&&yd!==ya){const u=(ys-yd)/(ya-yd),x=xd+(xa-xd)*u,z=zd+(za-zd)*u;if(n){x1=x;z1=z;}else{x0=x;z0=z;}n++;}
+        if(n<2)continue;if(z0>rTop[k])rTop[k]=z0;if(z1>rTop[k])rTop[k]=z1;
+        if(side&&x0*x1>0&&Math.min(Math.abs(x0),Math.abs(x1))>lh)sideS.push(k,x0+xc,z0,x1+xc,z1,op);}}};
+   for(const e of gws)sl1(e.g,e.wp,e.opq,e.uv,e.tx);}   // alohida funksiya -- katta limoScan ichida sikl optimallashmaydi
   for(let k=0;k<NB;k++)if(top[k]<=-1e29){top[k]=-1e30;bot[k]=1e30;}
   const L=mx[1]-mn[1];let yF=wf.length?Math.max(...wf):NaN,yR=wr.length?Math.min(...wr):NaN;
   const wOk=yF-yR>0.25*L;if(!wOk){yF=mn[1]+0.78*L;yR=mn[1]+0.22*L;}   // g'ildirak dummylari yo'q yoki noto'g'ri (hammasi 0 da)
@@ -2071,10 +2094,73 @@ function limoScan(bytes){
   if(fd)P.fdoor={y:cl(mid(fd)),lbl:'Old eshik o‘rtasi — old eshik ham cho‘ziladi (bitta uzun eshik)'};
   if(fd&&rd)P.between={y:cl((fd[0]+rd[1])/2),lbl:'Old va orqa eshik orasi (B ustun) — eshiklar asl holida'};
   if(fd&&!rd&&fd[0]-lo>0.3)P.behind={y:cl((lo+fd[0])/2),lbl:'Eshikdan orqada (yon panel / orqa oyna) — eshik asl holida'};
-  const auto=P.between?'between':P.behind?'behind':'center';   // standart: eshiklar cho'zilmaydi, har biri alohida ochiladi
+  let auto=P.between?'between':P.behind?'behind':'center';   // standart: eshiklar cho'zilmaydi, har biri alohida ochiladi
+  // ---- tom: qo'shiladigan qism kesimdagi shaklni takrorlaydi -> uning tomi TEKIS. Kesim tom qiya joyga tushsa old/orqa qismlar qiya
+  // davom etadi, o'rtasi tekis -> tom bukilgan (qiyshiq) ko'rinadi. Shuning uchun tom tekis (qiyaligi ~0) joy qidiriladi.
+  {let last=NaN;for(let k=0;k<RN;k++){if(rTop[k]>-1e29)last=rTop[k];else if(!isNaN(last))rTop[k]=last;}
+   last=NaN;for(let k=RN-1;k>=0;k--){if(rTop[k]>-1e29)last=rTop[k];else rTop[k]=isNaN(last)?mx[2]:last;}}
+  // tor do'ngliklar (migalka, antenna, chiroq) olib tashlanadi: 0.5 m oynada "ochish" (avval min, keyin max), so'ng ±10 sm o'rtacha
+  const win=(a,w,mxm)=>{const o=new Float64Array(a.length);for(let i=0;i<a.length;i++){let m=a[i];for(let j=Math.max(0,i-w);j<=Math.min(a.length-1,i+w);j++)if(mxm?a[j]>m:a[j]<m)m=a[j];o[i]=m;}return o;};
+  const rOpen=win(win(rTop,25,false),25,true),roof=new Float64Array(RN);
+  for(let i=0;i<RN;i++){let sm=0,c=0;for(let j=Math.max(0,i-10);j<=Math.min(RN-1,i+10);j++){sm+=rOpen[j];c++;}roof[i]=sm/c;}
+  const rk=y=>Math.max(0,Math.min(RN-1,Math.round((y-mn[1])/RD)));
+  const roofSlope=y=>{if(!isFinite(y))return 0;const k=rk(y),a=Math.max(0,k-12),b=Math.min(RN-1,k+12);return b>a?(roof[b]-roof[a])/((b-a)*RD):0;};
+  // yon oyna zonasi (tomdan 12..30 sm pastda): tashqi sirt noshaffof bo'lsa -- ustun (B/C ustun, yopiq panel). U yerdan kesilsa qo'shilgan qism oynasiz bo'ladi.
+  const kA=rk(lo-0.3),kB=rk(hi+0.3),NZ=19,opk=new Float64Array(RN),bu=new Float64Array(NZ*2),bo=new Uint8Array(NZ*2),byK=new Map();
+  for(let i=0;i<sideS.length;i+=6){const k=sideS[i];if(k<kA||k>kB)continue;let l=byK.get(k);if(!l)byK.set(k,l=[]);l.push(i);}
+  for(let k=kA;k<=kB;k++){const zt=roof[k]-0.12,zb=roof[k]-0.30,l=byK.get(k);bu.fill(-1);bo.fill(0);if(!l)continue;
+    for(const i of l){const xa=sideS[i+1],za=sideS[i+2],xb=sideS[i+3],zb2=sideS[i+4],op=sideS[i+5],sd=xa>xc?NZ:0,z0=Math.min(za,zb2),z1=Math.max(za,zb2);if(z1<zb||z0>zt)continue;
+      for(let j=0;j<NZ;j++){const z=zb+j*0.01;if(z<z0||z>z1)continue;const x=Math.abs(zb2-za)<1e-9?(Math.abs(xa-xc)>Math.abs(xb-xc)?xa:xb):xa+(xb-xa)*(z-za)/(zb2-za),u=Math.abs(x-xc);if(u>bu[sd+j]){bu[sd+j]=u;bo[sd+j]=op;}}}
+    let c=0;for(let j=0;j<NZ*2;j++)if(bu[j]>0&&bo[j])c++;opk[k]=c/(NZ*2);}
+  const opAt=y=>{const k=rk(y);let m=0;for(let j=Math.max(kA,k-5);j<=Math.min(kB,k+5);j++){const d=Math.abs(j-k)*RD,w=d<=0.02?1:(0.05-d)/0.03;if(opk[j]*w>m)m=opk[j]*w;}return m;};
+  // yon sirt teksturasidagi yozuv/raqam/chiziq uchlari: qo'shilgan qism kesimdagi tekstura ustunini takrorlaydi -> kesim yozuv ustidan
+  // o'tsa, u uzun chiziqlarga aylanadi ("1 ——— 02"). Har kesimda: tekstura Y bo'ylab ±1.5/3 sm da keskin o'zgaradigan balandlik (m).
+  const tdet=new Float64Array(RN);let hasTex=false;
+  if(sideT.length){hasTex=true;const kd0=rk(lo-0.05),kd1=rk(hi+0.05),y00=mn[1];
+    const smp=(t,u,v)=>{u-=Math.floor(u);v-=Math.floor(v);const x=Math.min(t.w-1,(u*t.w)|0),y=Math.min(t.h-1,(v*t.h)|0),i=(y*t.w+x)*4,a=t.rgba;return(a[i]<<16)|(a[i+1]<<8)|a[i+2];};
+    const cdf=(p,q)=>Math.max(Math.abs((p>>16)-(q>>16)),Math.abs(((p>>8)&255)-((q>>8)&255)),Math.abs((p&255)-(q&255)));
+    // faqat tashqi sirt: har kesim va balandlikda (2 sm) eng tashqi |x| dan 3 sm ichkarigacha -- ichki eshik qoplamasi va salon hisobga olinmaydi
+    const ZB=0.02,zb0=mn[2],NZB=Math.max(1,Math.ceil((mx[2]-mn[2])/ZB)+1),NK=kd1-kd0+1,outer=new Float32Array(NK*NZB*2).fill(-1);
+    const sd=(o,pass)=>{const w=o.wp,uv=o.uv,t=o.tex,i0=o.i0,i1=o.i1,i2=o.i2,py=w[i0+1],pz=w[i0+2],y1=w[i1+1]-py,z1=w[i1+2]-pz,y2=w[i2+1]-py,z2=w[i2+2]-pz,dt=y1*z2-y2*z1;
+      if(Math.abs(dt)<1e-7)return;   // yondan qaraganda chiziq (ustki/ostki sirt) -- yozuv ko'rinmaydi
+      const px=w[i0]-xc,x1=w[i1]-xc-px,x2=w[i2]-xc-px,Xy=(x1*z2-x2*z1)/dt,Xz=(x2*y1-x1*y2)/dt,sdo=(px+x1/3+x2/3)>0?NK*NZB:0;
+      const j0=i0/3*2,j1=i1/3*2,j2=i2/3*2,u0=uv[j0],v0=uv[j0+1],du1=uv[j1]-u0,dv1=uv[j1+1]-v0,du2=uv[j2]-u0,dv2=uv[j2+1]-v0;
+      const Uy=(du1*z2-du2*z1)/dt,Uz=(du2*y1-du1*y2)/dt,Vy=(dv1*z2-dv2*z1)/dt,Vz=(dv2*y1-dv1*y2)/dt;
+      const ya=w[i0+1],yb=w[i1+1],yd=w[i2+1],za=w[i0+2],zb=w[i1+2],zd=w[i2+2];
+      const k0=Math.max(kd0,Math.ceil((Math.min(ya,yb,yd)-y00)/RD)),k1=Math.min(kd1,Math.floor((Math.max(ya,yb,yd)-y00)/RD));
+      for(let k=k0;k<=k1;k++){const ys=y00+k*RD;let n=0,zl=1e30,zh=-1e30;
+        if((ya-ys)*(yb-ys)<=0&&ya!==yb){const z=za+(zb-za)*(ys-ya)/(yb-ya);zl=Math.min(zl,z);zh=Math.max(zh,z);n++;}
+        if((yb-ys)*(yd-ys)<=0&&yb!==yd){const z=zb+(zd-zb)*(ys-yb)/(yd-yb);zl=Math.min(zl,z);zh=Math.max(zh,z);n++;}
+        if((yd-ys)*(ya-ys)<=0&&yd!==ya){const z=zd+(za-zd)*(ys-yd)/(ya-yd);zl=Math.min(zl,z);zh=Math.max(zh,z);n++;}
+        const len=zh-zl;if(n<2||!(len>1e-4))continue;const ns=Math.min(60,Math.ceil(len/0.005)),st=len/ns,kb=sdo+(k-kd0)*NZB;
+        for(let q=0;q<ns;q++){const z=zl+(q+0.5)*st,dy0=ys-py,dz0=z-pz,ax=Math.abs(px+Xy*dy0+Xz*dz0),zi=kb+Math.max(0,Math.min(NZB-1,Math.floor((z-zb0)/ZB)));
+          if(pass===0){if(ax>outer[zi])outer[zi]=ax;continue;}if(ax<outer[zi]-0.03)continue;
+          const u=u0+Uy*dy0+Uz*dz0,v=v0+Vy*dy0+Vz*dz0,c=smp(t,u,v);
+          if(cdf(c,smp(t,u+Uy*0.015,v+Vy*0.015))>60||cdf(c,smp(t,u-Uy*0.015,v-Vy*0.015))>60||cdf(c,smp(t,u+Uy*0.03,v+Vy*0.03))>60||cdf(c,smp(t,u-Uy*0.03,v-Vy*0.03))>60)tdet[k]+=st;}}};
+    for(const o of sideT)sd(o,0);for(const o of sideT)sd(o,1);}
+  const texAt=y=>{const k=rk(y);let m=0;for(let j=Math.max(0,k-1);j<=Math.min(RN-1,k+1);j++)if(tdet[j]>m)m=tdet[j];return m*100/2;};   // sm, bir yonda
+  // tomdagi alohida narsa (migalka va h.k.) ustidan kesilsa -- u ham cho'zilib ketadi
+  const accAt=y=>{const k=rk(y);for(let j=Math.max(0,k-2);j<=Math.min(RN-1,k+2);j++)if(rTop[j]-roof[j]>0.04)return 0.1;return 0;};
+  // eshiklar (applyLimo dagidek: door_??_dummy ostidagi hamma geometriya): bir yondagi faqat bitta eshik kesilsa -- o'sha eshik cho'ziladi
+  const dmy={};for(const f of F){const m=/^door_([lr])([fr])_dummy$/i.exec(f.name||'');if(!m)continue;let y0=1e30,y1=-1e30;
+    for(const [fr,yy] of fyr){let p=fr,n=0;while(p&&p!==f&&n++<64)p=p.par;if(p!==f)continue;if(yy[0]<y0)y0=yy[0];if(yy[1]>y1)y1=yy[1];}
+    if(y1>y0)dmy[(m[1]+m[2]).toLowerCase()]=[y0,y1];}
+  const inB=(b,y)=>!!b&&y>b[0]+1e-3&&y<b[1]-1e-3;
+  const doorPen=y=>{for(const sd of ['l','r']){if(inB(dmy[sd+'f']||doorBB[sd+'f'],y)!==inB(dmy[sd+'r']||doorBB[sd+'r'],y))return 0.03;}return 0;};
+  {const ya=P[auto].y,costAt=y=>Math.abs(roofSlope(y))+0.25*opAt(y)+doorPen(y)+accAt(y)+0.004*texAt(y)+0.01*Math.abs(y-ya);
+   let sMin=1e9;for(let y=lo;y<=hi+1e-9;y+=0.01){if(opAt(y)<0.5)sMin=Math.min(sMin,Math.abs(roofSlope(y)));}
+   const sLim=Math.max(0.02,sMin+0.01);let best=null;for(let y=lo;y<=hi+1e-9;y+=0.01){if(Math.abs(roofSlope(y))>sLim)continue;const c=costAt(y);if(!best||c<best.c)best={y,c};}
+   const sA=Math.abs(roofSlope(ya));
+   // tom avtomatik joyda deyarli tekis bo'lsa (<=0.035, ~2°) -- hech narsa o'zgarmaydi ('roof' varianti ham qo'shilmaydi). Avtomatik
+   // tanlov faqat tom sezilarli qiya bo'lsa (>0.06, ~3.5°; yangi joy eshikni cho'zsa -- >0.08, ~4.5°) almashtiriladi.
+   // Avval tom: faqat tom tekis zonasi (qiyalik <= max(0.02, eng kichik+0.01)); uning ichida -- ustun, eshik, tomdagi narsa, yozuvlar.
+   if(best&&Math.abs(best.y-ya)>0.04&&sA>0.035){const sB=Math.abs(roofSlope(best.y));
+     if(sB<=sA-0.02){P.roof={y:cl(best.y),lbl:'Tomning tekis joyi — tom to‘g‘ri davom etadi'+(doorPen(best.y)?' (shu joydagi eshik ham cho‘ziladi)':'')};
+       if(sA>(doorPen(best.y)>doorPen(ya)?0.08:0.06)&&best.c<costAt(ya)-0.01)auto='roof';}}}
+  for(const k in P){P[k].slope=roofSlope(P[k].y);if(Math.abs(P[k].slope)>0.06)P[k].lbl+=' — ⚠ bu joyda tom qiya';}
   const wz=wOk&&wzs.length?wzs.reduce((s2,x)=>s2+x,0)/wzs.length:mn[2]+r;
   const prof={n:NB,y0:mn[1],y1:mx[1],top,bot,z0:Math.min(mn[2],wz-r),z1:mx[2]};
-  return{len:L,width:mx[0]-mn[0],mn,mx,wheelF:yF,wheelR:yR,wheelR_:r,wheelZ:wz,wheelbase:yF-yR,lo,hi,presets:P,auto,hasWheels:wOk,prof};
+  return{len:L,width:mx[0]-mn[0],mn,mx,wheelF:yF,wheelR:yR,wheelR_:r,wheelZ:wz,wheelbase:yF-yR,lo,hi,presets:P,auto,hasWheels:wOk,prof,roofSlope,cutInfo:{y0:mn[1],dy:RD,roof,opk,tdet,hasTex}};
 }
 /* COL2/COL3 ni o'qib, cho'zib, qayta yozish */
 function limoCol(data,yc,S,warn){
@@ -18822,7 +18908,8 @@ async function editPipeline(why){
       if(limo.stats){const st=limo.stats;info.push('Limuzin: +'+st.len.toFixed(1)+' m (uzunlik '+sc.len.toFixed(2)+' → '+(sc.len+st.len).toFixed(2)+' m, g‘ildiraklar orasi '+sc.wheelbase.toFixed(2)+' → '+(sc.wheelbase+st.len).toFixed(2)+' m). Kesish joyi: '+(LM.pos==='manual'?'qo‘lda ('+LM.pct+'%)':(sc.presets[LM.pos==='auto'?sc.auto:LM.pos]||{lbl:'?'}).lbl)+'. '+st.geoms+' ta geometriya cho‘zildi ('+st.cross.toLocaleString()+' uchburchak kesildi, '+st.stripTris.toLocaleString()+' poligon qo‘shildi), '+st.movedFrames+' ta freym orqaga surildi'+(st.col?', to‘qnashuv modeli (COL) ham cho‘zildi':'')+'.'+(st.rigidDoors&&st.rigidDoors.length?' Eshiklar ('+st.rigidDoors.join(', ')+') cho‘zilmadi — asl o‘lchamida, har biri alohida ochiladi.'+(st.panelSides?' O‘rta qismning yon tomoni eshikning o‘z shaklidan (tashqi sirti, oynasi, ichki qoplamasi) yasaldi — eshiklar bilan bir tekis, ichkariga botmaydi ('+st.panelTris.toLocaleString()+' poligon, kuzovga biriktirilgan, ochilmaydi).':' Oraliqni kuzov (B ustun) to‘ldirdi.')+(st.noPanel&&st.noPanel.length&&st.panelSides?' ('+st.noPanel.join(', ')+' tomonida eshik modeli to‘liq emas — u yon B ustun shaklida qoldi.)':''):''));
       if(limo.stats&&limo.stats.noPanel&&limo.stats.noPanel.length&&!limo.stats.panelSides)warn.push('Limuzin: bu modelda eshiklarning tashqi qoplamasi to‘liq emas (yoki B ustundan ichkarida) — o‘rta qismni eshik shaklida qilib bo‘lmadi, u B ustun shaklida qoldi va eshiklardan sal ichkarida ko‘rinishi mumkin.');}
       for(const w of limo.warnings)warn.push('Limuzin: '+w);
-      if(limo.stats&&limo.stats.stretchedDoors&&limo.stats.stretchedDoors.length)(LM.pos==='rdoor'||LM.pos==='fdoor'?info:warn).push('Limuzin: '+limo.stats.stretchedDoors.join(', ')+' eshigi ham cho‘zildi (bitta uzun eshik)'+(LM.pos==='rdoor'||LM.pos==='fdoor'?' — siz shuni tanladingiz.':' — kesish joyi eshik ustidan o‘tdi. Eshiklar alohida qolishi uchun «Qayerdan cho‘zilsin» da «… eshik asl holida» variantini tanlang (bu modelda bo‘lsa).'));
+      const pk=LM.pos==='auto'?sc.auto:LM.pos,alt=sc.presets.between||sc.presets.behind;
+      if(limo.stats&&limo.stats.stretchedDoors&&limo.stats.stretchedDoors.length)(pk==='rdoor'||pk==='fdoor'||pk==='roof'?info:warn).push('Limuzin: '+limo.stats.stretchedDoors.join(', ')+' eshigi ham cho‘zildi (bitta uzun eshik)'+(pk==='rdoor'||pk==='fdoor'?' — siz shuni tanladingiz.':pk==='roof'?' — tom qiyshaymasligi uchun kesish joyi tom tekis bo‘lgan joydan tanlandi, u eshik ustiga to‘g‘ri keldi.'+(alt?' Eshiklar alohida qolishi kerak bo‘lsa «Qayerdan cho‘zilsin» da «'+alt.lbl.split(' — ')[0]+'» ni tanlang (u yerda tom biroz bukilishi mumkin).':''):' — kesish joyi eshik ustidan o‘tdi. Eshiklar alohida qolishi uchun «Qayerdan cho‘zilsin» da «… eshik asl holida» variantini tanlang (bu modelda bo‘lsa).'));
     }
     let animMeta=null;
     if(S.anim&&S.anim.on){ // dvornik va yon oynalar: bo'laklar alohida freymlarga (limuzindan keyin, boshqa tahrirlardan oldin -- sayt skani bilan bir xil manba)
@@ -19527,7 +19614,8 @@ function paneLogo(p,it){
 /* ---------- SA tahrir: LIMUZIN (mashinani o'rtasidan cho'zish) ---------- */
 S.limo={on:false,len:1.6,pos:'auto',pct:50,scan:null,scanFor:null};
 /* mashina o'lchovlari (har fayl uchun bir marta) */
-function limoScanOf(it){const M=S.limo;if(M.scan&&M.scanFor===it.raw)return M.scan;M.scan=G.DFF.limoScan(it.raw);M.scanFor=it.raw;return M.scan;}
+function limoScanOf(it){const M=S.limo,pk=G.POOL?G.POOL.size:0;if(M.scan&&M.scanFor===it.raw&&M.scanPool===pk)return M.scan;
+  M.scan=G.DFF.limoScan(it.raw,{tex:n=>G.poolGet(n)});M.scanFor=it.raw;M.scanPool=pk;return M.scan;}   // teksturalar: kesim yozuv/raqam ustidan o'tmasin
 /* tanlangan kesish joyi (dunyo Y) */
 function limoCutY(sc){const M=S.limo;if(M.pos==='manual')return sc.lo+(sc.hi-sc.lo)*(1-M.pct/100);const k=M.pos==='auto'?sc.auto:M.pos;return(sc.presets[k]||sc.presets[sc.auto]).y;}
 let limoT=0;function limoPreviewSoon(){clearTimeout(limoT);limoT=setTimeout(()=>{if(S.limo.on)editPipeline('preview').then(()=>renderPane());},260);}
@@ -19576,8 +19664,13 @@ function paneLimo(p,it){
   psel.addEventListener('change',()=>{M.pos=psel.value;pctRow.style.display=M.pos==='manual'?'':'none';drawSk();limoPreviewSoon();});
   pctI.addEventListener('input',()=>{M.pct=+pctI.value;drawSk();limoPreviewSoon();});
   p.appendChild(el('div',{class:'row'},[el('label',{text:'Qayerdan cho‘zilsin'}),psel]));p.appendChild(pctRow);
-  const sk=el('div',{id:'limoSketch',style:'margin:6px 0'});const drawSk=()=>{const h=limoSketch(sc,limoCutY(sc),M.len);sk.innerHTML=h||'';};drawSk();p.appendChild(sk);
-  p.appendChild(el('div',{class:'note',text:'Qizil uzuq chiziq — kesish joyi, sariq — qo‘shiladigan qism (sxema). Avtomatik rejimda eshiklar cho‘zilmaydi: old va orqa eshik asl o‘lchamida qoladi va har biri alohida ochiladi, o‘rtadagi qism kuzovga qo‘shiladi. «… eshik ham cho‘ziladi» variantlarida esa o‘sha eshik bitta uzun eshikka aylanadi.'}));
+  const sk=el('div',{id:'limoSketch',style:'margin:6px 0'}),rw=el('div',{class:'note',id:'limoRoofWarn',style:'display:none;color:#fbbf24;border-left:3px solid #f59e0b;padding-left:10px'});
+  const drawSk=()=>{const yc=limoCutY(sc),h=limoSketch(sc,yc,M.len);sk.innerHTML=h||'';
+    const sl=sc.roofSlope?Math.abs(sc.roofSlope(yc)):0;   // tom qiyaligi (balandlik / uzunlik)
+    if(sl>0.06){rw.style.display='';rw.textContent='⚠ Bu kesish joyida tom qiya (~'+Math.max(1,Math.round(Math.atan(sl)*180/Math.PI))+'°): qo‘shilgan qismning tomi tekis bo‘ladi, old va orqa qismlarda esa qiya davom etadi — tom bukilgan (qiyshiq) ko‘rinadi.'+(sc.presets.roof?' «Tomning tekis joyi» variantini tanlang.':'');}
+    else rw.style.display='none';};
+  drawSk();p.appendChild(sk);p.appendChild(rw);
+  p.appendChild(el('div',{class:'note',text:'Qizil uzuq chiziq — kesish joyi, sariq — qo‘shiladigan qism (sxema). Avtomatik rejim tom tekis joydan kesadi (tom qiyshaymasligi uchun) va iloji bo‘lsa eshiklarni cho‘zmaydi: old va orqa eshik asl o‘lchamida qoladi va har biri alohida ochiladi, o‘rtadagi qism kuzovga qo‘shiladi. «… eshik ham cho‘ziladi» variantlarida esa o‘sha eshik bitta uzun eshikka aylanadi.'}));
   const brow=el('div',{class:'row',style:'flex-wrap:wrap'},[el('button',{class:'btn pri',type:'button',id:'btnLimo',onclick:async()=>{M.on=true;await editPipeline('limo');renderPane();}},[M.on?'🚘 QAYTA QO‘LLASH':'🚘 LIMUZIN QILISH'])]);
   if(M.on)brow.appendChild(el('button',{class:'btn',type:'button',id:'btnLimoOff',onclick:async()=>{M.on=false;await editPipeline('limo-off');renderPane();}},['↩ Asl uzunlikka qaytarish']));
   p.appendChild(brow);
