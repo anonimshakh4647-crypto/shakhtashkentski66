@@ -3336,6 +3336,10 @@ function drawStr(g,text,size,yOff,isSub){
     g.fillRect(taCur+size*.06,yOff-size*.42,Math.max(2,size*.075),size*.84);g.restore();}
 }
 function drawTextOverlay(g,ox,oy){
+  if(!P.tSync)return drawTextOverlay0(g,ox,oy);
+  const w=beatClock(),T0=T;MUS.rt=T0;T=w;try{return drawTextOverlay0(g,ox,oy);}finally{T=T0;MUS.rt=null;}
+}
+function drawTextOverlay0(g,ox,oy){
   if(!P.tOn||(!P.tMain&&!P.tSub))return;
   taFrame();const size=P.tSize*U*P.tScale,mu=MUS.t=musFx(P.tBassZ,P.tShake,size*2,1);   // titrash: harf o'lchamining ~2 baravari (matn bloki)
   if(P.t3On&&t3DrawText(g,ox+mu.dx,oy+mu.dy))return;
@@ -3365,16 +3369,30 @@ const T3_DEF={
 };
 Object.assign(DEF,T3_DEF);Object.keys(T3_DEF).forEach(k=>{if(!(k in P))P[k]=T3_DEF[k];});
 /* ---- matn va logo musiqaga (fon kabi): bass → kattalashish, beat → titrash ---- */
-const MUS_DEF={tBassZ:15,tShake:20,logoBassZ:15,logoShake:20};
+const MUS_DEF={tBassZ:25,tShake:30,logoBassZ:25,logoShake:30,tSync:1,logoSync:1};
 Object.assign(DEF,MUS_DEF);Object.keys(MUS_DEF).forEach(k=>{if(!(k in P))P[k]=MUS_DEF[k];});
 const MUS={fn:-1,l:0,t:null};
+/* BEAT SOATI: animatsiya vaqti har zarbadan keyin zarba oralig'ining birinchi yarmida tez (ease-out) oldinga yuradi,
+   keyin keyingi zarbagacha turadi. O'rtacha tezligi oddiy vaqt bilan bir xil; zarba kechiksa — oddiy vaqt bilan davom etadi.
+   Hech qachon orqaga yurmaydi (animatsiyalar sakramaydi). */
+const BCK={fn:-1,base:null,st:0,len:0,cnt:-1,W:0};
+function beatClock(){
+  if(BCK.fn===frameN&&BCK.base!==null)return BCK.W;BCK.fn=frameN;
+  if(BCK.base===null||!isFinite(BCK.W)){BCK.base=T;BCK.st=T;BCK.len=0;BCK.cnt=beatCount;BCK.W=T;}
+  const per=clamp(bpmVal>0?60/bpmVal:(BD.per>0?BD.per:.5),.25,1.6);
+  const at=()=>{const u=T-BCK.st,q=clamp(u/(per*.5),0,1);return BCK.base+BCK.len*(1-(1-q)*(1-q)*(1-q))+Math.max(0,u-per);};
+  if(beatCount!==BCK.cnt){BCK.base=Math.max(at(),BCK.W);BCK.st=T;BCK.len=per;BCK.cnt=beatCount;}
+  let w=Math.max(at(),BCK.W);
+  if(Math.abs(w-T)>4){BCK.base=T;BCK.st=T;BCK.len=0;w=T;}   // qidirish (seek) / uzoq pauzadan keyin qayta moslash
+  BCK.W=w;return w;
+}
 /* bass darajasi — fon (bgLevel) bilan bir xil formula, har kadrda bir marta */
 function musLvl(){if(MUS.fn!==frameN){MUS.fn=frameN;const tg=clamp(Math.max(bassN*.9,beat*.85)+mid*.12,0,1.2);MUS.l+=(tg-MUS.l)*(tg>MUS.l?.5:.16);}return MUS.l;}
 /* zoom: 0..60 (%), shake: 0..100; size — obyekt o'lchami (px); seed — har obyektga alohida titrash */
 function musFx(zoom,shake,size,seed){
   const l=musLvl(),z=1+clamp(+zoom||0,0,100)/100*l*.9,k=clamp(+shake||0,0,100)/100*beat;
   if(!(k>.002))return{s:z,dx:0,dy:0,r:0};
-  const f=Math.floor(T*30),a=k*Math.max(1,size)*.18;
+  const f=Math.floor((MUS.rt!=null?MUS.rt:T)*30),a=k*Math.max(1,size)*.18;
   return{s:z,dx:(hash01(seed*13+f)-.5)*2*a,dy:(hash01(seed*17+f+5)-.5)*2*a,r:(hash01(seed*19+f+9)-.5)*2*k*.09};
 }
 const T3_ANIMS=[['none','Statik (aylanmaydi)'],['spinY','Aylanish 360° (Y o‘qi)'],['spinX','Ag‘darilish 360° (X o‘qi)'],['swing','Tebranish (chap ↔ o‘ng)'],['nod','Bosh irg‘ash (yuqori ↕ past)'],
@@ -3861,7 +3879,7 @@ function t3DrawLogo(g,it,spr,cx,cy,rot,s,p,t){
       G3.obj.set(key,obj);g3Evict(obj);
     }
     obj.used=frameN;
-    const sid='L'+it.id,ar=t3Rot(p.logo3dAnim,T,p.logo3dSpd,p.logo3dAmt,G3.st[sid]||(G3.st[sid]={}));
+    const sid='L'+it.id,ar=t3Rot(p.logo3dAnim,p.logoSync?beatClock():T,p.logo3dSpd,p.logo3dAmt,G3.st[sid]||(G3.st[sid]={}));
     const coin=p.logoAnim==='coin'?t*1.8:0;
     const R=m3eul(ar[0]+(+p.logo3dTilt||0)*DEG,ar[1]+coin,ar[2]-rot);
     const sm=p.logo3dSide==='dark'?{sm:0,sa:[.08,.09,.11],sb:[.08,.09,.11]}:p.logo3dSide==='custom'?{sm:0,sa:g3Rgb(p.logo3dSideC),sb:g3Rgb(p.logo3dSideC)}:
@@ -4041,7 +4059,7 @@ function drawLyrics(g){
    joylashtiriladi (g'ildirak — o'lcham). JPG fonini olib tashlash (chetdan to'ldirish usuli).
    Logolar brauzerda saqlanadi (qayta ochilganda qoladi) va loyiha fayliga ham yoziladi.
    ===================================================================== */
-const LG_KEYS=['logoX','logoY','logoSize','logoOpa','logoRot','logoBeat','logoBassZ','logoShake','logoAnim','logoSpd','logoShape','logoBorder','logoBorderC','logoGlow','logoGlowC','logoShadow','logoKey','logoKeyT','logoFlip','logoLayer','logo3d','logo3dAnim','logo3dSpd','logo3dAmt','logo3dDepth','logo3dTilt','logo3dSide','logo3dSideC'];
+const LG_KEYS=['logoX','logoY','logoSize','logoOpa','logoRot','logoBeat','logoBassZ','logoShake','logoSync','logoAnim','logoSpd','logoShape','logoBorder','logoBorderC','logoGlow','logoGlowC','logoShadow','logoKey','logoKeyT','logoFlip','logoLayer','logo3d','logo3dAnim','logo3dSpd','logo3dAmt','logo3dDepth','logo3dTilt','logo3dSide','logo3dSideC'];
 const LG={items:[],sel:-1,uid:0,store:'itshakh_as_logos_v1',saveT:0,warned:false,drag:null,ui:null};
 const LG_POS=[[92,10],[8,10],[92,88],[8,88],[50,12],[50,86],[22,50],[78,50]];
 const LG_ACCEPT='image/png,image/jpeg,image/webp,image/svg+xml,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.svg,.gif,.bmp,.avif';
@@ -4126,7 +4144,7 @@ function drawLogos(g,layer,ox,oy){
   if(!P.logoOn||!LG.items.length)return;
   for(const it of LG.items){
     const p=it.p;if((p.logoLayer||'mid')!==layer)continue;if(!it.vis||!it.proc){it.bb=null;continue;}
-    const bw=Math.max(4,Math.round(W*p.logoSize/100)),spr=lgSprite(it,bw),t=T*(+p.logoSpd||1);
+    const bw=Math.max(4,Math.round(W*p.logoSize/100)),spr=lgSprite(it,bw),t=(p.logoSync?beatClock():T)*(+p.logoSpd||1);
     let rot=(+p.logoRot||0)*Math.PI/180,dx=0,dy=0,s=1+beat*(+p.logoBeat||0)/100*.3,fx=1;
     switch(p.logoAnim){
       case 'float':dy=Math.sin(t*1.6)*H*.014;dx=Math.cos(t*.8)*W*.004;break;
@@ -4244,6 +4262,7 @@ function lgGroups(){
     {k:'logoSpd',l:'Anim. tezligi',min:.1,max:4,step:.05,f:NF.x2},
     {k:'logoBeat',l:'Beatda pulslash',min:0,max:100,f:NF.off},{k:'logoRot',l:'Burilish',min:-180,max:180,f:NF.deg},
     {k:'logoBassZ',l:'Bass → zoom (fon kabi)',min:0,max:60,f:NF.off},{k:'logoShake',l:'Beatda titrash',min:0,max:100,f:NF.off},
+    {k:'logoSync',l:'Animatsiya beatga mos (zarbada harakatlanadi)',t:'c',w:1},
     {k:'logoShape',l:'Shakl',t:'s',o:[['orig','Asl shakli'],['circle','Doira'],['round','Yumaloq burchak'],['rect','To‘rtburchak']]},
     {k:'logoFlip',l:'Ko‘zgu (teskari)',t:'c'},
     {k:'logoBorder',l:'Chegara / kontur',min:0,max:30,step:.5,f:NF.off},{k:'logoBorderC',l:'Chegara rangi',t:'col'},
@@ -4848,7 +4867,8 @@ addTab('text','MATN',pane=>{
     {k:'tFx',l:'Matn effekti',t:'s',w:1,o:T_FX},{k:'tAnim',l:'Animatsiya',t:'s',w:1,o:T_ANIMS},
     {k:'tC1',l:'Rang 1',t:'col'},{k:'tC2',l:'Rang 2',t:'col'},{k:'tOutC',l:'Kontur rangi',t:'col'},
     {k:'tSpd',l:'Anim. tezligi',min:.2,max:4,step:.05,f:NF.x2},{k:'tBeat',l:'Beatga reaksiya',t:'c'},
-    {k:'tBassZ',l:'Bass → zoom (fon kabi)',min:0,max:60,f:NF.off},{k:'tShake',l:'Beatda titrash',min:0,max:100,f:NF.off}]));
+    {k:'tBassZ',l:'Bass → zoom (fon kabi)',min:0,max:60,f:NF.off},{k:'tShake',l:'Beatda titrash',min:0,max:100,f:NF.off},
+    {k:'tSync',l:'Animatsiya beatga mos (zarbada harakatlanadi)',t:'c',w:1}]));
   pane.appendChild(group('O‘LCHAM VA JOYLASHUV',[
     {k:'tSize',l:'O‘lcham',min:12,max:200,f:NF.px},{k:'tScale',l:'Masshtab',min:.3,max:3,step:.05,f:NF.x2},
     {k:'tSp',l:'Harflar oralig‘i',min:-5,max:40,f:NF.px},{k:'tOpa',l:'Shaffoflik',min:5,max:100,f:NF.pct},
