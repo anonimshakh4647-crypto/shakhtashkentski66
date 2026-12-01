@@ -3102,6 +3102,61 @@ function lfDummyPlan(ctx,BX){
     out.push({name:nm,cur,to,missing:!f,exact:/^(code|tex|glass|mirrored)$/.test(b.method||'')});}
   return out;
 }
+/* oyna qoplamasi: ichki uchburchak markazidan tashqariga (orqa: -y, old: +y) qaysi oynalar bor. covers: [{gi,mi,cls:'red'|'amb'|'clr'}].
+ * Natija: c=>'red'|'amb'|'clr'|null (qizil oyna bo'lsa -- qizil ustun: yorug'lik qizil oynadan o'tadi). */
+function lfCoverIndex(byG,covers,rear,yMid){
+  const cell=0.01,grid=new Map(),put=(k,v)=>{let a=grid.get(k);if(!a){a=[];grid.set(k,a);}a.push(v);};
+  for(const cv of covers){const e=byG.find(x=>x.gi===cv.gi);if(!e)continue;const g=e.g;
+    for(const grp of e.groups){const wp=grp.wp;
+      for(let t=0;t<g.nTri;t++){if(g.tris[t*4+3]!==cv.mi)continue;const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return[wp[v*3],wp[v*3+1],wp[v*3+2]];});
+        const cy=(P[0][1]+P[1][1]+P[2][1])/3;if(rear?cy>=yMid:cy<yMid)continue;
+        const x0=Math.floor(Math.min(P[0][0],P[1][0],P[2][0])/cell),x1=Math.floor(Math.max(P[0][0],P[1][0],P[2][0])/cell),
+          z0=Math.floor(Math.min(P[0][2],P[1][2],P[2][2])/cell),z1=Math.floor(Math.max(P[0][2],P[1][2],P[2][2])/cell);
+        if((x1-x0+1)*(z1-z0+1)>4000)continue;const rec={P,cls:cv.cls};for(let i=x0;i<=x1;i++)for(let j=z0;j<=z1;j++)put(i+','+j,rec);}}}
+  const yAt=(p,P)=>{const [a,b,c]=P,d=(b[2]-c[2])*(a[0]-c[0])+(c[0]-b[0])*(a[2]-c[2]);if(Math.abs(d)<1e-12)return null;
+    const w0=((b[2]-c[2])*(p[0]-c[0])+(c[0]-b[0])*(p[2]-c[2]))/d,w1=((c[2]-a[2])*(p[0]-c[0])+(a[0]-c[0])*(p[2]-c[2]))/d,w2=1-w0-w1;
+    if(w0<-1e-6||w1<-1e-6||w2<-1e-6)return null;return w0*a[1]+w1*b[1]+w2*c[1];};
+  return c=>{const L=grid.get(Math.floor(c[0]/cell)+','+Math.floor(c[2]/cell));if(!L)return null;let red=false,amb=false,clr=false;
+    for(const r of L){const y=yAt(c,r.P);if(y===null)continue;if(rear?y<c[1]-0.001:y>c[1]+0.001){if(r.cls==='red')red=true;else if(r.cls==='amb')amb=true;else clr=true;}}
+    return red?'red':amb?'amb':clr?'clr':null;};
+}
+const lfCovEnc=cs=>cs.map(c=>c.gi+'.'+c.mi+c.cls[0]).join('+');
+const lfCovDec=s=>s.split('+').map(x=>{const m=/^(\d+)\.(\d+)([rac])$/.exec(x);return m?{gi:+m[1],mi:+m[2],cls:{r:'red',a:'amb',c:'clr'}[m[3]]}:null;}).filter(Boolean);
+/* uchburchak normali (dunyo) */
+const lfTriN=(wp,g,t)=>{const v=[0,1,2].map(k=>g.tris[t*4+k]),P=v.map(i=>[wp[i*3],wp[i*3+1],wp[i*3+2]]),e1=[0,1,2].map(i=>P[1][i]-P[0][i]),e2=[0,1,2].map(i=>P[2][i]-P[0][i]);
+  const n=[e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]],l=Math.hypot(n[0],n[1],n[2]);return{n:l?n.map(x=>x/l):[0,0,0],ar:l/2};};
+/* old bo'lma chegarasi: sariq chiroq tomoni (s=+1 tashqi) -- d = s*(|x| - (a+b*y+c*z)); devor yaqinida (1,2 sm) yonga qaragan yuz -- normal qaysi bo'lmaga qarasa */
+const lfSplitSide=(sp,x,y,z,n)=>{const d=sp.s*(Math.abs(x)-(sp.a+sp.b*y+sp.c*z)),nx=n[0]*Math.sign(x||1)*sp.s;if(Math.abs(d)<0.012&&Math.abs(nx)>0.5)return nx>0;return d>0;};   // devor yuzi (yonga qaragan) -- qaysi bo'lmaga qarasa; qolgani -- joyiga qarab
+/* bo'lma belgilari (1 -- sariq chiroq bo'lmasi) bitta geometriya guruhi uchun: devor tekisligi + devor yaqinida normal, so'ng qo'shni uchburchaklar
+ * bo'yicha 3 marta ko'pchilik tekislash (devor yaqinidagi ingichka «tirnalgan» bo'laklar qolmasin). ok(x,y,z) -- qaysi uchburchaklar hisobga olinadi. */
+function lfSplitLabels(g,wp,mi,sp,ok){
+  const nT=g.nTri,lab=new Int8Array(nT).fill(-1),dd=new Float32Array(nT);
+  for(let t=0;t<nT;t++){if(g.tris[t*4+3]!==mi)continue;let x=0,y=0,z=0;for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];z+=wp[v*3+2];}x/=3;y/=3;z/=3;
+    const a=Math.abs(x);if(a<sp.xa||a>sp.xb||!ok(x,y,z))continue;dd[t]=sp.s*(a-(sp.a+sp.b*y+sp.c*z));lab[t]=lfSplitSide(sp,x,y,z,lfTriN(wp,g,t).n)?1:0;}
+  const vk=new Map(),key=v=>{const k=Math.round(wp[v*3]*1e4)+','+Math.round(wp[v*3+1]*1e4)+','+Math.round(wp[v*3+2]*1e4);let i=vk.get(k);if(i===undefined){i=vk.size;vk.set(k,i);}return i;};
+  const E=new Map(),adj=new Map();
+  for(let t=0;t<nT;t++){if(lab[t]<0)continue;const q=[0,1,2].map(k=>key(g.tris[t*4+k]));for(let j=0;j<3;j++){const a=q[j],b=q[(j+1)%3],ek=a<b?a*4194304+b:b*4194304+a;let l=E.get(ek);if(!l){l=[];E.set(ek,l);}l.push(t);}}
+  for(const l of E.values())if(l.length>1)for(const t of l){let A=adj.get(t);if(!A){A=[];adj.set(t,A);}for(const o of l)if(o!==t)A.push(o);}
+  for(let it=0;it<3;it++){const nl=lab.slice();
+    for(const [t,A] of adj){if(Math.abs(dd[t])>0.03)continue;let c1=0,c0=0;for(const o of A){if(lab[o]===1)c1++;else if(lab[o]===0)c0++;}
+      if(c1>=2&&c1>c0)nl[t]=1;else if(c0>=2&&c0>c1)nl[t]=0;}lab.set(nl);}
+  return lab;
+}
+/* ajratuvchi devor: fara reflektorida asosiy chiroq bilan sariq chiroq orasida, normali yonga (+-x) qaragan yupqa devor -- tekislik |x|=a+b*y+c*z */
+function lfDividerPlane(byG,heads,BX,bc,ax,yMid){
+  const lo=Math.min(bc,ax)+0.25*Math.abs(ax-bc),hi=Math.max(bc,ax)-0.1*Math.abs(ax-bc),pts=[];let z0=1e9,z1=-1e9;
+  for(const h of heads){const e=byG.find(x=>x.gi===h.gi);if(!e)continue;const g=e.g,half=h.key.endsWith(':r')?'r':h.key.endsWith(':f')?'f':'';
+    for(const grp of e.groups){const wp=grp.wp;for(let t=0;t<g.nTri;t++){if(g.tris[t*4+3]!==h.mi)continue;let x=0,y=0,z=0;
+      for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];z+=wp[v*3+2];}x/=3;y/=3;z/=3;
+      if(half==='f'&&y<yMid||half==='r'&&y>=yMid||!lfInBox(BX,'f',x,y,z))continue;const a=Math.abs(x);if(a<lo||a>hi)continue;
+      const {n,ar}=lfTriN(wp,g,t);if(Math.abs(n[0])<0.7||ar<=0)continue;pts.push([a,y,z,ar]);if(z<z0)z0=z;if(z>z1)z1=z;}}}
+  const bh=Math.max(...BX.f.map(b=>b.z1-b.z0));if(pts.length<12||z1-z0<0.4*bh)return null;
+  const fit=P=>{const M=[[0,0,0],[0,0,0],[0,0,0]],R=[0,0,0];for(const [a,y,z,w] of P){const r=[1,y,z];for(let i=0;i<3;i++){R[i]+=w*r[i]*a;for(let j=0;j<3;j++)M[i][j]+=w*r[i]*r[j];}}
+    const det=m=>m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1])-m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0])+m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0]),D=det(M);if(Math.abs(D)<1e-14)return null;
+    const sol=[0,1,2].map(k=>det(M.map((row,i)=>row.map((v,j)=>j===k?R[i]:v)))/D);return{a:sol[0],b:sol[1],c:sol[2]};};
+  let p=fit(pts);if(!p)return null;const keep=pts.filter(([a,y,z])=>Math.abs(a-(p.a+p.b*y+p.c*z))<0.015);if(keep.length>=12){const p2=fit(keep);if(p2)p=p2;}
+  if(Math.abs(p.b)>2||Math.abs(p.c)>2)return null;return p;
+}
 function lampFixScan(bytes){
   const ctx=dffCtx(bytes),{byG,mn,mx}=lfWorld(ctx),items=[],yMid=(mn[1]+mx[1])*0.5,BX=lfLampBoxes(ctx);
   const mkB=()=>({n:0,cx:0,cy:0,cz:0,l:0,r:0,f:0,m:0,rr:0,uvBad:0,uvLamp:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9],nin:0,ax0:1e9,ax1:-1e9,bz0:1e9,bz1:-1e9,sax:0});
@@ -3182,12 +3237,37 @@ function lampFixScan(bytes){
   // (kuzov, panjara xromi kabi umumiy materiallar -- qutidan tashqarida ham ko'p bo'lgani uchun tegilmaydi):
   //   sariq -> burilish chirog'i; orqada qizil -> orqa chiroq; oldda -- ichki tiniq (shaffof emas) qism (reflektor) yonadi,
   //   bunday qism bo'lmasa -- fara oynasining o'zi.
-  const RED=c=>c[0]>100&&c[1]<90&&c[2]<90&&c[0]>2.2*c[1],AMB=c=>c[0]>180&&c[1]>70&&c[1]<200&&c[2]<90,DARK=c=>Math.max(c[0],c[1],c[2])<70&&!RED(c);
+  const RED=c=>c[0]>100&&c[1]<90&&c[2]<90&&c[0]>2.2*c[1],AMB=c=>c[0]>180&&c[1]>70&&c[1]<200&&c[2]<90,DARK=c=>Math.max(c[0],c[1],c[2])<70&&!RED(c),PAINT=c=>LIV_SPECIAL.includes(c.slice(0,3).join(','));   // PAINT -- kuzov bo'yoq kodlari: hech qachon chiroq emas
   const liveZ=z=>{const L={l:0,r:0};for(const it of items){if(it.zone!==z)continue;
     if(it.sugg==='head'||it.sugg==='tail'||(it.sugg==='keep'&&it.atlas&&(it.code==='head'||it.code==='tail'))){if(it.nl>=2)L.l+=it.nl;if(it.nr>=2)L.r+=it.nr;}}return L;};
   const forced={f:0,r:0};
+  const subRow=(h,key,b,role,part,why)=>items.push({key,gi:h.gi,mi:h.mi,atoms:h.atoms,frames:h.frames,tex:h.tex,col:h.col,n:b.n,nl:b.l,nr:b.r,
+    ctr:[b.cx/b.n,b.cy/b.n,b.cz/b.n],mn:b.mn,mx:b.mx,zone:b.zone,side:b.l&&b.r?'LR':b.l?'L':'R',code:null,atlas:false,cand:true,sugg:role,part,why,_fin:1,_bx:[0,0,0,0],_ax:0,_cov:true});
+  const mkS=zn=>({n:0,l:0,r:0,cx:0,cy:0,cz:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9],zone:zn}),addS=(b,x,y,z)=>{b.n++;if(x<0)b.l++;else b.r++;b.cx+=x;b.cy+=y;b.cz+=z;const q=[x,y,z];for(let c=0;c<3;c++){if(q[c]<b.mn[c])b.mn[c]=q[c];if(q[c]>b.mx[c])b.mx[c]=q[c];}};
+  const eachTri=(h,zn,fn)=>{const e=byG.find(x=>x.gi===h.gi);if(!e)return;const g=e.g,half=h.key.endsWith(':f')?'f':h.key.endsWith(':r')?'r':'';
+    for(const grp of e.groups){const wp=grp.wp;for(let t=0;t<g.nTri;t++){if(g.tris[t*4+3]!==h.mi)continue;let x=0,y=0,z=0;
+      for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];z+=wp[v*3+2];}x/=3;y/=3;z/=3;
+      if(half==='f'&&y<yMid||half==='r'&&y>=yMid||!lfInBox(BX,zn,x,y,z))continue;fn(x,y,z,wp,g,t);}}};
   for(const z of ['f','r']){if(!(z==='f'?BX.f:BX.r).length)continue;const L0=liveZ(z);if(L0.l>=4&&L0.r>=4)continue;
-    const cs=items.filter(it=>it.zone===z&&!it.cand&&!it.code&&it.n>=4&&it._fin>=0.6&&!DARK(it.col)),head=[],glass=[];
+    const cs=items.filter(it=>it.zone===z&&!it.cand&&!it.code&&it.n>=4&&it._fin>=0.6&&!DARK(it.col)&&!PAINT(it.col)),head=[],glass=[];
+    // ORQA: shaffof oyna ortida tiniq (shaffof emas) ichki qismlar bo'lsa -- oyna emas, ichki qismlar yonadi (qaysi oyna ortida -- shu rangda)
+    if(z==='r'){
+      const covs=items.filter(it=>it.zone==='r'&&!it.cand&&!it.code&&it.n>=4&&it._fin>=0.45&&it.col[3]<250&&!PAINT(it.col)).map(it=>({gi:it.gi,mi:it.mi,cls:RED(it.col)?'red':AMB(it.col)?'amb':'clr',it}));
+      const inner=cs.filter(it=>it.col[3]>=250&&!RED(it.col)&&!AMB(it.col));
+      if(covs.length&&inner.length){const idx=lfCoverIndex(byG,covs,true,yMid),enc=lfCovEnc(covs),hasRed=covs.some(c=>c.cls==='red');let rows=0;
+        // qizil oyna umuman yo'q (tutun / tiniq qoplama): tiniq oyna ortidagi qism -- orqa chiroq (qizil); qizil bor bo'lsa -- tiniq bo'lak burilish chirog'i
+        for(const h of inner){const B={red:mkS('r'),amb:mkS('r'),clr:mkS('r')};eachTri(h,'r',(x,y,zz)=>{const c=idx([x,y,zz]);if(c)addS(B[c],x,y,zz);});
+          h.cand=true;h.sugg='keep';h.why='chiroq ichki qismi — oyna ortidagi bo‘laklari quyidagi qatorlarda yonadi';h._cov=true;
+          for(const c of ['red','clr','amb']){if(B[c].n<8)continue;rows++;forced.r++;
+            subRow(h,h.gi+':'+h.mi+':rC:'+c+':'+enc,B[c],c==='red'||c==='clr'&&!hasRed?'tail':'turn',c==='red'?'qizil oyna ortidagi qismi':c==='amb'?'sariq oyna ortidagi qismi':'tiniq oyna ortidagi qismi',
+              c==='red'?'qizil oyna ortidagi ichki qism — orqa chiroq bo‘lib yonadi (qizil oyna yonmaydi)':c==='clr'&&!hasRed?'oyna ortidagi ichki qism — orqa chiroq bo‘lib yonadi (qizil oyna yo‘q)':'tiniq oyna ortidagi ichki qism — burilish chirog‘i: Z / C / X da sariq miltillaydi');}}
+        if(rows){for(const cv of covs){const it=cv.it;it.cand=true;it._cov=true;
+            if(cv.cls==='clr'&&Math.max(it.col[0],it.col[1],it.col[2])<170&&it.col[3]>=100){it.sugg='glass';it.why='to‘q tiniq oyna ortidagi yorug‘likni to‘sadi — tiniqroq qilinadi';}
+            else if(cv.cls!=='clr'&&it.col[3]>=100){it.sugg='glass';it.why=(cv.cls==='red'?'qizil':'sariq')+' oyna — o‘zi yonmaydi, shaffofroq qilinadi (rangi saqlanadi): ortidagi chiroq ko‘rinsin';}
+            else{it.sugg='keep';it.why=cv.cls==='red'?'qizil oyna — yonmaydi, ortidagi qism qizil yonadi':'oyna — yonmaydi, ortidagi qism yonadi';}}
+          for(const it of cs)if(!it.cand&&it.col[3]>=250){if(AMB(it.col)){it.cand=true;it.sugg='turn';it.why='chiroq ichidagi sariq qism — burilish chirog‘i (Z / C / X)';forced.r++;}
+            else if(RED(it.col)){it.cand=true;it.sugg='tail';it.why='orqa chiroqning qizil ichki qismi — majburan yonadi';forced.r++;}}
+          continue;}}}
     for(const it of cs){const c=it.col;
       if(AMB(c)){it.cand=true;it.sugg='turn';it.why='chiroq ichidagi sariq qism — burilish chirog‘i (Z / C / X)';forced[z]++;}
       else if(RED(c)){if(z==='r'){it.cand=true;it.sugg='tail';it.why='orqa chiroqning qizil qismi — majburan yonadi (faralar bilan, tormozda kuchliroq)';forced[z]++;}}
@@ -3195,39 +3275,34 @@ function lampFixScan(bytes){
     const useH=head.length?head:glass;
     for(const it of useH){it.cand=true;it.sugg='head';it.why=head.length?'fara ichidagi qism (reflektor) — majburan yonadi':'fara oynasi — majburan yonadi (ichida yonadigan qism topilmadi)';forced[z]++;}
     // reflektor oldidagi oyna: to'q va qalin bo'lsa (yorug'likni to'sadi) -- tiniqroq; oyna material fara bilan tuman chirog'iga umumiy bo'lishi mumkin
-    if(z==='f'&&head.length)for(const it of items){if(it.zone!=='f'||it.cand||it.code||it.n<4||it._fin<0.45||it.col[3]>=250||RED(it.col)||AMB(it.col))continue;
+    if(z==='f'&&head.length)for(const it of items){if(it.zone!=='f'||it.cand||it.code||it.n<4||it._fin<0.45||it.col[3]>=250||RED(it.col)||AMB(it.col)||PAINT(it.col))continue;
       it.cand=true;if(Math.max(it.col[0],it.col[1],it.col[2])<170&&it.col[3]>=100){it.sugg='glass';it.why='to‘q fara oynasi yongan reflektorni to‘sadi — tiniqroq qilinadi';}
       else{it.sugg='keep';it.why='fara oynasi (shaffof qoplama) — ichidagi reflektor yonadi';}}
-    // fara ichida BIR CHETIDA sariq chiroq (lampochka / linza) bor: reflektorning o'sha tomondagi bo'lagi -- burilish chirog'i (sariq),
-    // o'rtasi -- oq fara. Chegara -- quti markazi bilan sariq chiroq o'rtasi. Alohida qator (kalit gi:mi:fT:xa:xb) -- foydalanuvchi o'zgartira oladi.
-    if(z==='f'&&head.length&&BX.f.length){const amb=items.filter(it=>it.zone==='f'&&it.sugg==='turn'&&it._fin>=0.6&&it._ax>0);
+    // OLD: fara ichida BIR CHETIDA sariq chiroq bor -- reflektor AJRATUVCHI DEVOR bo'yicha bo'linadi: sariq chiroq bo'lmasi -- burilish (sariq), qolgani -- oq fara
+    if(z==='f'&&head.length){const amb=items.filter(it=>it.zone==='f'&&it.sugg==='turn'&&it._fin>=0.6&&it._ax>0);
       if(amb.length){const ax=amb.reduce((s2,it)=>s2+it._ax*it.n,0)/amb.reduce((s2,it)=>s2+it.n,0);
         const bc=BX.f.reduce((s2,b)=>s2+Math.abs((b.x0+b.x1)/2),0)/BX.f.length,bw=Math.max(...BX.f.map(b=>b.x1-b.x0));
         const bIn=Math.min(...BX.f.map(b=>Math.min(Math.abs(b.x0),Math.abs(b.x1)))),bOut=Math.max(...BX.f.map(b=>Math.max(Math.abs(b.x0),Math.abs(b.x1))));
-        if(Math.abs(ax-bc)>0.25*bw){const xs=(ax+bc)/2,outer=ax>bc,xa=outer?xs:Math.max(0,bIn-0.03),xb=outer?bOut+0.03:xs;
-          for(const h of head){const gE=byG.find(e=>e.gi===h.gi);if(!gE)continue;const g=gE.g,half=h.key.endsWith(':f')?'f':h.key.endsWith(':r')?'r':'';
-            const b={n:0,l:0,r:0,cx:0,cy:0,cz:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9]};
-            for(const grp of gE.groups){const wp=grp.wp;for(let t=0;t<g.nTri;t++){if(g.tris[t*4+3]!==h.mi)continue;let x=0,y=0,zz=0;
-              for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];zz+=wp[v*3+2];}x/=3;y/=3;zz/=3;
-              if(half==='f'&&y<yMid||half==='r'&&y>=yMid)continue;const a=Math.abs(x);if(a<xa||a>xb||!lfInBox(BX,'f',x,y,zz))continue;
-              b.n++;if(x<0)b.l++;else b.r++;b.cx+=x;b.cy+=y;b.cz+=zz;const q=[x,y,zz];for(let c=0;c<3;c++){if(q[c]<b.mn[c])b.mn[c]=q[c];if(q[c]>b.mx[c])b.mx[c]=q[c];}}}
-            if(b.n<8)continue;
-            items.push({key:h.gi+':'+h.mi+':fT:'+xa.toFixed(3)+':'+xb.toFixed(3),gi:h.gi,mi:h.mi,atoms:h.atoms,frames:h.frames,tex:h.tex,col:h.col,n:b.n,nl:b.l,nr:b.r,
-              ctr:[b.cx/b.n,b.cy/b.n,b.cz/b.n],mn:b.mn,mx:b.mx,zone:'f',side:b.l&&b.r?'LR':b.l?'L':'R',code:null,atlas:false,cand:true,sugg:'turn',
-              part:(outer?'tashqi':'ichki')+' bo‘lagi — sariq chiroq tomoni',why:'fara ichidagi sariq chiroq bo‘lagi — burilish chirog‘i: Z / C / X da sariq miltillaydi (o‘rtasi oq yonadi)',
-              _fin:1,_bx:[xa,xb,b.mn[2],b.mx[2]],_ax:0});}}}}}
+        if(Math.abs(ax-bc)>0.25*bw){const sgn=ax>bc?1:-1,pl=lfDividerPlane(byG,head,BX,bc,ax,yMid)||{a:(ax+bc)/2,b:0,c:0,flat:true};
+          const sp={a:pl.a,b:pl.b,c:pl.c,s:sgn},xa=Math.max(0,bIn-0.03),xb=bOut+0.03,key0=':fT:'+pl.a.toFixed(4)+':'+pl.b.toFixed(4)+':'+pl.c.toFixed(4)+':'+sgn+':'+xa.toFixed(3)+':'+xb.toFixed(3);
+          const sp2=Object.assign({xa,xb},sp);
+          for(const h of head){const B=mkS('f'),e=byG.find(q=>q.gi===h.gi);if(!e)continue;const g=e.g;
+            for(const grp of e.groups){const wp=grp.wp,lab=lfSplitLabels(g,wp,h.mi,sp2,(x,y,zz)=>y>=yMid&&lfInBox(BX,'f',x,y,zz));
+              for(let t=0;t<g.nTri;t++){if(lab[t]!==1)continue;let x=0,y=0,zz=0;for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];zz+=wp[v*3+2];}addS(B,x/3,y/3,zz/3);}}
+            if(B.n<8)continue;forced.f++;
+            subRow(h,h.gi+':'+h.mi+key0,B,'turn','sariq chiroq bo‘lmasi'+(pl.flat?'':' — ajratuvchi devor bo‘yicha'),'fara ichidagi sariq chiroq bo‘lmasi — burilish chirog‘i: Z / C / X da sariq miltillaydi (qolgan bo‘lmasi oq yonadi)');}}}}}
   // ORQA CHIROQ O'RTASI: orqa chiroq yonadi, lekin uning ichidagi qizil bo'lmagan shaffof bo'lak (tiniq / tutun rangli oyna) hech narsa
   // bilan yonmaydi va burilish chirog'i yo'q -- shu bo'lak burilish chirog'i bo'ladi (Z / C / X da sariq miltillaydi). Bir-birining ustidagi
   // qatlamlardan faqat eng tashqisi olinadi; butun chiroqni yopadigan qoplama (o'lchami chiroqdek) olinmaydi.
   if(BX.r.length){const L=liveZ('r'),hasTurn=items.some(it=>it.zone==='r'&&it.n>=24&&(['turn','ind','amb'].includes(it.sugg)||it.code==='ind'||it.code==='turn'));
     if(L.l+L.r>=4&&!hasTurn){
       const bw=Math.max(...BX.r.map(b=>b.x1-b.x0)),bh=Math.max(...BX.r.map(b=>b.z1-b.z0)),ext=it=>(it._bx[1]-it._bx[0])*(it._bx[3]-it._bx[2]);
-      const cs=items.filter(it=>it.zone==='r'&&!it.code&&it.sugg==='keep'&&it.n>=4&&it._fin>=0.85&&it.col[3]<250&&!RED(it.col)&&!AMB(it.col)&&ext(it)<0.6*bw*bh);
+      const cs=items.filter(it=>it.zone==='r'&&!it.code&&!it._cov&&it.sugg==='keep'&&it.n>=4&&it._fin>=0.85&&!PAINT(it.col)&&it.col[3]<250&&!RED(it.col)&&!AMB(it.col)&&ext(it)<0.6*bw*bh);
       cs.sort((a,b)=>a.ctr[1]-b.ctr[1]);
       const ov=(a,b,i,j)=>Math.min(a[j],b[j])-Math.max(a[i],b[i])>0.5*Math.min(a[j]-a[i],b[j]-b[i]),took=[];
       for(const it of cs){if(took.some(o=>ov(o._bx,it._bx,0,1)&&ov(o._bx,it._bx,2,3)))continue;took.push(it);
         it.cand=true;it.sugg='turn';it.why='orqa chiroq o‘rtasidagi yonmaydigan qism — burilish chirog‘i: Z / C / X da sariq miltillaydi';}}}
-  for(const it of items){delete it._nm;delete it._hrt;delete it._uvBad;delete it._uvLamp;delete it._fin;delete it._bx;delete it._ax;}
+  for(const it of items){delete it._nm;delete it._hrt;delete it._uvBad;delete it._uvLamp;delete it._fin;delete it._bx;delete it._ax;delete it._cov;}
   items.sort((a,b)=>(b.cand-a.cand)||(a.zone<b.zone?-1:a.zone>b.zone?1:0)||b.n-a.n);
   return{items,mn,mx,forced,dummy:lfDummyPlan(ctx,BX)};
 }
@@ -3247,10 +3322,15 @@ function lfMakeMat(src,rgb,retex,lit){const mc=parseChunks(serialize([src]),0,12
 function lampFixApply(bytes,assign){
   const ctx=dffCtx(bytes),{G:GE,rwv}=ctx,{byG,mn,mx}=lfWorld(ctx),yMid=(mn[1]+mx[1])*0.5,stats={geoms:0,tris:0,dup:0,mats:0,skipped:0,roles:{}};
   const dumPlan=assign&&assign.__dum==='fix'?lfDummyPlan(ctx,lfLampBoxes(ctx)):[];
-  // material bo'lagi qoidalari (skanerdagi «gi:mi:fT:xa:xb» qatorlari): old yarmidagi |x| shu oraliqdagi uchburchaklar shu rolni oladi
-  const splits=Object.entries(assign||{}).map(([k,v])=>{const m=/^(\d+):(\d+):(f|r)T:([\d.]+):([\d.]+)$/.exec(k);return m&&v&&v!=='keep'?{gi:+m[1],mi:+m[2],h:m[3],xa:+m[4],xb:+m[5],role:v}:null;}).filter(Boolean);   // tahrirdan oldin -- skaner ko'rsatgani bilan bir xil
+  // old bo'lma qoidalari («gi:mi:fT:a:b:c:s:xa:xb») va orqa oyna-qoplama qoidalari («gi:mi:rC:sinf:oynalar») -- skaner bilan bir xil hisob
+  const splits=[],covR=[];
+  for(const [k,v] of Object.entries(assign||{})){let m=/^(\d+):(\d+):fT:(-?[\d.]+):(-?[\d.]+):(-?[\d.]+):(-?1):([\d.]+):([\d.]+)$/.exec(k);
+    if(m){if(v&&v!=='keep')splits.push({gi:+m[1],mi:+m[2],a:+m[3],b:+m[4],c:+m[5],s:+m[6],xa:+m[7],xb:+m[8],role:v});continue;}
+    m=/^(\d+):(\d+):rC:(red|amb|clr):([\d.+rac]+)$/.exec(k);if(m)covR.push({gi:+m[1],mi:+m[2],cls:m[3],role:v,cov:m[4]});}
+  const covIdx=new Map();for(const c of covR){if(!covIdx.has(c.cov))covIdx.set(c.cov,lfCoverIndex(byG,lfCovDec(c.cov),true,yMid));}
+  const BXa=splits.length||covR.length?lfLampBoxes(ctx):null;   // skanerdagidek: faqat chiroq qutisi ichidagi uchburchaklar   // tahrirdan oldin -- skaner ko'rsatgani bilan bir xil
   for(const {gi,g,groups} of byG){
-    const need=splits.some(sp=>sp.gi===gi)||g.materials.some((m,mi)=>{const k=gi+':'+mi;return [assign[k],assign[k+':f'],assign[k+':r']].some(r=>r&&r!=='keep');});if(!need)continue;
+    const need=splits.some(sp=>sp.gi===gi)||covR.some(c=>c.gi===gi)||g.materials.some((m,mi)=>{const k=gi+':'+mi;return [assign[k],assign[k+':f'],assign[k+':r']].some(r=>r&&r!=='keep');});if(!need)continue;
     if(!livGeomOk(GE[gi])){stats.skipped++;continue;}
     for(const grp of groups){
       if(grp.frames.every(f=>/^wheel/i.test(f)))continue;
@@ -3261,13 +3341,17 @@ function lampFixApply(bytes,assign){
         const mc=lfMakeMat(slot[mi],rgb,retex,lit);let li=-1;ml.children.forEach((c,i)=>{if(c.type===T.MATERIAL)li=i;});ml.children.splice(li+1,0,mc);
         const ni=total++;added.set(key,ni);stats.mats++;return ni;};
       const nT=g.nTri,triM=new Int32Array(nT),triTag=new Array(nT).fill(''),triLit=new Uint8Array(nT);let chHere=0;
+      const spLab=new Map();for(const sp of splits)if(sp.gi===gi)spLab.set(sp,lfSplitLabels(g,wp,sp.mi,sp,(x,y,z)=>y>=yMid&&lfInBox(BXa,'f',x,y,z)));   // old bo'lma belgilari (skanerdagidek)
       for(let t=0;t<nT;t++){const mi=g.tris[t*4+3];triM[t]=mi;
         let x=0,y=0;for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];}x/=3;y/=3;
         let role=assign[gi+':'+mi+':'+(y>=yMid?'f':'r')]||assign[gi+':'+mi];
-        for(const sp of splits)if(sp.gi===gi&&sp.mi===mi&&(sp.h==='f'?y>=yMid:y<yMid)){const a=Math.abs(x);if(a>=sp.xa&&a<=sp.xb){role=sp.role;break;}}
+        if(splits.length&&y>=yMid)for(const sp of splits){if(sp.gi!==gi||sp.mi!==mi)continue;const L=spLab.get(sp);if(L&&L[t]===1){role=sp.role;break;}}
+        if(covR.length&&y<yMid){let zz=0;for(let k=0;k<3;k++)zz+=wp[g.tris[t*4+k]*3+2];zz/=3;if(lfInBox(BXa,'r',x,y,zz))
+          for(const c of covR){if(c.gi!==gi||c.mi!==mi)continue;const cl=covIdx.get(c.cov)([x,y,zz]);if(cl===c.cls){if(c.role&&c.role!=='keep')role=c.role;break;}}}
         if(!role||role==='keep')continue;
         chHere++;
-        if(role==='glass'){const c=g.materials[mi].color||[255,255,255,255];triM[t]=matFor(mi,lfSafe([Math.max(c[0],150),Math.max(c[1],150),Math.max(c[2],155)]),'glass',false);stats.tris++;stats.roles.glass=(stats.roles.glass||0)+1;continue;}
+        if(role==='glass'){const c=g.materials[mi].color||[255,255,255,255],chroma=Math.max(c[0],c[1],c[2])-Math.min(c[0],c[1],c[2])>60;   // rangli oyna (qizil / sariq) -- rangi saqlanadi, faqat shaffofroq
+          triM[t]=matFor(mi,lfSafe(chroma?c.slice(0,3):[Math.max(c[0],150),Math.max(c[1],150),Math.max(c[2],155)]),'glass',false);stats.tris++;stats.roles.glass=(stats.roles.glass||0)+1;continue;}
         if(role==='none'){const c=g.materials[mi].color||[255,255,255,255];   // chiroq kodi olinadi: shaffoq oyna bo'lsa tiniq qoladi, plastik bo'lsa kulrang, bo'lmasa -- o'z rangiga yaqin
           if(lfIsAtlas(texOf[mi]))triM[t]=matFor(mi,(c[3]<245?[210,220,230]:[58,58,60]),'untex',false);
           else if(LF_CODE2ROLE[c.slice(0,3).join(',')]||LIV_SPECIAL.includes(c.slice(0,3).join(','))||c.slice(0,3).join(',')===LF_TURN_KEY)triM[t]=matFor(mi,lfSafe(c),false,false);
@@ -4339,6 +4423,9 @@ function cqTexture(rgb){const W=64,o=new Uint8Array(W*W*4);
     const w=0.55*Math.pow(Math.max(0,1-t*1.5),2),k=0.82+0.18*(1-t);
     for(let c=0;c<3;c++){const b=rgb[c]*k;o[i+c]=Math.round(b+(255-b)*w);}o[i+3]=255;}
   return{name:cqTexName(rgb),rgba:o,w:W,h:W};}
+/* burilish nusxasi: TEKIS sariq (o'rtasida oq dog' yo'q; ko'k kanal 0 -- o'yin yorqinlikni qanchalik oshirmasin oq bo'lib ketmaydi) */
+const CQ_TURN_FLAT=[255,155,0];
+function cqTextureFlat(rgb){const W=16,o=new Uint8Array(W*W*4);for(let i=0;i<W*W;i++){o[i*4]=rgb[0];o[i*4+1]=rgb[1];o[i*4+2]=rgb[2];o[i*4+3]=255;}return{name:'itsh_ltf'+cqHex(rgb),rgba:o,w:W,h:W};}
 /* DFF dagi yordamchi atomiclar: nusxa / qo'riqchi (birinchi materiali belgi rangida) */
 function cqGeomMark(gc){try{const ml=child(gc,T.MATLIST);if(!ml)return null;const m=childs(ml,T.MATERIAL)[0];if(!m)return null;const d=child(m,T.STRUCT).data;
   const c=[d[4],d[5],d[6]];if(!cqIsMark(c))return null;for(const k in CQ_MARK)if(CQ_MARK[k][2]===c[2])return k;return null;}catch(e){return null;}}
@@ -4389,7 +4476,32 @@ function cqApply(bytes,opt){
     return{dff:rep.stripped||rep.unmarked||rep.marked?serialize(ctx.roots):bytes,tex:[],report:rep};}
   const back=[],tail=[],after=new Map(),sentOf=new Map();
   const hasOk=N=>A.some(a=>/_ok/i.test(a.frame.name||'')&&!/^itsh_sn/i.test(a.frame.name||'')&&under(a.frame,N));   // o'yin: strstr(nom, "_ok")
+  // to'suvchilar (burilish nusxasi uchun): barcha shaffof emas uchburchaklar dunyo koordinatasida (bir marta)
+  let OCC=null;const occAll=()=>{if(OCC)return OCC;OCC=[];
+    for(const [ai,D] of dec){const nm=A[ai].frame.name||'';if(/_dam|_vlo/i.test(nm))continue;const {g,W}=D;
+      for(let t=0;t<g.nTri;t++){const mi=g.tris[t*4+3],m=g.materials[mi];if(!m||(m.color&&m.color[3]<250))continue;
+        const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);});OCC.push({P,ai,mi});}}
+    return OCC;};
+  // nusxa uchburchagi tashqaridan ko'rinmaydimi (o'rtacha normal bo'ylab 2 mm .. 15 sm oraliqda boshqa shaffof emas uchburchak bor)
+  const occluded=(G2,dir)=>{const {g,W}=dec.get(G2.ai),cs=G2.tris.map(t=>{const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);});
+      return[(P[0][0]+P[1][0]+P[2][0])/3,(P[0][1]+P[1][1]+P[2][1])/3,(P[0][2]+P[1][2]+P[2][2])/3];});
+    const mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(const c of cs)for(let q=0;q<3;q++){if(c[q]<mn[q])mn[q]=c[q];if(c[q]>mx[q])mx[q]=c[q];}
+    const ax=Math.abs(dir[0])<0.9?[1,0,0]:[0,1,0],U=v3n(v3x(dir,ax)),V=v3x(dir,U),cell=0.01,grid=new Map();
+    for(const o of occAll()){const oc=[0,1,2].map(q=>(o.P[0][q]+o.P[1][q]+o.P[2][q])/3);
+      if(oc.some((v,q)=>v<mn[q]-0.17||v>mx[q]+0.17))continue;
+      const pu=o.P.map(p=>v3d(p,U)),pv=o.P.map(p=>v3d(p,V)),u0=Math.floor(Math.min(...pu)/cell),u1=Math.floor(Math.max(...pu)/cell),w0=Math.floor(Math.min(...pv)/cell),w1=Math.floor(Math.max(...pv)/cell);
+      if((u1-u0+1)*(w1-w0+1)>4000)continue;for(let i=u0;i<=u1;i++)for(let j=w0;j<=w1;j++){const k=i+','+j;let L=grid.get(k);if(!L){L=[];grid.set(k,L);}L.push(o);}}
+    const hit=(c,o)=>{const e1=[0,1,2].map(q=>o.P[1][q]-o.P[0][q]),e2=[0,1,2].map(q=>o.P[2][q]-o.P[0][q]),p=v3x(dir,e2),det=v3d(e1,p);if(Math.abs(det)<1e-12)return false;
+      const s0=[0,1,2].map(q=>c[q]-o.P[0][q]),u=v3d(s0,p)/det;if(u<0||u>1)return false;const qv=v3x(s0,e1),v=v3d(dir,qv)/det;if(v<0||u+v>1)return false;const tt=v3d(e2,qv)/det;return tt>0.002&&tt<0.15;};
+    return G2.tris.map((t,i)=>{const c=cs[i],L=grid.get(Math.floor(v3d(c,U)/cell)+','+Math.floor(v3d(c,V)/cell));if(!L)return false;const mi=g.tris[t*4+3];
+      for(const o of L){if(o.ai===G2.ai&&o.mi===mi)continue;if(hit(c,o))return true;}return false;});};
   for(const G2 of groups.values()){
+    if(G2.kind==='tl'||G2.kind==='tr'){   // burilish: hoshiya / boshqa qism ortida yashiringan uchburchaklar nusxaga olinmaydi
+      const {g,W}=dec.get(G2.ai);let av=[0,0,0];for(const t of G2.tris){const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return[g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]];});
+        const n=v3x([P[1][0]-P[0][0],P[1][1]-P[0][1],P[1][2]-P[0][2]],[P[2][0]-P[0][0],P[2][1]-P[0][1],P[2][2]-P[0][2]]);av[0]+=n[0];av[1]+=n[1];av[2]+=n[2];}
+      let dir=v3n(vm3(av,W.r));let cw=[0,0,0];for(const t of G2.tris)for(let k=0;k<3;k++){const v=g.tris[t*4+k],p=TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);for(let q=0;q<3;q++)cw[q]+=p[q];}
+      cw=cw.map(v=>v/(G2.tris.length*3));if(v3d(dir,[cw[0]-ctr[0],cw[1]-ctr[1],cw[2]-ctr[2]])<0)dir=dir.map(v=>-v);
+      if(Math.hypot(...dir)>0.5){const oc=occluded(G2,dir),keep=G2.tris.filter((t,i)=>!oc[i]);rep.hidden=(rep.hidden||0)+(G2.tris.length-keep.length);if(!keep.length)continue;G2.tris=keep;}}
     const a=A[G2.ai],{g,W}=dec.get(G2.ai),vm=new Map(),pos=[],nrm=[],uvs=[],tris=[];
     // nusxa vertexlari (geometriyaning o'z fazosida) + normal (bo'lmasa -- uchburchaklardan)
     const fn=new Map();for(const t of G2.tris){const i=[0,1,2].map(k=>g.tris[t*4+k]),P=i.map(v=>[g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]]);
@@ -4420,7 +4532,7 @@ function cqApply(bytes,opt){
         const mc=parseChunks(serialize([src]),0,12+sizeOf(src))[0],ex=child(mc,T.EXT);if(ex)ex.children=ex.children.filter(e=>e.type!==T.MATFX&&e.type!==0x253F2FC&&e.type!==0x253F2F6);
         cqMatSurf(mc,1.0,CQ_GLOW_SPEC,1.0,[255,255,255]);rep.glow++;return mc;});}
     else{for(let i=0;i<nV;i++)uvs.push(0.06+0.88*(u1>u0?(pu[i]-u0)/(u1-u0):0.5),0.06+0.88*(v1>v0?(pv[i]-v0)/(v1-v0):0.5));
-      const tn=cqTexName(G2.col);if(!texs.has(tn))texs.set(tn,cqTexture(G2.col));
+      const turnK=G2.kind==='tl'||G2.kind==='tr',tx0=turnK?cqTextureFlat(CQ_TURN_FLAT):null,tn=turnK?tx0.name:cqTexName(G2.col);if(!texs.has(tn))texs.set(tn,turnK?tx0:cqTexture(G2.col));
       gch=buildGeometry({pos:new Float32Array(pos),nrm:new Float32Array(nrm),uv:new Float32Array(uvs),day,night:null,tris,materials:[{color:[...CQ_MARK[G2.kind],255],tex:tn,mask:''}],fx2d:null},ver);
       cqMatSurf(childs(child(gch,T.MATLIST),T.MATERIAL)[0],SURF[0],SURF[1],SURF[2],null);}
     // nusxaning O'Z freymi (nomida "_ok" / "_dam" yo'q -- o'yin unga OK/DAM belgisini bermaydi, Fix / shikast uni ko'rsatmaydi):
