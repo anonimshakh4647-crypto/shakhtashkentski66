@@ -3038,7 +3038,7 @@ const LF_ROLE_ATLAS={head:'white',fog:'white',rev:'white',tail:'red',brake:'red'
 const LF_TURN_KEY='255,141,7';   // "turn" roli (CQ_TURN, chiroq_dff.js): o'yin ham, IVF ham yoqmaydi -- IT SHAKH chiroqlar skripti nusxasini miltillatadi
 const LF_IVF=new Set(['brake','rev','fog','ind']);
 const LF_CODE2ROLE=(()=>{const m={};for(const [k,v] of Object.entries(LF_CODES))v.forEach((c,s)=>{m[c.join(',')]=[k.startsWith('ind')?'ind':k,s];});return m;})();
-const LF_ROLES=[['keep','O‘zgarmasin'],['none','Chiroq emas (yonmasin)'],['head','Fara / old mayda chiroq (faralar bilan yonadi)'],['tail','Orqa chiroq (faralar bilan, tormozda kuchliroq)'],
+const LF_ROLES=[['keep','O‘zgarmasin'],['none','Chiroq emas (yonmasin)'],['glass','Fara oynasi — tiniq qilinsin (ichidagi yongan chiroq ko‘rinsin)'],['head','Fara / old mayda chiroq (faralar bilan yonadi)'],['tail','Orqa chiroq (faralar bilan, tormozda kuchliroq)'],
   ['turn','Burilish chirog‘i — Z / C / X (IT SHAKH skripti: telefon va kompyuter, IVF shart emas)'],['amb','Sariq chiroq — faralar bilan DOIM yonadi (burilish emas)'],['ind','Burilish — faqat IVF (kompyuter + IVF)'],['brake','Stop-signal — IVF'],['rev','Orqaga yurish chirog‘i — IVF'],['fog','Tuman chirog‘i — IVF (J)']];
 /* hech qanday kod (SA bo'yoq/chiroq, IVF) ga tushmaydigan rang -- asliga yaqin */
 const lfSafe=c=>{const isCode=r=>LF_CODE2ROLE[r.join(',')]||LIV_SPECIAL.includes(r.join(','))||r.join(',')===LF_TURN_KEY||(r[0]===255&&r[1]===255&&r[2]>=244&&r[2]<=250);let r=[0,1,2].map(i=>Math.max(0,Math.min(255,Math.round(+c[i]||0))));
@@ -3073,10 +3073,40 @@ function lfWorld(ctx){ // geometriyalar (dunyo koordinatalari, bir xil gi bir ne
     if(ex){ex.atomIdxs.push(ai);ex.frames.push(fn);}else ent.groups.push({wKey:wk,wp,atomIdxs:[ai],frames:[fn]});});
   return{byG:[...byGMap.values()],mn,mx};
 }
+/* chiroq qutilari: hlScan bilan bir xil aniqlash (SA kodi / chiroq nomi / burchakdagi shaffof oyna). Faqat ishonchli usullar
+ * (code, tex, glass va ularning ko'zgu nusxasi) -- 'dummy'/'heuristic' taxminlari bilan materiallarga rol berilmaydi. */
+function lfLampBoxes(ctx){
+  const out={f:[],r:[],end:{},sc:null};let sc=null;try{sc=hlPartsBuild(ctx,false);}catch(e){sc=null;}
+  if(!sc||sc.mn[0]>sc.mx[0])return out;out.sc={mn:sc.mn,mx:sc.mx};
+  for(const [k,isF] of [['f',true],['r',false]]){let e=null;try{e=hlScanEnd(sc,ctx.F,isF);}catch(er){e=null;}out.end[k]=e;
+    if(e)for(const b of [e.L,e.R])if(b&&/^(code|tex|glass|mirrored)$/.test(b.method||''))out[k].push(b);}
+  return out;
+}
+const lfInBox=(BX,zn,x,y,z)=>{const L=zn==='f'?BX.f:zn==='r'?BX.r:null;if(!L)return false;
+  for(const b of L)if(x>=b.x0-0.03&&x<=b.x1+0.03&&y>=b.y0-0.03&&y<=b.y1+0.03&&z>=b.z0-0.03&&z<=b.z1+0.03)return true;return false;};
+/* headlights / taillights dummy: o'yin (CVehicleModelInfo::PreprocessHierarchy, POS bayrog'i) fara nuri, yaltirash (corona) va
+ * orqa chiroq yorug'ligini FAQAT shu freymlar joyidan oladi (ikkinchi tomonini X ni akslantirib). Yo'q bo'lsa -- (0,0,0), ya'ni salon
+ * ichida; mashinadan tashqarida (masalan 4 m yer ostida) bo'lsa -- faralar o'yinda umuman ko'rinmaydi. Konvertordagi mezon bilan bir xil. */
+function lfDummyPlan(ctx,BX){
+  const out=[];if(!BX.sc)return out;const {mn,mx}=BX.sc,W=mx[0]-mn[0],L=mx[1]-mn[1],midY=(mn[1]+mx[1])/2;
+  for(const [nm,k,front] of [['headlights','f',true],['taillights','r',false]]){
+    const f=ctx.F.find(x=>(x.name||'').toLowerCase()===nm),cur=f?fWorld(f).p.slice():null;
+    if(!f)continue;   // dummy umuman yo'q -- ataylab bo'lishi mumkin (konvertorda «"headlights" dummy qo'yilmasin» standart tanlov): qo'shilmaydi, faqat buzuq joyi tuzatiladi
+    // faqat aniq buzuq joy: noto'g'ri yarmida, kuzov balandligidan tashqarida (yer ostida / tepada) yoki yon tomondan juda uzoqda.
+    // O'rtadagi (x ~ 0) chiroq to'g'ri bo'lishi mumkin (mototsikl, markaziy chiroq) -- tegilmaydi.
+    const ok=p=>!!p&&(front?p[1]>midY+0.2*L:p[1]<midY-0.2*L)&&Math.abs(p[0]-(mn[0]+mx[0])/2)<=W/2+0.3&&p[2]>=mn[2]-0.1&&p[2]<=mx[2]+0.1;
+    if(ok(cur))continue;
+    const e=BX.end[k];if(!e||!(e.L||e.R))continue;
+    const b=e.L||{cx:2*((mn[0]+mx[0])/2)-e.R.cx,cy:e.R.cy,cz:e.R.cz,method:e.R.method};
+    const to=[b.cx,b.cy,b.cz];if(!ok(to))continue;
+    out.push({name:nm,cur,to,missing:!f,exact:/^(code|tex|glass|mirrored)$/.test(b.method||'')});}
+  return out;
+}
 function lampFixScan(bytes){
-  const ctx=dffCtx(bytes),{byG,mn,mx}=lfWorld(ctx),items=[],yMid=(mn[1]+mx[1])*0.5;
-  const mkB=()=>({n:0,cx:0,cy:0,cz:0,l:0,r:0,f:0,m:0,rr:0,uvBad:0,uvLamp:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9]});
-  const addB=(s,x,y,z,zn,triPts,badUv,lampUv)=>{s.n++;if(lampUv)s.uvLamp++;s.cx+=x;s.cy+=y;s.cz+=z;if(x<0)s.l++;else s.r++;
+  const ctx=dffCtx(bytes),{byG,mn,mx}=lfWorld(ctx),items=[],yMid=(mn[1]+mx[1])*0.5,BX=lfLampBoxes(ctx);
+  const mkB=()=>({n:0,cx:0,cy:0,cz:0,l:0,r:0,f:0,m:0,rr:0,uvBad:0,uvLamp:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9],nin:0,ax0:1e9,ax1:-1e9,bz0:1e9,bz1:-1e9,sax:0});
+  const addB=(s,x,y,z,zn,triPts,badUv,lampUv,ib)=>{s.n++;if(lampUv)s.uvLamp++;s.cx+=x;s.cy+=y;s.cz+=z;if(x<0)s.l++;else s.r++;
+    if(ib){s.nin++;const ax=Math.abs(x);s.sax+=ax;if(ax<s.ax0)s.ax0=ax;if(ax>s.ax1)s.ax1=ax;if(z<s.bz0)s.bz0=z;if(z>s.bz1)s.bz1=z;}   // chiroq qutisi ichidagi uchburchaklar
     if(zn==='f')s.f++;else if(zn==='r')s.rr++;else s.m++;if(badUv)s.uvBad++;
     for(const q of triPts)for(let c=0;c<3;c++){if(q[c]<s.mn[c])s.mn[c]=q[c];if(q[c]>s.mx[c])s.mx[c]=q[c];}};
   for(const {gi,g,groups} of byG){
@@ -3092,13 +3122,14 @@ function lampFixScan(bytes){
         x/=3;y/=3;z/=3;const zn=lfZone(y,mn,mx),cd=codeOf[mi],isSA128=/^vehiclelights128$/i.test(texOf[mi]);
         const wt=cd?LF_ROLE_ATLAS[cd[0]]:'',bad=isSA128&&wt?!lfUvOk(uv0,g.tris,t*4,wt):false;
         const lu=isSA128&&uv0?[0,1,2].every(k=>{const vi=g.tris[t*4+k],bk=lampBlock(((uv0[vi*2]%1)+1)%1,((uv0[vi*2+1]%1)+1)%1);return bk===1||bk===2;}):false;
-        addB(sb.all,x,y,z,zn,pts,bad,lu);addB(y>=yMid?sb.fPart:sb.rPart,x,y,z,zn,pts,bad,lu);}}
+        const ib=lfInBox(BX,zn,x,y,z);addB(sb.all,x,y,z,zn,pts,bad,lu,ib);addB(y>=yMid?sb.fPart:sb.rPart,x,y,z,zn,pts,bad,lu,ib);}}
     const hasRedTail=g.materials.some((m,i)=>st[i].all.n&&((codeOf[i]&&codeOf[i][0]==='tail')||(!codeOf[i]&&m.color&&m.color[0]>140&&m.color[1]<80&&m.color[2]<80)));
     const pushItem=(key,mi,b,zoneOverride)=>{
       const col=(g.materials[mi].color||[255,255,255,255]).slice(0,4),code=codeOf[mi],tex=texOf[mi],atlas=lfIsAtlas(tex);
       const zone=zoneOverride||(b.f>=b.rr&&b.f>=b.m?'f':b.rr>=b.m?'r':'m'),nm=(tex+' '+allFrames.join(' ')).toLowerCase();
       items.push({key,gi,mi,atoms:allAtoms,frames:allFrames,tex,col,n:b.n,nl:b.l,nr:b.r,ctr:[b.cx/b.n,b.cy/b.n,b.cz/b.n],mn:b.mn,mx:b.mx,
-        zone,side:b.l&&b.r?'LR':b.l?'L':'R',code:code?code[0]:null,atlas,sugg:'keep',why:'',cand:false,_nm:nm,_hrt:hasRedTail,_uvBad:b.uvBad>b.n*0.35,_uvLamp:b.uvLamp>=b.n*0.9});};
+        zone,side:b.l&&b.r?'LR':b.l?'L':'R',code:code?code[0]:null,atlas,sugg:'keep',why:'',cand:false,_nm:nm,_hrt:hasRedTail,_uvBad:b.uvBad>b.n*0.35,_uvLamp:b.uvLamp>=b.n*0.9,
+        _fin:b.n?b.nin/b.n:0,_bx:[b.ax0,b.ax1,b.bz0,b.bz1],_ax:b.nin?b.sax/b.nin:0});};
     g.materials.forEach((m,mi)=>{const sb=st[mi];if(!sb.all.n)return;
       if(sb.all.f>0&&sb.all.rr>0&&sb.fPart.n&&sb.rPart.n){
         pushItem(gi+':'+mi+':f',mi,sb.fPart,'f');pushItem(gi+':'+mi+':r',mi,sb.rPart,'r');
@@ -3146,15 +3177,66 @@ function lampFixScan(bytes){
     else if(rearish&&(red||!whiteish)){it.sugg='tail';it.why='orqa chiroq qismi (qizil)';}
     else if(frontish){it.sugg='head';it.why='old chiroq qismi';}
     else{it.sugg='keep';it.why='aniqlab bo‘lmadi';}}
-  for(const it of items){delete it._nm;delete it._hrt;delete it._uvBad;delete it._uvLamp;}
+  // MAJBURAN YOQISH: zonada (old / orqa) yonadigan chiroq hali ham yo'q (nom, kod, chiroq teksturasi yo'q -- masalan teksturasiz modellar):
+  // chiroq joyi geometriyadan topiladi (lfLampBoxes) va qismlari ASOSAN shu quti ichida bo'lgan materiallar rol oladi
+  // (kuzov, panjara xromi kabi umumiy materiallar -- qutidan tashqarida ham ko'p bo'lgani uchun tegilmaydi):
+  //   sariq -> burilish chirog'i; orqada qizil -> orqa chiroq; oldda -- ichki tiniq (shaffof emas) qism (reflektor) yonadi,
+  //   bunday qism bo'lmasa -- fara oynasining o'zi.
+  const RED=c=>c[0]>100&&c[1]<90&&c[2]<90&&c[0]>2.2*c[1],AMB=c=>c[0]>180&&c[1]>70&&c[1]<200&&c[2]<90,DARK=c=>Math.max(c[0],c[1],c[2])<70&&!RED(c);
+  const liveZ=z=>{const L={l:0,r:0};for(const it of items){if(it.zone!==z)continue;
+    if(it.sugg==='head'||it.sugg==='tail'||(it.sugg==='keep'&&it.atlas&&(it.code==='head'||it.code==='tail'))){if(it.nl>=2)L.l+=it.nl;if(it.nr>=2)L.r+=it.nr;}}return L;};
+  const forced={f:0,r:0};
+  for(const z of ['f','r']){if(!(z==='f'?BX.f:BX.r).length)continue;const L0=liveZ(z);if(L0.l>=4&&L0.r>=4)continue;
+    const cs=items.filter(it=>it.zone===z&&!it.cand&&!it.code&&it.n>=4&&it._fin>=0.6&&!DARK(it.col)),head=[],glass=[];
+    for(const it of cs){const c=it.col;
+      if(AMB(c)){it.cand=true;it.sugg='turn';it.why='chiroq ichidagi sariq qism — burilish chirog‘i (Z / C / X)';forced[z]++;}
+      else if(RED(c)){if(z==='r'){it.cand=true;it.sugg='tail';it.why='orqa chiroqning qizil qismi — majburan yonadi (faralar bilan, tormozda kuchliroq)';forced[z]++;}}
+      else if(z==='f')(c[3]>=250?head:glass).push(it);}
+    const useH=head.length?head:glass;
+    for(const it of useH){it.cand=true;it.sugg='head';it.why=head.length?'fara ichidagi qism (reflektor) — majburan yonadi':'fara oynasi — majburan yonadi (ichida yonadigan qism topilmadi)';forced[z]++;}
+    // reflektor oldidagi oyna: to'q va qalin bo'lsa (yorug'likni to'sadi) -- tiniqroq; oyna material fara bilan tuman chirog'iga umumiy bo'lishi mumkin
+    if(z==='f'&&head.length)for(const it of items){if(it.zone!=='f'||it.cand||it.code||it.n<4||it._fin<0.45||it.col[3]>=250||RED(it.col)||AMB(it.col))continue;
+      it.cand=true;if(Math.max(it.col[0],it.col[1],it.col[2])<170&&it.col[3]>=100){it.sugg='glass';it.why='to‘q fara oynasi yongan reflektorni to‘sadi — tiniqroq qilinadi';}
+      else{it.sugg='keep';it.why='fara oynasi (shaffof qoplama) — ichidagi reflektor yonadi';}}
+    // fara ichida BIR CHETIDA sariq chiroq (lampochka / linza) bor: reflektorning o'sha tomondagi bo'lagi -- burilish chirog'i (sariq),
+    // o'rtasi -- oq fara. Chegara -- quti markazi bilan sariq chiroq o'rtasi. Alohida qator (kalit gi:mi:fT:xa:xb) -- foydalanuvchi o'zgartira oladi.
+    if(z==='f'&&head.length&&BX.f.length){const amb=items.filter(it=>it.zone==='f'&&it.sugg==='turn'&&it._fin>=0.6&&it._ax>0);
+      if(amb.length){const ax=amb.reduce((s2,it)=>s2+it._ax*it.n,0)/amb.reduce((s2,it)=>s2+it.n,0);
+        const bc=BX.f.reduce((s2,b)=>s2+Math.abs((b.x0+b.x1)/2),0)/BX.f.length,bw=Math.max(...BX.f.map(b=>b.x1-b.x0));
+        const bIn=Math.min(...BX.f.map(b=>Math.min(Math.abs(b.x0),Math.abs(b.x1)))),bOut=Math.max(...BX.f.map(b=>Math.max(Math.abs(b.x0),Math.abs(b.x1))));
+        if(Math.abs(ax-bc)>0.25*bw){const xs=(ax+bc)/2,outer=ax>bc,xa=outer?xs:Math.max(0,bIn-0.03),xb=outer?bOut+0.03:xs;
+          for(const h of head){const gE=byG.find(e=>e.gi===h.gi);if(!gE)continue;const g=gE.g,half=h.key.endsWith(':f')?'f':h.key.endsWith(':r')?'r':'';
+            const b={n:0,l:0,r:0,cx:0,cy:0,cz:0,mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9]};
+            for(const grp of gE.groups){const wp=grp.wp;for(let t=0;t<g.nTri;t++){if(g.tris[t*4+3]!==h.mi)continue;let x=0,y=0,zz=0;
+              for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];zz+=wp[v*3+2];}x/=3;y/=3;zz/=3;
+              if(half==='f'&&y<yMid||half==='r'&&y>=yMid)continue;const a=Math.abs(x);if(a<xa||a>xb||!lfInBox(BX,'f',x,y,zz))continue;
+              b.n++;if(x<0)b.l++;else b.r++;b.cx+=x;b.cy+=y;b.cz+=zz;const q=[x,y,zz];for(let c=0;c<3;c++){if(q[c]<b.mn[c])b.mn[c]=q[c];if(q[c]>b.mx[c])b.mx[c]=q[c];}}}
+            if(b.n<8)continue;
+            items.push({key:h.gi+':'+h.mi+':fT:'+xa.toFixed(3)+':'+xb.toFixed(3),gi:h.gi,mi:h.mi,atoms:h.atoms,frames:h.frames,tex:h.tex,col:h.col,n:b.n,nl:b.l,nr:b.r,
+              ctr:[b.cx/b.n,b.cy/b.n,b.cz/b.n],mn:b.mn,mx:b.mx,zone:'f',side:b.l&&b.r?'LR':b.l?'L':'R',code:null,atlas:false,cand:true,sugg:'turn',
+              part:(outer?'tashqi':'ichki')+' bo‘lagi — sariq chiroq tomoni',why:'fara ichidagi sariq chiroq bo‘lagi — burilish chirog‘i: Z / C / X da sariq miltillaydi (o‘rtasi oq yonadi)',
+              _fin:1,_bx:[xa,xb,b.mn[2],b.mx[2]],_ax:0});}}}}}
+  // ORQA CHIROQ O'RTASI: orqa chiroq yonadi, lekin uning ichidagi qizil bo'lmagan shaffof bo'lak (tiniq / tutun rangli oyna) hech narsa
+  // bilan yonmaydi va burilish chirog'i yo'q -- shu bo'lak burilish chirog'i bo'ladi (Z / C / X da sariq miltillaydi). Bir-birining ustidagi
+  // qatlamlardan faqat eng tashqisi olinadi; butun chiroqni yopadigan qoplama (o'lchami chiroqdek) olinmaydi.
+  if(BX.r.length){const L=liveZ('r'),hasTurn=items.some(it=>it.zone==='r'&&it.n>=24&&(['turn','ind','amb'].includes(it.sugg)||it.code==='ind'||it.code==='turn'));
+    if(L.l+L.r>=4&&!hasTurn){
+      const bw=Math.max(...BX.r.map(b=>b.x1-b.x0)),bh=Math.max(...BX.r.map(b=>b.z1-b.z0)),ext=it=>(it._bx[1]-it._bx[0])*(it._bx[3]-it._bx[2]);
+      const cs=items.filter(it=>it.zone==='r'&&!it.code&&it.sugg==='keep'&&it.n>=4&&it._fin>=0.85&&it.col[3]<250&&!RED(it.col)&&!AMB(it.col)&&ext(it)<0.6*bw*bh);
+      cs.sort((a,b)=>a.ctr[1]-b.ctr[1]);
+      const ov=(a,b,i,j)=>Math.min(a[j],b[j])-Math.max(a[i],b[i])>0.5*Math.min(a[j]-a[i],b[j]-b[i]),took=[];
+      for(const it of cs){if(took.some(o=>ov(o._bx,it._bx,0,1)&&ov(o._bx,it._bx,2,3)))continue;took.push(it);
+        it.cand=true;it.sugg='turn';it.why='orqa chiroq o‘rtasidagi yonmaydigan qism — burilish chirog‘i: Z / C / X da sariq miltillaydi';}}}
+  for(const it of items){delete it._nm;delete it._hrt;delete it._uvBad;delete it._uvLamp;delete it._fin;delete it._bx;delete it._ax;}
   items.sort((a,b)=>(b.cand-a.cand)||(a.zone<b.zone?-1:a.zone>b.zone?1:0)||b.n-a.n);
-  return{items,mn,mx};
+  return{items,mn,mx,forced,dummy:lfDummyPlan(ctx,BX)};
 }
 function lfCodeFor(role,x,y,mn,mx){const s=x<0?0:1,z=lfZone(y,mn,mx),yMid=(mn[1]+mx[1])*0.5;if(role==='ind')return LF_CODES['ind_'+z][s];if(role==='turn')return LF_TURN_KEY.split(',').map(Number);
   if(role==='amb')return LF_CODES[y<yMid?'tail':'head'][s];   // sariq: orqa yarmida -- orqa chiroq bilan, old yarmida -- fara bilan (o'yinning o'z 4 ta chirog'i)
   return LF_CODES[role][s];}
 function lfMakeMat(src,rgb,retex,lit){const mc=parseChunks(serialize([src]),0,12+sizeOf(src))[0],st=child(mc,T.STRUCT),d=new Uint8Array(st.data),dv=dvOf(d);
   d[4]=rgb[0];d[5]=rgb[1];d[6]=rgb[2];
+  if(retex==='glass'){d[7]=Math.min(d[7],70);st.data=d;return mc;}   // tiniq oyna: faqat rang va shaffoflik (tekstura o'zgarmaydi)
   if(retex==='untex'){dv.setUint32(12,0,true);mc.children=mc.children.filter(c=>c.type!==T.TEXTURE);st.data=d;return mc;}   // chiroq teksturasi butunlay olinadi -- hech qanday chiroq tizimi (o'yin yoki IVF) uni yoqa olmaydi
   if(lit){if(d[7]<235)d[7]=255;if(d.length>=28&&(dv.getFloat32(16,true)<0.8||dv.getFloat32(24,true)<0.8)){dv.setFloat32(16,1,true);dv.setFloat32(20,0,true);dv.setFloat32(24,1,true);}
     const ex=child(mc,T.EXT);if(ex&&ex.children)ex.children=ex.children.filter(c=>c.type!==T.MATFX&&c.type!==0x253F2FC&&c.type!==0x253F2F6);}
@@ -3164,8 +3246,11 @@ function lfMakeMat(src,rgb,retex,lit){const mc=parseChunks(serialize([src]),0,12
   st.data=d;return mc;}
 function lampFixApply(bytes,assign){
   const ctx=dffCtx(bytes),{G:GE,rwv}=ctx,{byG,mn,mx}=lfWorld(ctx),yMid=(mn[1]+mx[1])*0.5,stats={geoms:0,tris:0,dup:0,mats:0,skipped:0,roles:{}};
+  const dumPlan=assign&&assign.__dum==='fix'?lfDummyPlan(ctx,lfLampBoxes(ctx)):[];
+  // material bo'lagi qoidalari (skanerdagi «gi:mi:fT:xa:xb» qatorlari): old yarmidagi |x| shu oraliqdagi uchburchaklar shu rolni oladi
+  const splits=Object.entries(assign||{}).map(([k,v])=>{const m=/^(\d+):(\d+):(f|r)T:([\d.]+):([\d.]+)$/.exec(k);return m&&v&&v!=='keep'?{gi:+m[1],mi:+m[2],h:m[3],xa:+m[4],xb:+m[5],role:v}:null;}).filter(Boolean);   // tahrirdan oldin -- skaner ko'rsatgani bilan bir xil
   for(const {gi,g,groups} of byG){
-    const need=g.materials.some((m,mi)=>{const k=gi+':'+mi;return [assign[k],assign[k+':f'],assign[k+':r']].some(r=>r&&r!=='keep');});if(!need)continue;
+    const need=splits.some(sp=>sp.gi===gi)||g.materials.some((m,mi)=>{const k=gi+':'+mi;return [assign[k],assign[k+':f'],assign[k+':r']].some(r=>r&&r!=='keep');});if(!need)continue;
     if(!livGeomOk(GE[gi])){stats.skipped++;continue;}
     for(const grp of groups){
       if(grp.frames.every(f=>/^wheel/i.test(f)))continue;
@@ -3178,8 +3263,11 @@ function lampFixApply(bytes,assign){
       const nT=g.nTri,triM=new Int32Array(nT),triTag=new Array(nT).fill(''),triLit=new Uint8Array(nT);let chHere=0;
       for(let t=0;t<nT;t++){const mi=g.tris[t*4+3];triM[t]=mi;
         let x=0,y=0;for(let k=0;k<3;k++){const v=g.tris[t*4+k];x+=wp[v*3];y+=wp[v*3+1];}x/=3;y/=3;
-        const role=assign[gi+':'+mi+':'+(y>=yMid?'f':'r')]||assign[gi+':'+mi];if(!role||role==='keep')continue;
+        let role=assign[gi+':'+mi+':'+(y>=yMid?'f':'r')]||assign[gi+':'+mi];
+        for(const sp of splits)if(sp.gi===gi&&sp.mi===mi&&(sp.h==='f'?y>=yMid:y<yMid)){const a=Math.abs(x);if(a>=sp.xa&&a<=sp.xb){role=sp.role;break;}}
+        if(!role||role==='keep')continue;
         chHere++;
+        if(role==='glass'){const c=g.materials[mi].color||[255,255,255,255];triM[t]=matFor(mi,lfSafe([Math.max(c[0],150),Math.max(c[1],150),Math.max(c[2],155)]),'glass',false);stats.tris++;stats.roles.glass=(stats.roles.glass||0)+1;continue;}
         if(role==='none'){const c=g.materials[mi].color||[255,255,255,255];   // chiroq kodi olinadi: shaffoq oyna bo'lsa tiniq qoladi, plastik bo'lsa kulrang, bo'lmasa -- o'z rangiga yaqin
           if(lfIsAtlas(texOf[mi]))triM[t]=matFor(mi,(c[3]<245?[210,220,230]:[58,58,60]),'untex',false);
           else if(LF_CODE2ROLE[c.slice(0,3).join(',')]||LIV_SPECIAL.includes(c.slice(0,3).join(','))||c.slice(0,3).join(',')===LF_TURN_KEY)triM[t]=matFor(mi,lfSafe(c),false,false);
@@ -3220,7 +3308,14 @@ function lampFixApply(bytes,assign){
       stats.geoms++;
     }
   }
-  return{dff:stats.geoms?serialize(ctx.roots):bytes,stats};
+  stats.dum=[];
+  if(assign.__dum==='fix'){const plan=dumPlan,tail=[];
+    for(const d of plan){const f=ctx.F.find(x=>(x.name||'').toLowerCase()===d.name);
+      if(f){const P=f.par?fWorld(f.par):TF.id();f.p=TF.pt(d.to,TF.inv(P));f.dirty=true;}
+      else{const top=anTop(ctx.F),P=fWorld(top);tail.push(anNewFrame(d.name,top,ID3,TF.pt(d.to,TF.inv(P)),ctx.ver));}
+      stats.dum.push(d);}
+    if(stats.dum.length)anCommit(ctx,null,tail,[],[]);}
+  return{dff:(stats.geoms||stats.dum.length)?serialize(ctx.roots):bytes,stats};
 }
 
 /* ---------- NEON / PODSVETKA: mashina ostidan yoritish (CLEO skript) + kuzovdagi LED tasma (DFF) ----------
@@ -19184,8 +19279,9 @@ async function editPipeline(why){
         if(flwTex&&!tp&&!(L.on&&L.img)&&!nyTex)warn.push('Mashinaning TXD fayli yuklanmagan — yuklab olinadigan TXD da faqat porloq gul/marosim chiroqlari teksturalari bor. Mashinaning o‘z TXD sini «Fayllar» ga qo‘shing.');}}
     if(S.lampfix&&S.lampfix.on&&S.lampfix.assign){ // chiroqlar: har bir qism o'z rolida yonadigan bo'lsin (kod + kerak bo'lsa chiroq teksturasi/UV)
       const lf=G.DFF.lampFixApply(dff,S.lampfix.assign);
-      if(lf.stats.geoms){dff=lf.dff;changed=true;const R=lf.stats.roles,RN={head:'fara',tail:'orqa chiroq',amb:'sariq chiroq',turn:'burilish (Z / C / X)',ind:'burilish (IVF)',brake:'stop',rev:'orqaga yurish',fog:'tuman',none:'chiroq emas'};
+      if(lf.stats.geoms){dff=lf.dff;changed=true;const R=lf.stats.roles,RN={glass:'tiniq fara oynasi',head:'fara',tail:'orqa chiroq',amb:'sariq chiroq',turn:'burilish (Z / C / X)',ind:'burilish (IVF)',brake:'stop',rev:'orqaga yurish',fog:'tuman',none:'chiroq emas'};
         info.push('Chiroqlar: '+lf.stats.tris.toLocaleString()+' poligon sozlandi ('+Object.entries(R).map(([k,v])=>RN[k]+' '+v.toLocaleString()).join(', ')+'), '+lf.stats.mats+' ta yangi material'+(lf.stats.dup?', '+lf.stats.dup.toLocaleString()+' vertex nusxalandi':'')+'.');}
+      if(lf.stats.dum&&lf.stats.dum.length){dff=lf.dff;changed=true;info.push('Chiroq dummylari ko‘chirildi: '+lf.stats.dum.map(d=>d.name+(d.missing?' (yo‘q edi — qo‘shildi)':' ('+d.cur.map(v=>v.toFixed(2)).join(', ')+' edi)')+' → '+d.to.map(v=>v.toFixed(2)).join(', ')).join('; ')+'. O‘yin fara nuri va yaltirashini endi chiroq joyida chizadi.');}
       if(lf.stats.skipped)warn.push('Chiroqlar: '+lf.stats.skipped+' ta geometriyada (skin/breakable) o‘zgartirilmadi.');}
     if(S.strobe&&S.strobe.splitOn){ // stroboskop: chap/o'ng chiroq oynalarini o'z kodiga ajratish (oxirida -- boshqa tahrirlar materiallariga tegmaydi)
       const sp=G.DFF.strobeLampSplit(dff);if(sp.changed){dff=sp.dff;changed=true;info.push('Chiroq oynalari: '+sp.changed.toLocaleString()+' poligon chap/o‘ng kodiga ajratildi ('+sp.geoms+' ta geometriya) — endi chap va o‘ng fara (orqa chiroq) alohida yonadi.');}
@@ -20013,7 +20109,7 @@ let lcT=0;function lampColSoon(){clearTimeout(lcT);lcT=setTimeout(()=>editPipeli
 /* ---------- SA tahrir: CHIROQLAR (har bir chiroq qismi o'yinda yonadigan bo'lsin) ---------- */
 S.lampfix={on:false,assign:null,showAll:false,scan:null,scanFor:null,preview:false,sel:null,err:''};
 function lampFixScanOf(it){const M=S.lampfix;if(M.scanFor!==it.raw){M.scanFor=it.raw;try{M.scan=G.DFF.lampFixScan(it.raw);M.err='';}catch(e){M.scan=null;M.err=e.message;}M.assign=null;}return M.scan;}
-function lampFixDefaults(sc){const a={};for(const x of sc.items)a[x.key]=x.sugg;return a;}
+function lampFixDefaults(sc){const a={};for(const x of sc.items)a[x.key]=x.sugg;if(sc.dummy&&sc.dummy.length)a.__dum='fix';return a;}
 function lampFixPreview(on){
   S.lampfix.preview=!!on;if(!viewer||!viewer.ok)return;
   if(on){if(S.strobe)S.strobe.preview=false;if(S.lampcol)S.lampcol.preview=false;if(S.neon)S.neon.preview=false;if(S.anim)S.anim.preview=false;}
@@ -20036,7 +20132,7 @@ function paneLampFix(p,it){
     sel.addEventListener('click',e=>e.stopPropagation());
     sel.addEventListener('change',()=>{M.assign[x.key]=sel.value;if(done)lampFixSoon();else renderPane();});
     const sw='rgb('+x.col[0]+','+x.col[1]+','+x.col[2]+')',cur=x.code?({head:'fara kodi',tail:'orqa chiroq kodi',brake:'stop kodi',rev:'orqaga yurish kodi',fog:'tuman kodi',ind:'burilish kodi (IVF)',turn:'burilish (skript)'})[x.code]:'chiroq kodi yo‘q';
-    const partEnd=x.key.endsWith(':f')?' (old qismi)':x.key.endsWith(':r')?' (orqa qismi)':'';
+    const partEnd=x.part?' ('+x.part+')':x.key.endsWith(':f')?' (old qismi)':x.key.endsWith(':r')?' (orqa qismi)':'';
     const row=el('div',{class:'lfrow',style:'display:flex;gap:8px;align-items:center;padding:5px 7px;border-radius:7px;cursor:pointer;background:'+(M.sel===x.key?'rgba(255,154,60,.18)':'rgba(255,255,255,.03)')},[
       el('span',{style:'width:14px;height:14px;border-radius:3px;flex:none;border:1px solid #556;background:'+sw}),
       el('div',{style:'flex:1;min-width:0'},[el('div',{style:'font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis',text:(x.frames[0]||'?')+' · #'+x.mi+partEnd+(x.tex?' · '+x.tex:' · teksturasiz')}),
@@ -20050,7 +20146,13 @@ function paneLampFix(p,it){
   p.appendChild(box);
   const sa=el('input',{type:'checkbox',id:'lfAll',checked:!!M.showAll});sa.addEventListener('change',()=>{M.showAll=sa.checked;renderPane();});
   p.appendChild(el('div',{class:'row'},[el('label',{text:'Barcha materiallarni ko‘rsatish ('+sc.items.length+')'}),sa]));
-  const nChg=Object.values(M.assign).filter(v=>v&&v!=='keep').length,ivf=Object.values(M.assign).some(v=>G.DFF.LF_IVF.has(v)),nTurn=Object.values(M.assign).filter(v=>v==='turn').length;
+  if(sc.dummy&&sc.dummy.length){const dd=sc.dummy,NM={headlights:'headlights (old faralar)',taillights:'taillights (orqa chiroqlar)'};
+    const desc=d=>NM[d.name]+(d.missing?' — umuman yo‘q':' — noto‘g‘ri joyda ('+d.cur.map(v=>v.toFixed(2)).join(', ')+')')+' → '+d.to.map(v=>v.toFixed(2)).join(', ')+(d.exact?'':' (taxminiy)');
+    const ck=el('input',{type:'checkbox',id:'lfDum',checked:M.assign.__dum==='fix'});ck.addEventListener('change',()=>{M.assign.__dum=ck.checked?'fix':'keep';if(done)lampFixSoon();else renderPane();});
+    p.appendChild(el('div',{class:'note',id:'lfDumNote',style:'border-left:3px solid #fb7185;padding-left:10px',html:'⚠ <b>Chiroq dummysi buzuq:</b> o‘yin fara nurini va yaltirashini (corona) faqat shu nuqtadan chizadi — shuning uchun o‘yinda faralar yonmayotgandek ko‘rinadi.<br>• '+dd.map(desc).join('<br>• ')}));
+    p.appendChild(el('div',{class:'row'},[el('label',{text:'Chiroq dummylarini chiroq joyiga ko‘chirish (tavsiya)'}),ck]));}
+  if(sc.forced&&(sc.forced.f||sc.forced.r))p.appendChild(el('div',{class:'note',id:'lfForceNote',style:'border-left:3px solid #38bdf8;padding-left:10px',html:'⚡ <b>Majburan yoqish:</b> bu modelda '+[sc.forced.f?'faralar':'',sc.forced.r?'orqa chiroqlar':''].filter(Boolean).join(' va ')+' o‘yinda yonadigan qilib belgilanmagan (chiroq nomi, kodi va teksturasi yo‘q). Chiroq joyi shakldan (burchakdagi shaffof oyna) topildi va uning ichki qismlari avtomatik tanlandi — «🔦 Qo‘llash» ni bosing.'}));
+  const nChg=Object.entries(M.assign).filter(([k,v])=>v&&v!=='keep'&&!k.startsWith('__')).length+(M.assign.__dum==='fix'?1:0),ivf=Object.values(M.assign).some(v=>G.DFF.LF_IVF.has(v)),nTurn=Object.values(M.assign).filter(v=>v==='turn').length;
   p.appendChild(el('div',{class:'note',id:'lfSum',text:'O‘zgaradigan qismlar: '+nChg+' ta'+(ivf?' (ichida IVF kerak bo‘ladiganlari bor)':'')+'.'}));
   const pv=el('button',{class:'btn'+(M.preview?' pri':''),type:'button',id:'btnLfPrev',onclick:()=>{lampFixPreview(!M.preview);renderPane();}},[M.preview?'⏸ 3D ko‘rinishni o‘chirish':'▶ 3D da barcha chiroqlar yongan holda']);
   p.appendChild(el('div',{class:'row',style:'flex-wrap:wrap'},[
