@@ -4754,8 +4754,23 @@ function wnInv(a){
   const id=1/det,ir=[c00*id,-(a01*a22-a02*a21)*id,(a01*a12-a02*a11)*id,c01*id,(a00*a22-a02*a20)*id,-(a00*a12-a02*a10)*id,c02*id,-(a00*a21-a01*a20)*id,(a00*a11-a01*a10)*id];
   const q=vm3(a.p,ir);return{r:ir,p:[-q[0],-q[1],-q[2]]};
 }
+/* G'ILDIRAKLAR O'YINDA QAYERDA CHIZILADI (libGTASA: CVehicleModelInfo::PreprocessHierarchy + CAutomobile::UpdateWheelMatrix):
+ *  W0 -- wheel_rf_dummy dan «birinchi bola» zanjiri bo'ylab birinchi obyekt (RW ro'yxati boshiga qo'shadi: fayldagi OXIRGI bola / OXIRGI atomik);
+ *  W0 bo'lsa rf ichidagi hamma bola freymlar rf ga yig'iladi (transformlari tashlanadi); W0 nusxasi qolgan dummy larning o'ziga qo'yiladi;
+ *  boshqa dummy lar ichidagi qismlar bola transformlari bilan qoladi; dummy burilishi o'yinda: o'ng -- yo'q, chap -- Z atrofida 180°.
+ *  world(f) -- f freymidagi atomik o'yinda qaysi matritsa bilan chiziladi (g'ildirak dummy si bo'lmasa -- oddiy fWorld). */
+function whGameModel(ctx){
+  const {F,A}=ctx,re=/^wheel_([lr])([fbm])_dummy$/i,RZ=[-1,0,0,0,-1,0,0,0,1];
+  const dumOf=f=>{let p=f,n=0;while(p&&n++<64){if(re.test(p.name||''))return p;p=p.par;}return null;};
+  const rf=F.find(f=>/^wheel_rf_dummy$/i.test(f.name||''))||null;let W0=null;
+  if(rf){let f=rf,n=0;while(f&&n++<64){let la=null;for(const a of A)if(a.frame===f)la=a;if(la){W0=la;break;}let ch=null;for(const c of F)if(c.par===f)ch=c;f=ch;}}
+  const bc=new Map(),base=D=>{let b=bc.get(D);if(b)return b;const loc={r:/^wheel_l/i.test(D.name||'')?RZ.slice():ID3.slice(),p:D.p.slice()};b=D.par?TF.mul(loc,fWorld(D.par)):loc;bc.set(D,b);return b;};
+  const world=f=>{const D=f?dumOf(f):null;if(!D)return fWorld(f);const B=base(D);if(D===rf&&W0)return B;
+    let W={r:ID3.slice(),p:[0,0,0]},p=f,n=0;while(p&&p!==D&&n++<64){W=TF.mul(W,fLocal(p));p=p.par;}return TF.mul(W,B);};
+  return{rf,W0,world,dumOf,base};
+}
 function wheelTarget(bytes){
-  const ctx=dffCtx(bytes),{F,A,G,rwv}=ctx;
+  const ctx=dffCtx(bytes),{F,A,G,rwv}=ctx,GM=whGameModel(ctx),GW=GM.world;
   const under=(f,re)=>{let a=f,n=0;while(a&&n++<64){if(re.test(a.name||''))return a;a=a.par;}return null;};
   const lodUp=f=>{let a=f,n=0;while(a&&n++<64){const nm=a.name||'';if(WH_LOD.test(nm)||WH_SKIP.test(nm))return true;a=a.par;}return false;};
   /* nishonlar: (1) «wheel» qismi; (2) wheel_*_dummy ostidagi modellar; (3) mototsikl: wheel_front / wheel_rear; (4) dummy bo'lmasa wheel_lf/rf/lb/rb/lr/rr; (5) nomida wheel/whl/koleso */
@@ -4768,14 +4783,14 @@ function wheelTarget(bytes){
   const T1=[];
   for(const {a,R} of atoms){let g=null;try{g=decodeGeometry(G[a.geom],rwv);}catch(e){}if(!g||g.native||!g.pos||!g.nV||whIsStub(g))continue;
     if(g.tris&&g.nTri){const q=whCompact(g);if(q&&q.nV&&q.nTri)g=q;}   // o'lcham faqat ishlatilgan vertexlar bo'yicha
-    T1.push({a,R,g,W:fWorld(a.frame)});}
+    T1.push({a,R,g,W:GW(a.frame)});}   // o'yindagi joylashuv (dummy burilishi / rf yig'ilishi) -- tashqi tomon o'yinda to'g'ri chiqsin
   if(!T1.length)return{ctx,atoms:atoms.map(x=>x.a),err:'Mashinaning g‘ildirak geometriyasini o‘qib bo‘lmadi'};
   /* bitta g'ildirak (bir ildiz ostidagi shina + disk ...) -- umumiy o'lcham; har bir atomik shu umumiy o'lchamdagi yangi g'ildirakni oladi */
   const grp=new Map();for(const t of T1){if(!grp.has(t.R))grp.set(t.R,[]);grp.get(t.R).push(t);}
   const T2=[];
-  for(const [R,ts] of grp){const WR=fWorld(R),iR=wnInv(WR),mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];
+  for(const [R,ts] of grp){const WR=GW(R),iR=wnInv(WR),mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];
     for(const t of ts){const M=TF.mul(t.W,iR);for(let i=0;i<t.g.nV;i++){const q=TF.pt([t.g.pos[i*3],t.g.pos[i*3+1],t.g.pos[i*3+2]],M);for(let c=0;c<3;c++){if(q[c]<mn[c])mn[c]=q[c];if(q[c]>mx[c])mx[c]=q[c];}}}
-    const ctr=[0,1,2].map(c=>(mn[c]+mx[c])/2),cw=TF.pt(ctr,WR),sx=cw[0]<-0.05?-1:1;
+    const ctr=[0,1,2].map(c=>(mn[c]+mx[c])/2),cw=TF.pt(ctr,WR),dR=GM.dumOf(R),sx=cw[0]<-0.05?-1:cw[0]>0.05?1:((dR?/^wheel_l/i.test(dR.name):/^(itwh_w_|wheel_)l/i.test(R.name||''))?-1:1);
     const Lo=v3n(vm3([sx,0,0],iR.r)),Lu0=vm3([0,0,1],iR.r),d=v3d(Lu0,Lo),Lu=v3n([Lu0[0]-d*Lo[0],Lu0[1]-d*Lo[1],Lu0[2]-d*Lo[2]]),Ly=v3x(Lu,Lo);
     const k=[0,1,2].reduce((b,c)=>Math.abs(Lo[c])>Math.abs(Lo[b])?c:b,0),o2=[0,1,2].filter(c=>c!==k),ext=[0,1,2].map(c=>mx[c]-mn[c]);
     const grpM={R,diam:Math.max(ext[o2[0]],ext[o2[1]]),width:ext[k],n:ts.length,tris:ts.reduce((s2,t)=>s2+t.g.nTri,0)};
@@ -14285,6 +14300,17 @@ function modelFromDff(bytes,filename,opt){
   if(ang)fr.forEach(f=>{const m=/^door_([lr])[fr]_dummy$/i.exec(f.name||'');if(!m)return;const t=(m[1].toLowerCase()==='l'?-1:1)*ang,c=Math.cos(t),s=Math.sin(t);f.rot=Float32Array.of(c,s,0,-s,c,0,0,0,1);});
   const world=i=>{let m=M.id();let k=i;const chain=[];while(k>=0&&k<fr.length&&chain.length<64){chain.push(k);k=fr[k].parent;}
     for(const c of chain){const f=fr[c],r=f.rot,loc=[r[0],r[1],r[2],0,r[3],r[4],r[5],0,r[6],r[7],r[8],0,f.pos[0],f.pos[1],f.pos[2],1];m=M.mul(m,loc);}return m;};
+  // G'ILDIRAKLAR O'YINDAGIDEK (libGTASA: CVehicleModelInfo::PreprocessHierarchy + CAutomobile::UpdateWheelMatrix; faylga ta'sir qilmaydi):
+  //  W0 = wheel_rf_dummy dan «birinchi bola» zanjiri bo'ylab birinchi obyekt (RW ro'yxati: fayldagi OXIRGI bola / OXIRGI atomik);
+  //  W0 bo'lsa rf ichidagi hamma qism rf ga yig'iladi (bola transformlari tashlanadi); boshqa dummy lar ichidagilar bola transformi bilan qoladi;
+  //  dummy burilishini o'yin har kadr qayta yozadi: o'ng -- burilishsiz, chap -- Z atrofida 180° (faqat joyi fayldan)
+  const wRe=/^wheel_([lr])([fbm])_dummy$/i,nF=fr.length;
+  const wDum=i=>{let k=i,n=0;while(k>=0&&k<nF&&n++<64){if(wRe.test(fr[k].name||''))return k;k=fr[k].parent;}return -1;};
+  const rfI=fr.findIndex(f=>/^wheel_rf_dummy$/i.test(f.name||''));let w0=-1;
+  if(rfI>=0){let f=rfI,n=0;while(f>=0&&f<nF&&n++<64){let la=-1;dff.atomics.forEach((at,ai)=>{if(at.frame===f)la=ai;});if(la>=0){w0=la;break;}let ch=-1;for(let c=0;c<nF;c++)if(fr[c].parent===f)ch=c;f=ch;}}
+  const wBase=d=>{const f=fr[d],sg=/^wheel_l/i.test(f.name||'')?-1:1,pt=f.parent,Lt=[sg,0,0,0,0,sg,0,0,0,0,1,0,f.pos[0],f.pos[1],f.pos[2],1];return(pt>=0&&pt<nF)?M.mul(Lt,world(pt)):Lt;};
+  const gWorld=i=>{const d=wDum(i);if(d<0)return world(i);const B=wBase(d);if(d===rfI&&w0>=0)return B;
+    let m=M.id(),k=i,n=0;while(k!==d&&k>=0&&k<nF&&n++<64){const f=fr[k],r=f.rot;m=M.mul(m,[r[0],r[1],r[2],0,r[3],r[4],r[5],0,r[6],r[7],r[8],0,f.pos[0],f.pos[1],f.pos[2],1]);k=f.parent;}return M.mul(m,B);};
   const mkey=new Map();
   dff.atomics.forEach((at,ai)=>{
     const g=dff.geoms[at.geom];if(!g||g.native||!g.pos)return;
@@ -14293,19 +14319,17 @@ function modelFromDff(bytes,filename,opt){
     for(let i=0;i<g.nTri;i++){const m=g.tris[i*4+3];let a=byMat.get(m);if(!a){a=[];byMat.set(m,a);}a.push(g.tris[i*4],g.tris[i*4+1],g.tris[i*4+2]);}
     for(const [mi,idx] of byMat){const mt=g.materials[mi]||{color:[255,255,255,255],tex:''};
       meshes.push({pos:g.pos,nrm:g.nrm,uv:g.uvs&&g.uvs[0]||null,col:g.dayColors||null,idx:Uint32Array.from(idx),mat:{color:mt.color,tex:(mt.tex||'').toLowerCase(),shaderName:'',shaderIndex:mi,shine:mt.fx?(mt.refl>=0.25?Math.min(2.5,1.10+mt.refl*1.4):1):0,glow:mt.glow?1:0,emissive:(mt.tex&&/^itwh_l[rdbt]_/i.test(mt.tex))?(mt.amb>6?2:1):0}});}
-    parts.push({key:'dff:'+at.frame+':'+at.geom,name:fr[at.frame]&&fr[at.frame].name||('frame'+at.frame),lod:'high',matrix:world(at.frame),meshes,source:'dff',atomic:ai,hidden:!((at.flags>>>0)&4)});
+    parts.push({key:'dff:'+at.frame+':'+at.geom,name:fr[at.frame]&&fr[at.frame].name||('frame'+at.frame),lod:'high',matrix:gWorld(at.frame),meshes,source:'dff',atomic:ai,hidden:!((at.flags>>>0)&4)});
   });
-  // viewer: SA clones the "wheel" object (even multi-atomic) onto every wheel_*_dummy
-  const rfMain=dff.atomics.some(at=>/^wheel_rf_dummy$/i.test((fr[at.frame]&&fr[at.frame].name)||''));   // alohida old/orqa balon: asosiy -- ko'rinmas stub
-  const wParts=rfMain?[]:parts.filter(p=>p.name==='wheel');
-  if(wParts.length){
-    const wMeshes=wParts.flatMap(p=>p.meshes),wAt=wParts[0].atomic,clones=[];
-    fr.forEach((f,i)=>{const m=/^wheel_([lr])([fbm])_dummy$/.exec(f.name||'');if(!m)return;
-      // SA: "wheel" obyekti o'ng (+X) tomonga qaragan; o'yin CHAP g'ildiraklarni Z atrofida 180° buradi
-      const f0=fr[i],pt=f0.parent,Lt=[1,0,0,0,0,1,0,0,0,0,1,0,f0.pos[0],f0.pos[1],f0.pos[2],1];   // o'yin dummy burilishini o'zi qayta yozadi -- faqat joyi olinadi
-      let mat=(pt>=0&&pt<fr.length)?M.mul(Lt,world(pt)):Lt;if(m[1]==='l')mat=M.mul([-1,0,0,0,0,-1,0,0,0,0,1,0,0,0,0,1],mat);
-      clones.push({key:'dff:wheel:'+f.name,name:f.name.replace('_dummy',''),lod:'high',matrix:mat,meshes:wMeshes,source:'dff',atomic:wAt,wheelClone:true});});
-    if(clones.length){let rep=false;for(let k=parts.length-1;k>=0;k--)if(parts[k].name==='wheel'){if(!rep){parts.splice(k,1,...clones);rep=true;}else parts.splice(k,1);}}
+  // ko'rinish O'YINDAGIDEK (libGTASA PreprocessHierarchy): W0 nusxasi qolgan wheel_*_dummy larning o'ziga (o'ng -- burilishsiz, chap -- Z atrofida 180°);
+  // W0 ko'rinmas stub bo'lsa (alohida old/orqa balon) nusxalar ko'rsatilmaydi
+  if(w0>=0){const si=parts.findIndex(p=>p.atomic===w0),g0=dff.geoms[dff.atomics[w0].geom];
+    let stub=!g0||!g0.pos||g0.nTri>2||g0.pos.length>18?false:true;if(stub)for(const v of g0.pos)if(Math.abs(v)>=0.005){stub=false;break;}
+    if(si>=0&&!stub){const src=parts[si],clones=[];
+      src.key='dff:wheel:'+fr[rfI].name;src.name=fr[rfI].name.replace(/_dummy$/i,'');src.wheelClone=true;
+      fr.forEach((f,i)=>{if(!wRe.test(f.name||''))return;if(i===rfI){clones.push(src);return;}   // tartib -- freymlar tartibida (avvalgidek)
+        clones.push({key:'dff:wheel:'+f.name,name:f.name.replace(/_dummy$/i,''),lod:'high',matrix:wBase(i),meshes:src.meshes,source:'dff',atomic:w0,wheelClone:true,hidden:src.hidden});});
+      parts.splice(si,1,...clones);}
   }
   const dummyW={};fr.forEach((f,i)=>{if(/^door_(lf|rf|lr|rr)_dummy$/i.test(f.name||''))dummyW[f.name.toLowerCase()]=world(i);});
   // Azelow stance 3D ko'rinish tekislash: DFF faylga tegmasdan faqat ko'rishda 4 g'ildirakni tekis yerga qo'yib kuzovni og'diradi
@@ -18574,7 +18598,8 @@ async function saRemove(list){
   const r=S.result;if(!r||busy||!list.length)return;
   const model=r.model,cur=new Set();
   for(const part of list){
-    if(part.wheelClone)model.atomics.forEach((a,i)=>{const f=model.frames[a.frame];if(f&&f.name==='wheel')cur.add(i);});
+    if(part.wheelClone){if(part.atomic!=null)cur.add(part.atomic);const f0=part.atomic!=null&&model.atomics[part.atomic]?model.frames[model.atomics[part.atomic].frame]:null;
+      if(!f0||f0.name==='wheel')model.atomics.forEach((a,i)=>{const f=model.frames[a.frame];if(f&&f.name==='wheel')cur.add(i);});}
     else if(part.atomic!=null)cur.add(part.atomic);
   }
   if(!cur.size){toast('Bu qismni o‘chirib bo‘lmadi');return;}
