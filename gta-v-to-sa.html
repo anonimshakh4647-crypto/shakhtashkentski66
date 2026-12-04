@@ -111,9 +111,12 @@ textarea.ide{width:100%;background:var(--bg0);border:1px solid var(--line2);bord
   <div id="hint"><b>Sichqoncha:</b> aylantirish — chap tugma · surish — o‘ng tugma/Shift · zoom — g‘ildirak · ikki marta bosish — kadrga sig‘dirish</div>
   <div id="empty"><div class="box">
     <h2>GTA V fayllarini shu yerga tashlang</h2>
-    <p>Mashina uchun <b>.yft</b> va uning teksturalari <b>.ytd</b> faylini (masalan <code>adder.yft</code> + <code>adder.ytd</code>) birga tanlang. Hammasi brauzeringizda ishlaydi — fayllar hech qayerga yuborilmaydi.</p>
-    <button class="btn pri" id="btnPick" type="button">📂 Fayllarni tanlash</button>
-    <div class="fm"><span>.yft</span><span>.ytd</span><span>.ydr</span><span>.ydd</span><span>.dff</span><span>.txd</span><span>.dds</span><span>.png/.jpg</span></div>
+    <p>Mashina uchun <b>.yft</b> va uning teksturalari <b>.ytd</b> faylini (yoki Replace papka / <code>.zip</code> / <code>.rpf</code> arxivni) birga tanlang yoki sudrab tashlang. Hammasi brauzeringizda ishlaydi — fayllar hech qayerga yuborilmaydi.</p>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn pri" id="btnPick" type="button">📂 Fayllarni tanlash</button>
+      <button class="btn" type="button" onclick="document.getElementById('dirIn').click()">📁 Papka tanlash</button>
+    </div>
+    <div class="fm"><span>.yft</span><span>.ytd</span><span>.zip</span><span>.rpf</span><span>.meta</span><span>.dff</span><span>.txd</span><span>.dds</span><span>.png/.jpg</span></div>
   </div></div>
   <div id="hud" class="hide">
     <div class="pill"><button id="vShade" class="on" type="button">Teksturali</button><button id="vWire" type="button">Karkas</button><button id="vGrid" class="on" type="button">To‘r</button></div>
@@ -129,6 +132,7 @@ textarea.ide{width:100%;background:var(--bg0);border:1px solid var(--line2);bord
 <div id="status"><span id="stModel">Model: —</span><span id="stTex">Teksturalar: 0</span><span id="stMsg"></span></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <input type="file" id="fileIn" multiple hidden>
+<input type="file" id="dirIn" webkitdirectory directory multiple hidden>
 <script>
 /* ===== util: bytes, hashing, inflate, zip ===== */
 var GV=(typeof globalThis!=='undefined'?globalThis:window).GV={};
@@ -21828,7 +21832,7 @@ async function imageToPool(file,name,origin){
   const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(bmp,0,0);const id=cx.getImageData(0,0,bmp.width,bmp.height);
   poolAdd({name,w:bmp.width,h:bmp.height,rgba:new Uint8Array(id.data.buffer.slice(0)),src:null,fmtName:'RGBA',levels:1,origin});
 }
-const EXT_HELP={rpf:'RPF arxivi — avval OpenIV/CodeWalker bilan ichidan .yft/.ytd fayllarni ajratib oling.',ymap:'YMAP xarita fayli mashinaga tegishli emas.',ytyp:'YTYP ta‘rif fayli mashinaga tegishli emas.',ybn:'YBN to‘qnashuv fayli — hozircha qo‘llab-quvvatlanmaydi.',ycd:'YCD animatsiya fayli qo‘llab-quvvatlanmaydi.',wft:'WFT — GTA IV formati (V emas).',wtd:'WTD — GTA IV formati (V emas).',wdr:'WDR — GTA IV formati.',ymt:'YMT meta fayli qo‘llab-quvvatlanmaydi.',meta:'XML/meta fayl — vehicles.meta, handling.meta kabi matnlar viewer uchun emas.'};
+const EXT_HELP={rpf:'RPF arxivi — «Fayl qo‘shish» yoki sudrab tashlash orqali avtomatik ochiladi.',ymap:'YMAP xarita fayli mashinaga tegishli emas.',ytyp:'YTYP ta‘rif fayli mashinaga tegishli emas.',ybn:'YBN to‘qnashuv fayli — hozircha qo‘llab-quvvatlanmaydi.',ycd:'YCD animatsiya fayli qo‘llab-quvvatlanmaydi.',wft:'WFT — GTA IV formati (V emas).',wtd:'WTD — GTA IV formati (V emas).',wdr:'WDR — GTA IV formati.',ymt:'YMT meta fayli qo‘llab-quvvatlanmaydi.',meta:'Car meta fayllar (vehicles/carvariations/handling/carcols .meta/.txt) «SA → GTA 5» bo‘limida avtomatik birikadi.'};
 /* returns {kind, name, model?, tex?:count, info} */
 async function loadFile(file){
   const name=file.name,ext=(name.split('.').pop()||'').toLowerCase(),base=name.replace(/\.[^.]+$/,'');
@@ -21847,10 +21851,15 @@ async function loadFile(file){
     const r=await G.openResource(buf);const ds=G.readDrawableDict(r.rr,r.root);const m=G.modelFromDrawables(ds,'ydd',name);
     rec.model=m;const n=addRageTextures(m.embedded,name+' (ichki)');const st=G.modelStats(m,'high');rec.summary=ds.length+' drawable · '+st.tris+' poligon'+(n?' · '+n+' tekstura':'');
   }else if(ext==='ytd'){
-    const r=await G.openResource(buf);const list=G.readTextureDict(r.rr,r.root);const n=addRageTextures(list,name);
-    rec.tex=n;rec.summary=n+' tekstura'+(list.length>n?' (+'+(list.length-n)+' o‘qilmadi)':'');
-    const bad=list.filter(t=>t.data&&G.fmtBpp(t.fmt)===0&&t.fmt!==0x20374342);if(bad.length)rec.summary+=' · '+bad.length+' ta noma‘lum format';
-    const bc7=list.filter(t=>t.fmt===0x20374342).length;if(bc7)rec.summary+=' · '+bc7+' ta BC7 (ko‘rsatib bo‘lmaydi)';
+    rec.raw=buf;
+    try{
+      const r=await G.openResource(buf);const list=G.readTextureDict(r.rr,r.root);const n=addRageTextures(list,name);
+      rec.tex=n;rec.summary=n+' tekstura'+(list.length>n?' (+'+(list.length-n)+' o‘qilmadi)':'');
+      const bad=list.filter(t=>t.data&&G.fmtBpp(t.fmt)===0&&t.fmt!==0x20374342);if(bad.length)rec.summary+=' · '+bad.length+' ta noma‘lum format';
+      const bc7=list.filter(t=>t.fmt===0x20374342).length;if(bc7)rec.summary+=' · '+bc7+' ta BC7 (ko‘rsatib bo‘lmaydi)';
+    }catch(e){
+      rec.tex=0;rec.summary='YTD xom fayl ('+Math.round(buf.length/1024)+' KB)';
+    }
   }else if(ext==='dff'){
     const m=G.modelFromDff(buf,name);rec.model=m;rec.raw=buf;const st=G.modelStats(m);rec.summary=m.info.frames+' frame · '+st.tris+' poligon · RW '+m.info.version;
   }else if(ext==='txd'){
@@ -23162,17 +23171,198 @@ ${df('common/data/vehicles.meta','VEHICLE_METADATA_FILE')}${df('common/data/carv
   const crlf=s=>s.replace(/\r?\n/g,'\r\n');
   return{vehicles:crlf(vehicles),carvariations:crlf(carvar),content:crlf(content),setup2:crlf(setup)};
 }
+function isRsc7(u8){return!!(u8&&u8.length>=16&&u8[0]===0x52&&u8[1]===0x53&&u8[2]===0x43&&u8[3]===0x37);}
+let _v5CarMap=null;
+function v5CarList(){
+  if(_v5CarMap)return _v5CarMap;
+  const rows=GV.V5CARS.rows.split(';').map(r=>{
+    const[m,disp,ci,st,di,fl,h]=r.split('|');const c=+ci,d=+di;
+    return{m,disp,c,cls:GV.V5CARS.cls[c]||'SEDAN',seats:+st||4,dlc:GV.V5CARS.dlc[d]||'TitleUpdate',dlcIdx:d,flags:+fl||0,h:h||'FELON'};
+  });
+  const byModel=new Map();for(const r of rows)byModel.set(r.m.toLowerCase(),r);
+  _v5CarMap={rows,byModel};return _v5CarMap;
+}
+function v5CarLookup(m){
+  if(!m)return null;
+  const k=String(m).trim().toLowerCase().replace(/(_hi|\+hi)$/i,'');
+  return v5CarList().byModel.get(k)||null;
+}
+function xmlTopItems(str){
+  const items=[];let i=0,n=str.length;
+  while(i<n){
+    const s=str.indexOf('<Item',i);if(s<0)break;
+    const ch=str[s+5];if(ch!==' '&&ch!=='>'&&ch!=='/'&&ch!=='\t'&&ch!=='\r'&&ch!=='\n'){i=s+5;continue;}
+    let depth=0,p=s,found=false;
+    while(p<n){
+      const lt=str.indexOf('<',p);if(lt<0)break;
+      if(str.startsWith('<!--',lt)){const ce=str.indexOf('-->',lt+4);p=ce<0?n:ce+3;continue;}
+      if(str.startsWith('<![CDATA[',lt)){const ce=str.indexOf(']]>',lt+9);p=ce<0?n:ce+3;continue;}
+      const gt=str.indexOf('>',lt);if(gt<0)break;
+      const tag=str.slice(lt+1,gt).trim();
+      if(/^Item(?:\s|$)/i.test(tag)){if(!tag.endsWith('/'))depth++;else if(depth===0){items.push(str.slice(s,gt+1));i=gt+1;found=true;break;}}
+      else if(/^\/Item(?:\s|$)/i.test(tag)){depth--;if(depth<=0){items.push(str.slice(s,gt+1));i=gt+1;found=true;break;}}
+      p=gt+1;
+    }
+    if(!found)break;
+  }
+  return items;
+}
+function xmlInnerTag(str,tag){
+  const re=new RegExp('<'+tag+'\\b[^>]*>([\\s\\S]*?)</'+tag+'>','i');
+  const m=str.match(re);return m?m[1]:null;
+}
+function xmlSetTag(xml,tag,val){
+  const re=new RegExp('<'+tag+'(\\s[^>]*)?>(?:[\\s\\S]*?)</'+tag+'>|<'+tag+'(\\s[^>]*)?\\s*/>','i');
+  if(re.test(xml))return xml.replace(re,'<'+tag+'>'+val+'</'+tag+'>');
+  return xml.replace(/<\/Item>\s*$/i,'  <'+tag+'>'+val+'</'+tag+'>\r\n    </Item>');
+}
+function xmlGetTagVal(xml,tag){
+  const m=xml.match(new RegExp('<'+tag+'\\b[^>]*>([^<]*)</'+tag+'>','i'));
+  return m?m[1].trim():'';
+}
+function xmlPickMatching(items,matchModel,requireTag){
+  const cand=requireTag?items.filter(it=>new RegExp('<'+requireTag+'\\b','i').test(it)):items;
+  const pool=cand.length?cand:items;if(!pool.length)return '';
+  if(matchModel){
+    const low=matchModel.toLowerCase();
+    const hit=pool.find(it=>xmlGetTagVal(it,'modelName').toLowerCase()===low||xmlGetTagVal(it,'handlingName').toLowerCase()===low);
+    if(hit)return hit;
+  }
+  return pool[0];
+}
+function xmlCheckValid(label,str){
+  if(typeof DOMParser==='undefined')return;
+  const doc=new DOMParser().parseFromString(str,'text/xml');
+  const err=doc.querySelector('parsererror');
+  if(err)throw new Error(label+' XML xatosi: '+(err.textContent||'noto‘g‘ri tuzilish').split('\n')[0].slice(0,120));
+}
+function addonMetaCustom(o,name,gameName){
+  const base=addonXml(name),old=String(o.baseModel||'').trim().toLowerCase().replace(/(_hi|\+hi)$/i,'');
+  const crlf=s=>s.replace(/\r?\n/g,'\r\n'),head='<?xml version="1.0" encoding="UTF-8"?>\r\n';
+  let vehicles=base.vehicles,carvar=base.carvariations,handling=null,carcols=null;
+  const car=v5CarLookup(old);
+
+  if(o.vehiclesMeta&&String(o.vehiclesMeta).trim()){
+    const raw=String(o.vehiclesMeta);
+    const scope=xmlInnerTag(raw,'InitDatas')||raw;
+    let item=xmlPickMatching(xmlTopItems(scope),old,'handlingId')||xmlPickMatching(xmlTopItems(scope),old,'modelName');
+    if(!item)throw new Error('vehicles.meta ichidan <Item>...</Item> topilmadi');
+    item=xmlSetTag(item,'modelName',name);
+    item=xmlSetTag(item,'txdName',name);
+    const curGn=xmlGetTagVal(item,'gameName');
+    if(o.gameName||(curGn==='')){item=xmlSetTag(item,'gameName',gameName);}
+    let txdRel='';
+    const rawRel=xmlInnerTag(raw,'txdRelationships');
+    if(rawRel){
+      const relItems=xmlTopItems(rawRel).map(it=>{
+        const ch=xmlGetTagVal(it,'child').toLowerCase();
+        if(!old||ch===old||ch===name)return xmlSetTag(it,'child',name);
+        return it;
+      });
+      if(!relItems.some(it=>xmlGetTagVal(it,'parent').toLowerCase()==='vehshare'&&xmlGetTagVal(it,'child').toLowerCase()===name)){
+        relItems.unshift('<Item>\r\n      <parent>vehshare</parent>\r\n      <child>'+name+'</child>\r\n    </Item>');
+      }
+      txdRel='  <txdRelationships>\r\n    '+relItems.join('\r\n    ')+'\r\n  </txdRelationships>\r\n';
+    }else{
+      txdRel='  <txdRelationships>\r\n    <Item>\r\n      <parent>vehshare</parent>\r\n      <child>'+name+'</child>\r\n    </Item>\r\n  </txdRelationships>\r\n';
+    }
+    const resTxd=xmlGetTagVal(raw,'residentTxd')||'vehshare';
+    vehicles=crlf(head+'<CVehicleModelInfo__InitDataList>\r\n  <residentTxd>'+resTxd+'</residentTxd>\r\n  <residentAnims />\r\n  <InitDatas>\r\n    '+item.trim()+'\r\n  </InitDatas>\r\n'+txdRel+'</CVehicleModelInfo__InitDataList>\r\n');
+  }else{
+    if(o.gameName)vehicles=xmlSetTag(vehicles,'gameName',gameName);
+    vehicles=vehicles.replace('<HDTextureDist value="5.000000" />','<HDTextureDist value="15.000000" />');
+    if(car){
+      const isEm=car.c===10||!!(car.flags&8),isSup=car.c===3||car.c===4||car.c===5;
+      const aud=isEm?(car.m==='fbi2'?'POLICE':car.m.toUpperCase()):(car.dlcIdx===0?car.m.toUpperCase():'FELON');
+      const lay=car.m==='stretch'?'LAYOUT_STD_STRETCH':(car.c===9?'LAYOUT_VAN':((car.m==='bus'||car.m==='coach'||car.m==='airbus')?'LAYOUT_BUS':'LAYOUT_STANDARD'));
+      const flags=isEm?'FLAG_HAS_LIVERY FLAG_EXTRAS_REQUIRE FLAG_LAW_ENFORCEMENT FLAG_EMERGENCY_SERVICE FLAG_AVERAGE_CAR FLAG_DONT_SPAWN_IN_CARGEN':'FLAG_AVERAGE_CAR FLAG_HAS_INTERIOR_EXTRAS';
+      const dash=(isEm||isSup||car.m==='stretch')?'VDT_RACE':'VDT_FEROCI';
+      vehicles=xmlSetTag(vehicles,'handlingId',car.h);
+      vehicles=xmlSetTag(vehicles,'audioNameHash',aud);
+      vehicles=xmlSetTag(vehicles,'vehicleClass','VC_'+car.cls);
+      vehicles=xmlSetTag(vehicles,'layout',lay);
+      vehicles=xmlSetTag(vehicles,'flags',flags);
+      vehicles=xmlSetTag(vehicles,'dashboardType',dash);
+      if(car.c===7||car.c===8)vehicles=vehicles.replace(/<wheelScale value="[^"]*" \/>/,'<wheelScale value="0.275000" />').replace(/<wheelScaleRear value="[^"]*" \/>/,'<wheelScaleRear value="0.275000" />');
+    }
+  }
+
+  if(o.carvarMeta&&String(o.carvarMeta).trim()){
+    const raw=String(o.carvarMeta);
+    const scope=xmlInnerTag(raw,'variationData')||raw;
+    let item=xmlPickMatching(xmlTopItems(scope),old,'modelName')||xmlPickMatching(xmlTopItems(scope),'','sirenSettings');
+    if(!item)throw new Error('carvariations.meta ichidan <Item>...</Item> topilmadi');
+    item=xmlSetTag(item,'modelName',name);
+    carvar=crlf(head+'<CVehicleModelInfoVariation>\r\n  <variationData>\r\n    '+item.trim()+'\r\n  </variationData>\r\n</CVehicleModelInfoVariation>\r\n');
+  }else if(car&&(car.c===10||(car.flags&8))){
+    carvar=carvar.replace('<sirenSettings value="0" />','<sirenSettings value="1" />');
+  }
+
+  if(o.handlingMeta&&String(o.handlingMeta).trim()){
+    const raw=String(o.handlingMeta),hPref=xmlGetTagVal(vehicles,'handlingId');
+    const scope=xmlInnerTag(raw,'HandlingData')||raw;
+    let item=xmlPickMatching(xmlTopItems(scope),hPref||old,'handlingName');
+    if(!item)throw new Error('handling.meta ichidan CHandlingData <Item> topilmadi');
+    const hName=name.toUpperCase().replace(/[^A-Z0-9_]/g,'').slice(0,14)||'ADDONCAR';
+    item=xmlSetTag(item,'handlingName',hName);
+    vehicles=xmlSetTag(vehicles,'handlingId',hName);
+    handling=crlf(head+'<CHandlingDataMgr>\r\n  <HandlingData>\r\n    '+item.trim()+'\r\n  </HandlingData>\r\n</CHandlingDataMgr>\r\n');
+  }
+
+  if(o.carcolsMeta&&String(o.carcolsMeta).trim()){
+    let raw=String(o.carcolsMeta).replace(/^\uFEFF/,'').replace(/^\s*<\?xml[^>]*\?>\s*/i,'').trim();
+    if(!/<CVehicleModelInfoVarGlobal\b/i.test(raw))raw='<CVehicleModelInfoVarGlobal>\r\n'+raw+'\r\n</CVehicleModelInfoVarGlobal>';
+    carcols=crlf(head+raw+'\r\n');
+  }
+
+  xmlCheckValid('vehicles.meta',vehicles);
+  xmlCheckValid('carvariations.meta',carvar);
+  if(handling)xmlCheckValid('handling.meta',handling);
+  if(carcols)xmlCheckValid('carcols.meta',carcols);
+
+  const dev='dlc_'+name,dfList=[],enableList=[];
+  const addDf=(f,t)=>{
+    dfList.push(`    <Item>\r\n      <filename>${dev}:/${f}</filename>\r\n      <fileType>${t}</fileType>\r\n      <locked value="false" />\r\n      <disabled value="true" />\r\n      <persistent value="true" />\r\n      <overlay value="true" />\r\n    </Item>\r\n`);
+    enableList.push(`        <Item>${dev}:/${f}</Item>\r\n`);
+  };
+  if(handling)addDf('common/data/handling.meta','HANDLING_FILE');
+  addDf('common/data/vehicles.meta','VEHICLE_METADATA_FILE');
+  if(carcols)addDf('common/data/carcols.meta','CARCOLS_FILE');
+  addDf('common/data/carvariations.meta','VEHICLE_VARIATION_FILE');
+  addDf('%PLATFORM%/vehicles.rpf','RPF_FILE');
+
+  const content=crlf(head+`<CDataFileMgr__ContentsOfDataFileXml>\r\n  <disabledFiles />\r\n  <includedXmlFiles />\r\n  <includedDataFiles />\r\n  <dataFiles>\r\n${dfList.join('')}  </dataFiles>\r\n  <contentChangeSets>\r\n    <Item>\r\n      <changeSetName>${name.toUpperCase()}_AUTOGEN</changeSetName>\r\n      <filesToDisable />\r\n      <filesToEnable>\r\n${enableList.join('')}      </filesToEnable>\r\n      <txdToLoad />\r\n      <txdToUnload />\r\n      <residentResources />\r\n      <unregisterResources />\r\n    </Item>\r\n  </contentChangeSets>\r\n  <patchFiles />\r\n</CDataFileMgr__ContentsOfDataFileXml>\r\n`);
+  return{vehicles,carvariations:carvar,handling,carcols,content,setup2:base.setup2};
+}
+
 /* Addon DLC: dlcpacks/<nom>/dlc.rpf
- *   content.xml, setup2.xml, common/data/{vehicles.meta, carvariations.meta}, x64/vehicles.rpf {<nom>.yft, <nom>_hi.yft, <nom>.ytd} */
+ *   content.xml, setup2.xml, common/data/{vehicles.meta, carvariations.meta, [handling.meta], [carcols.meta]},
+ *   x64/vehicles.rpf {<nom>.yft, <nom>_hi.yft, <nom>.ytd, [<nom>+hi.ytd]} */
 async function buildAddon(o){
   const name=addonName(o.name);if(name.length<2)throw new Error('Addon nomi kamida 2 ta harf bo‘lsin (a-z, 0-9, _)');
   if(!o.yft||!o.ytd)throw new Error('Avval mashinani o‘tkazing (yft/ytd yo‘q)');
-  const X=addonXml(name),te=new TextEncoder(),f=(n,s)=>({name:n,data:te.encode(s)});
-  const veh=await buildRpf({dir:true,kids:[{name:name+'.yft',data:o.yft,res:true},{name:name+'_hi.yft',data:o.yft,res:true},{name:name+'.ytd',data:o.ytd,res:true}]},o.rpfOpt);
+  if(!isRsc7(o.yft))throw new Error('Asosiy .yft fayli haqiqiy GTA V RSC7 formatida emas (buzilgan yoki shifrlangan)');
+  if(o.yftHi&&!isRsc7(o.yftHi))throw new Error('_hi.yft fayli haqiqiy GTA V RSC7 formatida emas');
+  if(!isRsc7(o.ytd))throw new Error('.ytd fayli haqiqiy GTA V RSC7 formatida emas');
+  if(o.ytdHi&&!isRsc7(o.ytdHi))throw new Error('+hi.ytd fayli haqiqiy GTA V RSC7 formatida emas');
+
+  const gameName=(o.gameName?String(o.gameName):name).toUpperCase().replace(/[^A-Z0-9 _-]/g,'').slice(0,11)||name.toUpperCase().slice(0,11);
+  const X=addonMetaCustom(o,name,gameName),te=new TextEncoder(),f=(n,s)=>({name:n,data:te.encode(s)});
+  const yftHi=o.yftHi||o.yft;
+  const vehKids=[{name:name+'.yft',data:o.yft,res:true},{name:name+'_hi.yft',data:yftHi,res:true},{name:name+'.ytd',data:o.ytd,res:true}];
+  if(o.ytdHi)vehKids.push({name:name+'+hi.ytd',data:o.ytdHi,res:true});
+  const veh=await buildRpf({dir:true,kids:vehKids},o.rpfOpt);
+
+  const dataKids=[f('vehicles.meta',X.vehicles),f('carvariations.meta',X.carvariations)];
+  if(X.handling)dataKids.unshift(f('handling.meta',X.handling));
+  if(X.carcols)dataKids.push(f('carcols.meta',X.carcols));
   const rpf=await buildRpf({dir:true,kids:[f('content.xml',X.content),f('setup2.xml',X.setup2),
-    {dir:true,name:'common',kids:[{dir:true,name:'data',kids:[f('vehicles.meta',X.vehicles),f('carvariations.meta',X.carvariations)]}]},
+    {dir:true,name:'common',kids:[{dir:true,name:'data',kids:dataKids}]},
     {dir:true,name:'x64',kids:[{name:'vehicles.rpf',data:veh,raw:true}]}]},o.rpfOpt);
-  return{rpf,name,gameName:name.toUpperCase().slice(0,11),dlclist:'<Item>dlcpacks:/'+name+'/</Item>',xml:X,vanilla:V_NAMES.has(name)};
+
+  const files=['content.xml','setup2.xml',...dataKids.map(k=>'common/data/'+k.name),'x64/vehicles.rpf'];
+  const vehFiles=vehKids.map(k=>k.name);
+  return{rpf,name,gameName,baseModel:(o.baseModel||'').toLowerCase(),dlclist:'<Item>dlcpacks:/'+name+'/</Item>',xml:X,files,vehFiles,hasHiYft:!!(o.yftHi&&o.yftHi!==o.yft),hasHiYtd:!!o.ytdHi,hasCustomMeta:!!(o.vehiclesMeta||o.carvarMeta||o.handlingMeta||o.carcolsMeta),vanilla:V_NAMES.has(name)};
 }
 /* dlclist.xml ga addon qatorini qo'shish: foydalanuvchining o'z fayli (OpenIV dan eksport) -> </Paths> dan oldin
  * <Item>dlcpacks:/nom/</Item>. Kodlash (BOM, UTF-8/UTF-16), qator oxiri va chekinish saqlanadi; takror qo'shilmaydi. */
@@ -23738,15 +23928,116 @@ async function pickFromRpf(file){
     ov.appendChild(box);document.body.appendChild(ov);q.focus();
   });
 }
+function v5DecodeText(u8){
+  if(u8.length>=2&&u8[0]===0xff&&u8[1]===0xfe)return new TextDecoder('utf-16le').decode(u8.subarray(2)).replace(/^\ufeff/,'');
+  if(u8.length>=2&&u8[0]===0xfe&&u8[1]===0xff){const sw=new Uint8Array(u8.length-2);for(let i=2;i+1<u8.length;i+=2){sw[i-2]=u8[i+1];sw[i-1]=u8[i];}return new TextDecoder('utf-16le').decode(sw).replace(/^\ufeff/,'');}
+  return new TextDecoder('utf-8').decode(u8).replace(/^\ufeff/,'');
+}
+function v5ClassifyMeta(name,text){
+  const low=(name||'').toLowerCase(),t=text||'';
+  if(/<smandatorypacksdata\b/i.test(t)||/(^|\/)dlclist\.xml$/i.test(low))return 'dlclist';
+  if(/<vcfroot\b/i.test(t))return 'els';
+  if(/<cvehiclemodelinfo__initdatalist\b|<initdatas\b/i.test(t)||(/<handlingid>/i.test(t)&&/<wheelscale\b|<vehicleclass\b|<dashboardtype\b/i.test(t)))return 'vehicles';
+  if(/<cvehiclemodelinfovariation\b|<variationdata\b/i.test(t)||(/<modelname>/i.test(t)&&/<sirensettings\b|<lightsettings\b|<plateprobabilities\b|<colors>/i.test(t)))return 'carvariations';
+  if(/<chandlingdatamgr\b|<handlingdata\b|type=["']CHandlingData["']/i.test(t)||(/<handlingname>/i.test(t)&&/<fmass\b/i.test(t)))return 'handling';
+  if(/<cvehiclemodelinfovarglobal\b/i.test(t)||((/<sirens\b|<kits\b|<lights\b/i.test(t))&&/carcol/i.test(low+t.slice(0,600))))return 'carcols';
+  if(/(vehicles?|veh)(_meta)?\.(meta|txt|xml)$/i.test(low))return 'vehicles';
+  if(/(carvar(iations)?)(_meta)?\.(meta|txt|xml)$/i.test(low))return 'carvariations';
+  if(/(handling)(_meta)?\.(meta|txt|xml)$/i.test(low))return 'handling';
+  if(/(carcol(s)?)(_meta)?\.(meta|txt|xml)$/i.test(low))return 'carcols';
+  return '';
+}
+function v5StoreMeta(name,u8,silent){
+  const text=v5DecodeText(u8),kind=v5ClassifyMeta(name,text);
+  if(!kind)return '';
+  const V=S.v5;V.metas=V.metas||{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]};
+  if(kind==='dlclist'){
+    V.dlclistFile={name,bytes:u8};
+    log('📄 '+name+' — dlclist.xml yuklandi (SA → GTA 5 bo‘limida yangilashingiz mumkin)','s');
+    return 'dlclist';
+  }
+  if(kind==='els'){
+    V.metas.els=V.metas.els.filter(x=>x.file.toLowerCase()!==name.toLowerCase());
+    V.metas.els.push({file:name,text});
+    if(!silent)log('🚨 '+name+' — ELS (.xml) aniqlandi (Add-On mashina bilan ELS/pack_default ga qo‘yiladi)','s');
+    return 'els';
+  }
+  const arr=V.metas[kind];
+  const idx=arr.findIndex(x=>x.file.toLowerCase()===name.toLowerCase());
+  const rec={file:name,text};
+  if(idx>=0)arr[idx]=rec;else arr.push(rec);
+  V._ad=null;V.res=null;
+  log('📋 '+name+' — Replace '+kind+'.meta sifatida yuklandi','s');
+  return kind;
+}
+async function v5PickRpfMetas(f){
+  try{
+    if(!G.listRpf)return;
+    const entries=await G.listRpf(f);
+    for(const e of entries){
+      if(!e||!e.get||!e.size||e.size>2*1024*1024)continue;
+      const bn=(e.name||'').toLowerCase();
+      if(/^(vehicles|carvariations|handling|carcols)\.meta$/i.test(bn)){
+        const data=await e.get();
+        v5StoreMeta(e.name,data,true);
+      }
+    }
+  }catch(_){}
+}
 async function addFiles(list){
   let files=[...list];if(!files.length)return;
+  if(S.v5){S.v5.repAd=null;S.v5.repErr='';S.v5._ad=null;}
+  let metaAdded=0;
   { const ex=[];
-    for(const f of files){
+    const pushItem=async (f,fromZip)=>{
+      if(/\.zip$/i.test(f.name)){
+        try{
+          const u8=new Uint8Array(await f.arrayBuffer());
+          const zs=G.zipList(u8);
+          for(const e of zs){
+            if(e.dir||/^__macosx\//i.test(e.name))continue;
+            const bn=e.name.split(/[\\/]/).pop();if(!bn||bn.startsWith('._'))continue;
+            const low=e.name.toLowerCase(),bl=bn.toLowerCase();
+            if(/\.(url|ini|pdf|md|exe|dll|asi|bat|cmd|oiv)$/i.test(bl))continue;
+            if(/\/(pictures?|screenshots?|renders?)\//i.test('/'+low)&&/\.(jpe?g|png|webp)$/i.test(bl))continue;
+            if(/\.(yft|ytd|ydr|ydd|dff|txd|dds|png|jpe?g|webp|meta|xml|txt|rpf)$/i.test(bl)){
+              const data=await G.zipExtract(u8,e);
+              const sf=new File([data],bn);sf._fromZip=true;
+              await pushItem(sf,true);
+            }
+          }
+        }catch(e){log(f.name+': '+e.message,'e');toast(f.name+': '+e.message);}
+        return;
+      }
       if(/\.rpf$/i.test(f.name)){
-        try{ex.push(...await pickFromRpf(f));}catch(e){log(f.name+': '+e.message,'e');toast(f.name+': '+e.message);}
-      }else ex.push(f);
+        try{
+          await v5PickRpfMetas(f);
+          const picked=await pickFromRpf(f);
+          for(const p of picked){p._fromZip=fromZip;ex.push(p);}
+        }catch(e){log(f.name+': '+e.message,'e');toast(f.name+': '+e.message);}
+        return;
+      }
+      if(/\.(meta|xml|txt)$/i.test(f.name)){
+        try{
+          const u8=new Uint8Array(await f.arrayBuffer());
+          const kind=v5StoreMeta(f.name,u8,false);
+          if(kind){metaAdded++;return;}
+          if(fromZip||f._fromZip)return;
+        }catch(_){}
+      }
+      ex.push(f);
+    };
+    for(const f of files)await pushItem(f,false);
+    files=ex;
+    if(!files.length){
+      if(metaAdded){
+        S.v5._ad=null;S.v5.res=null;
+        if(!S.v5.mode)S.v5.mode='replace';
+        if(S.tab==='v5')renderPane();
+        toast('Meta / XML yuklandi ('+metaAdded+' ta)');
+      }
+      setBusy(false);return;
     }
-    files=ex;if(!files.length){setBusy(false);return;}
   }
   setBusy(true,'Fayllar o‘qilmoqda…');
   for(const f of files){
@@ -32131,18 +32422,362 @@ function paneCameraCleo(p){
 }
 
 /* ---------- SA -> GTA 5 bo'limi ---------- */
-S.v5=S.v5||{sa:-1,donor:-1,name:'',res:null,err:'',busy:false};
+S.v5=S.v5||{mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};
 function v5Items(){
-  const sa=[],donor=[];S.items.forEach((it,i)=>{if(it.ext==='dff'&&it.raw)sa.push(i);if(it.ext==='yft'&&it.raw&&!it.v5out)donor.push(i);});
-  return{sa,donor};
+  const sa=[],donor=[],rep=[];
+  S.items.forEach((it,i)=>{
+    if(it.ext==='dff'&&it.raw)sa.push(i);
+    if(it.ext==='yft'&&it.raw&&!it.v5out){donor.push(i);rep.push(i);}
+  });
+  return{sa,donor,rep};
 }
 function v5Tex(name){const t=G.poolGet(name);if(!t)return null;if(t.rgba)return{w:t.w,h:t.h,rgba:t.rgba};if(t.src&&t.src.data){try{const r=G.decodeToRGBA(t.src.fmt,t.w,t.h,t.src.data,0);if(r)return{w:t.w,h:t.h,rgba:r};}catch(e){}}return null;}
-function v5Base(it){return(it?it.file:'car').replace(/\.[^.]+$/,'').replace(/_hi$/i,'').toLowerCase().replace(/[^a-z0-9_]/g,'').slice(0,20)||'car';}
+function v5Base(it){return(it?it.file:'car').replace(/\.[^.]+$/,'').replace(/(_hi|\+hi)$/i,'').toLowerCase().replace(/[^a-z0-9_]/g,'').slice(0,24)||'car';}
+function v5RawStem(fn){return(fn||'car').replace(/\.[^.]+$/,'').replace(/(_hi|\+hi)$/i,'').toLowerCase();}
+function v5SafeAddonSuggest(stem){
+  let s=G.SA2V.addonName(stem)||'mycar';
+  if(s.length<2)s='car_add';
+  if(G.SA2V.V_NAMES.has(s)){
+    s=s.slice(0,15)+'_add';
+    if(G.SA2V.V_NAMES.has(s))s='my_'+s.slice(0,16);
+  }
+  return s;
+}
+function v5RepGroups(){
+  const map=new Map(),ytds=[];
+  S.items.forEach((it,i)=>{if(it.ext==='ytd'&&it.raw&&!it.v5out)ytds.push({i,it,stem:v5RawStem(it.file),hi:/\+hi\.ytd$/i.test(it.file)});});
+  S.items.forEach((it,i)=>{
+    if(it.ext!=='yft'||!it.raw||it.v5out)return;
+    const rawStem=v5RawStem(it.file),stem=v5Base(it),isHi=/_hi\.yft$/i.test(it.file);
+    let g=map.get(rawStem);
+    if(!g){g={rawStem,stem,yftIdx:-1,yftHiIdx:-1,ytdIdx:-1,ytdHiIdx:-1};map.set(rawStem,g);}
+    if(isHi){if(g.yftHiIdx<0)g.yftHiIdx=i;}
+    else{if(g.yftIdx<0)g.yftIdx=i;}
+  });
+  for(const g of map.values()){
+    if(g.yftIdx<0&&g.yftHiIdx>=0){g.yftIdx=g.yftHiIdx;g.onlyHiYft=true;}
+    const sameMain=ytds.find(y=>!y.hi&&y.stem===g.rawStem);
+    const sameHi=ytds.find(y=>y.hi&&y.stem===g.rawStem);
+    if(sameMain)g.ytdIdx=sameMain.i;
+    else if(map.size===1){const any=ytds.find(y=>!y.hi);if(any)g.ytdIdx=any.i;}
+    if(sameHi)g.ytdHiIdx=sameHi.i;
+    else if(map.size===1){const anyH=ytds.find(y=>y.hi);if(anyH)g.ytdHiIdx=anyH.i;}
+  }
+  return[...map.values()];
+}
+function v5AllCars(){
+  if(v5AllCars._c)return v5AllCars._c;
+  const rows=G.V5CARS.rows.split(';').map(r=>{const[m,disp,ci,st,di,fl,h]=r.split('|');return{m,disp,c:+ci,cls:G.V5CARS.cls[+ci]||'SEDAN',seats:+st||4,flags:+fl||0,h:h||'FELON'};});
+  const byM=new Map();for(const r of rows)byM.set(r.m.toLowerCase(),r);
+  v5AllCars._c={rows,byM};return v5AllCars._c;
+}
+function v5PickMeta(kind,baseModel){
+  const M=S.v5.metas;if(!M||!M[kind]||!M[kind].length)return'';
+  const arr=M[kind],bm=(baseModel||'').toLowerCase();
+  if(bm){
+    const hit=arr.find(x=>new RegExp('<modelName>\\s*'+bm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*</modelName>','i').test(x.text)||x.file.toLowerCase().includes(bm));
+    if(hit)return hit.text;
+  }
+  return arr[arr.length-1].text;
+}
+function v5SameBytes(a,b){if(!a||!b||a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true;}
+async function v5VerifyAddon(A,exp){
+  const list=await G.listRpf(new Blob([A.rpf]));
+  const byPath=new Map();for(const e of list)byPath.set(e.path.toLowerCase(),e);
+  for(const req of A.files){
+    if(req.toLowerCase()==='x64/vehicles.rpf'){
+      if(!list.some(e=>e.path.toLowerCase().startsWith('x64/vehicles.rpf/')))throw new Error('RPF tekshiruvi: x64/vehicles.rpf ichi bo‘sh');
+      continue;
+    }
+    const e=byPath.get(req.toLowerCase());
+    if(!e)throw new Error('RPF tekshiruvi: '+req+' topilmadi');
+    if(/\.meta$|\.xml$/i.test(req)){
+      const txt=new TextDecoder().decode(await e.get());
+      const doc=new DOMParser().parseFromString(txt,'text/xml');
+      if(doc.querySelector('parsererror'))throw new Error('XML tekshiruvi xato ('+req+')');
+      if(/vehicles\.meta$/i.test(req)){
+        if(!new RegExp('<modelName>\\s*'+A.name+'\\s*</modelName>','i').test(txt))throw new Error('vehicles.meta modelName mos kelmadi');
+        if(!new RegExp('<txdName>\\s*'+A.name+'\\s*</txdName>','i').test(txt))throw new Error('vehicles.meta txdName mos kelmadi');
+      }
+      if(/carvariations\.meta$/i.test(req)){
+        if(!new RegExp('<modelName>\\s*'+A.name+'\\s*</modelName>','i').test(txt))throw new Error('carvariations.meta modelName mos kelmadi');
+      }
+    }
+  }
+  const chkBin=async(fn,orig)=>{
+    const e=byPath.get(('x64/vehicles.rpf/'+fn).toLowerCase());
+    if(!e)throw new Error('x64/vehicles.rpf ichida '+fn+' topilmadi');
+    const got=await e.get();
+    if(!v5SameBytes(got,orig))throw new Error(fn+' baytlari RPF dan qayta o‘qishda mos kelmadi ('+got.length+' != '+orig.length+')');
+  };
+  await chkBin(A.name+'.yft',exp.yft);
+  await chkBin(A.name+'_hi.yft',exp.yftHi||exp.yft);
+  await chkBin(A.name+'.ytd',exp.ytd);
+  if(exp.ytdHi)await chkBin(A.name+'+hi.ytd',exp.ytdHi);
+  return{ok:true,outerCount:A.files.length,innerCount:A.vehFiles.length};
+}
+function v5RepGuideTxt(A){
+  const n=A.name,elsNote=(S.v5.metas&&S.v5.metas.els&&S.v5.metas.els.length)?
+    '\n   - ELS (.xml) bo‘lsa: uni GTA V\\ELS\\pack_default\\'+n+'.xml nomiga o‘zgartirib tashlang.\n':'';
+  return `====================================================================
+  GTA V ADD-ON O‘RNATISH YO‘RIQNOMASI — ${n.toUpperCase()} (IT SHAKH)
+====================================================================
+
+1. MASHINA FAYLI QAYSI PAPKAGA TASHLANADI?
+   Ushbu papkani (ichidagi dlc.rpf bilan birga):
+     dlcpacks\\${n}\\dlc.rpf
+   GTA V o‘yiningizning mods papkasiga joylang:
+     <GTA V papkasi>\\mods\\update\\x64\\dlcpacks\\${n}\\dlc.rpf
+
+   * Agar faqat "_dlc.rpf" yuklagan bo‘lsangiz:
+     1) mods\\update\\x64\\dlcpacks\\ ichida "${n}" nomli papka oching.
+     2) Yuklangan fayl nomini aynan "dlc.rpf" ga o‘zgartirib o‘sha papkaga qo‘ying.
+
+2. DLCLIST.XML QAYSI YO‘LDA VA QANDAY NOM BILAN QO‘SHILADI?
+   OpenIV dasturini oching → tepada "Edit mode" ni yoqing → quyidagi yo‘lga kiring:
+     mods\\update\\update.rpf → common → data → dlclist.xml
+   "dlclist.xml" ustiga o‘ng tugma → Edit bosing (yoki saytdagi "dlclist.xml ni avtomatik yangilash" tugmasidan foydalaning).
+   Eng pastdagi </Paths> tugash tegidan OLDIN aynan mana bu qatorni qo‘shing:
+
+     ${A.dlclist}
+
+   (Diqqat: kichik harflarda va oxiridagi "/" belgisi bilan aynan shunday bo‘lsin!)
+   Saqlang (Save).
+
+3. O‘YIN ICHIDA QAYSI NOM BILAN CHAQIRILADI (SPAWN NAME)?
+   Menyoo / Simple Trainer / Rampage → Vehicle Spawner → Input Model:
+     ${n}
+   O‘yin ichidagi ko‘rinadigan nomi (gameName): ${A.gameName}
+
+4. RPF ICHIGA JOYLANGAN FAYLLAR (TEKSHIRILGAN):
+   ${A.files.join(', ')}
+   x64\\vehicles.rpf → ${A.vehFiles.join(', ')}
+
+5. XATOSIZ ISHLASHI UCHUN MUHIM TEKSHIRUVLAR:
+   - OpenIV → Tools → ASI Manager → "ASI Loader" va "OpenIV.asi" o‘rnatilgan bo‘lsin (aks holda mods papkasi ishlamaydi).
+   - O‘yin yuklashda chiqib ketsa (crash): Gameconfig.xml + HeapAdjuster + Packfile Limit Adjuster o‘rnating.${elsNote}
+====================================================================
+`;
+}
+async function v5RepRun(){
+  const V=S.v5;if(V.repBusy)return;
+  const groups=v5RepGroups();
+  const g=groups.find(x=>x.rawStem===V.repStem)||groups[0];
+  if(!g){V.repErr='Replace .yft fayli topilmadi';renderPane();return;}
+  const n=G.SA2V.addonName(V.repName||v5SafeAddonSuggest(g.stem));
+  if(n.length<2){V.repErr='Add-On spawn nomi kamida 2 ta harf/raqamdan iborat bo‘lsin (a-z, 0-9, _)';renderPane();return;}
+  V.repBusy=true;V.repErr='';renderPane();
+  setBusy(true,'Replace → Add-On dlc.rpf yig‘ilmoqda…');await tick();
+  try{
+    const yft=S.items[g.yftIdx].raw;
+    const yftHi=g.yftHiIdx>=0?S.items[g.yftHiIdx].raw:null;
+    const ytd=g.ytdIdx>=0?S.items[g.ytdIdx].raw:(await G.SA2V.buildYtd([])).bytes;
+    const ytdHi=g.ytdHiIdx>=0?S.items[g.ytdHiIdx].raw:null;
+    const baseModel=V.repBase||g.rawStem;
+    const useMeta=V.repUseMeta!==false;
+    const vehiclesMeta=useMeta?v5PickMeta('vehicles',baseModel):'';
+    const carvarMeta=useMeta?v5PickMeta('carvariations',baseModel):'';
+    const handlingMeta=useMeta?v5PickMeta('handling',baseModel):'';
+    const carcolsMeta=useMeta?v5PickMeta('carcols',baseModel):'';
+    const A=await G.SA2V.buildAddon({name:n,gameName:V.repGame,baseModel,yft,yftHi,ytd,ytdHi,vehiclesMeta,carvarMeta,handlingMeta,carcolsMeta});
+    setBusy(true,'RPF7 + XML ichki tekshiruvi…');await tick();
+    const check=await v5VerifyAddon(A,{yft,yftHi,ytd,ytdHi});
+    V.repAd={A,check,stem:g.rawStem,name:n,ytdSynth:g.ytdIdx<0};
+    V.repName=n;
+    log('Add-On tayyor: dlcpacks/'+A.name+'/dlc.rpf ('+Math.round(A.rpf.length/1024)+' KB) · '+A.vehFiles.length+' model/tex + '+A.files.length+' RPF fayl 100% tekshirildi!','s');
+    toast('dlc.rpf tayyor va xatosiz tekshirildi: '+A.name);
+  }catch(e){
+    V.repErr=e.message;log('Replace → RPF xato: '+e.message,'e');toast(e.message);
+  }
+  V.repBusy=false;setBusy(false);renderPane();
+}
+function v5RepRpfZip(){
+  const ad=S.v5.repAd;if(!ad)return;const A=ad.A,te=new TextEncoder();
+  const entries=[{name:'dlcpacks/'+A.name+'/dlc.rpf',data:A.rpf},{name:'OQING_'+A.name+'.txt',data:te.encode(v5RepGuideTxt(A))}];
+  save(A.name+'_addon_gta5.zip',G.zipStore(entries),'application/zip');
+  log('Saqlandi: '+A.name+'_addon_gta5.zip (dlcpacks/'+A.name+'/dlc.rpf + OQING_'+A.name+'.txt)','s');
+}
+function v5RepRpfOnly(){
+  const ad=S.v5.repAd;if(!ad)return;const A=ad.A;
+  save('dlc.rpf',A.rpf,'application/octet-stream');
+  log('Saqlandi: dlc.rpf (mods\\update\\x64\\dlcpacks\\'+A.name+'\\ ichiga qo‘ying)','s');
+}
+function v5RepDlAdd(name){
+  const n=G.SA2V.addonName(name);if(n.length<2){toast('Avval to‘g‘ri Add-On nomini kiriting');return;}
+  const applyBytes=(buf,fname)=>{
+    const r=G.SA2V.dlclistAdd(buf,n);
+    save(fname||'dlclist.xml',r.bytes,'application/xml');
+    if(r.added){toast('✅ dlclist.xml ga qo‘shildi: '+r.line);log('dlclist.xml yangilandi: '+r.line+' (jami '+r.count+' ta DLC)','s');}
+    else toast('Bu nom dlclist.xml da allaqachon bor ('+n+')');
+  };
+  if(S.v5.dlclistFile&&S.v5.dlclistFile.bytes){applyBytes(S.v5.dlclistFile.bytes,S.v5.dlclistFile.name);return;}
+  const inp=el('input',{type:'file',accept:'.xml'});
+  inp.onchange=async()=>{const f=inp.files[0];if(!f)return;try{applyBytes(new Uint8Array(await f.arrayBuffer()),f.name);}catch(e){toast(e.message);log(e.message,'e');}};
+  inp.click();
+}
+function v5RepDlPickNew(name){
+  const n=G.SA2V.addonName(name);if(n.length<2){toast('Avval to‘g‘ri Add-On nomini kiriting');return;}
+  const inp=el('input',{type:'file',accept:'.xml'});
+  inp.onchange=async()=>{const f=inp.files[0];if(!f)return;try{const b=new Uint8Array(await f.arrayBuffer());S.v5.dlclistFile={name:f.name,bytes:b};const r=G.SA2V.dlclistAdd(b,n);save(f.name,r.bytes,'application/xml');toast(r.added?'✅ dlclist.xml ga qo‘shildi: '+r.line:'Allaqachon bor ('+n+')');renderPane();}catch(e){toast(e.message);log(e.message,'e');}};
+  inp.click();
+}
+function paneV5Replace(p,L){
+  const V=S.v5,groups=v5RepGroups(),C=v5AllCars();
+  if(!groups.length){
+    p.appendChild(el('div',{class:'card'},[
+      el('div',{html:'<b>GTA 5 Replace fayllarini yuklang:</b>'}),
+      el('div',{style:'font-size:11px;color:var(--mut);margin:4px 0 8px',text:'Qo‘llab-quvvatlanadi: .yft, _hi.yft, .ytd, +hi.ytd, shuningdek vehicles.meta / vehicles_meta.txt, carvariations.meta / carvariations_meta.txt, handling.meta, carcols.meta yoki tayyor .zip / .rpf arxiv!'}),
+      el('div',{class:'row',style:'gap:6px;flex-wrap:wrap'},[
+        el('button',{class:'btn pri',type:'button',onclick:()=>$('#fileIn').click()},['📂 Replace / .zip / .meta qo‘shish']),
+        el('button',{class:'btn',type:'button',onclick:()=>$('#dirIn').click()},['📁 Papka tanlash'])
+      ])
+    ]));
+    p.appendChild(el('div',{class:'card',style:'font-size:11px;line-height:1.55'},[
+      el('div',{html:'<b>📖 Tayyor dlc.rpf qanday o‘rnatiladi?</b>'}),
+      el('div',{html:'1. <b>Mashina fayli joyi:</b> <code>GTA V\\mods\\update\\x64\\dlcpacks\\&lt;nom&gt;\\dlc.rpf</code>'}),
+      el('div',{html:'2. <b>dlclist.xml yo‘li:</b> OpenIV → <i>Edit mode</i> → <code>mods\\update\\update.rpf\\common\\data\\dlclist.xml</code>'}),
+      el('div',{html:'3. <b>dlclist.xml ga yoziladigan qator:</b> <code>&lt;Item&gt;dlcpacks:/&lt;nom&gt;/&lt;/Item&gt;</code> (&lt;/Paths&gt; dan oldin)'}),
+      el('div',{html:'4. <b>O‘yinda chaqirish (Trainer):</b> <code>&lt;nom&gt;</code>'})
+    ]));
+    return;
+  }
+  let g=groups.find(x=>x.rawStem===V.repStem)||groups[0];
+  if(V.repStem!==g.rawStem){
+    V.repStem=g.rawStem;
+    V.repName=v5SafeAddonSuggest(g.stem);
+    V.repBase=C.byM.has(g.rawStem)?g.rawStem:(V.repBase||'');
+    V.repAd=null;V.repErr='';
+  }
+  if(!V.repName)V.repName=v5SafeAddonSuggest(g.stem);
+
+  // 1-bosqich: Topilgan Replace fayllar + Meta fayllar
+  const c1Kids=[el('div',{style:'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap'},[
+    el('b',{text:'1. Yuklangan Replace fayllar'}),
+    el('div',{class:'row',style:'gap:4px'},[
+      el('button',{class:'btn',type:'button',style:'font-size:11px;padding:3px 8px',onclick:()=>$('#fileIn').click()},['➕ Fayl / .meta / .zip']),
+      el('button',{class:'btn',type:'button',style:'font-size:11px;padding:3px 8px',onclick:()=>$('#dirIn').click()},['📁 Papka'])
+    ])
+  ])];
+  if(groups.length>1){
+    const sel=el('select',{onchange:e=>{V.repStem=e.target.value;V.repName=v5SafeAddonSuggest((groups.find(x=>x.rawStem===V.repStem)||g).stem);V.repBase=C.byM.has(V.repStem)?V.repStem:'';V.repAd=null;renderPane();}});
+    groups.forEach(x=>sel.appendChild(el('option',{value:x.rawStem,selected:x.rawStem===g.rawStem,text:x.rawStem+' ('+S.items[x.yftIdx].file+(x.yftHiIdx>=0?' + _hi':'')+(x.ytdIdx>=0?' + .ytd':'')+')'})));
+    c1Kids.push(el('div',{class:'row',style:'margin-top:6px'},[el('label',{text:'Mashina',style:'min-width:65px'}),sel]));
+  }
+  const bdg=(ok,txt,warn)=>el('span',{style:'display:inline-block;padding:2px 7px;border-radius:4px;font-size:11px;margin:2px 4px 2px 0;background:'+(ok?'#14331f':(warn?'#3b2a10':'#1e2633'))+';border:1px solid '+(ok?'#2f854d':(warn?'#9c6b1c':'#364359')),text:txt});
+  const yftF=S.items[g.yftIdx],hiF=g.yftHiIdx>=0?S.items[g.yftHiIdx]:null,ytdF=g.ytdIdx>=0?S.items[g.ytdIdx]:null,hiYtdF=g.ytdHiIdx>=0?S.items[g.ytdHiIdx]:null;
+  c1Kids.push(el('div',{style:'margin-top:6px;display:flex;flex-wrap:wrap'},[
+    bdg(true,'✅ Model: '+yftF.file+' ('+Math.round(yftF.raw.length/1024)+' KB)'),
+    bdg(!!(hiF&&!g.onlyHiYft),hiF&&!g.onlyHiYft?'✅ Yuqori LOD: '+hiF.file+' ('+Math.round(hiF.raw.length/1024)+' KB)':'ℹ️ _hi.yft yo‘q — asosiy model ishlatiladi'),
+    bdg(!!ytdF,ytdF?'✅ Tekstura: '+ytdF.file+' ('+Math.round(ytdF.raw.length/1024)+' KB)':'⚠️ .ytd yo‘q — bo‘sh .ytd bilan yig‘iladi',!ytdF),
+    hiYtdF&&bdg(true,'✅ HD Tekstura: '+hiYtdF.file+' ('+Math.round(hiYtdF.raw.length/1024)+' KB)')
+  ]));
+  const M=V.metas||{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]};
+  const metaCount=M.vehicles.length+M.carvariations.length+M.handling.length+M.carcols.length;
+  if(metaCount||M.els.length){
+    const mWrap=el('div',{style:'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:11px'});
+    mWrap.appendChild(el('label',{style:'display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer'},[
+      el('input',{type:'checkbox',checked:V.repUseMeta!==false,onchange:e=>{V.repUseMeta=e.target.checked;V.repAd=null;renderPane();}}),
+      el('span',{html:'<b>Yuklangan Replace .meta / _meta.txt fayllarini qo‘llash</b> (modelName/txdName avtomatik Add-On nomiga moslanadi)'})
+    ]));
+    const pills=el('div',{style:'display:flex;flex-wrap:wrap;gap:4px'});
+    ['vehicles','carvariations','handling','carcols','els'].forEach(k=>(M[k]||[]).forEach((x,idx)=>{
+      pills.appendChild(el('span',{style:'display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;background:#1a2938;border:1px solid #304b66'},[
+        el('span',{text:(k==='els'?'🚨 ELS: ':'📋 '+k+': ')+x.file}),
+        el('a',{href:'#',style:'color:#f88;text-decoration:none;font-weight:bold',title:'Olib tashlash',onclick:e=>{e.preventDefault();M[k].splice(idx,1);V.repAd=null;renderPane();}},['×'])
+      ]));
+    }));
+    mWrap.appendChild(pills);
+    c1Kids.push(mWrap);
+  }
+  p.appendChild(el('div',{class:'card'},c1Kids));
+
+  // 2-bosqich: Add-On nomi va Bazaviy sinf
+  const cleanName=G.SA2V.addonName(V.repName);
+  const isVanilla=G.SA2V.V_NAMES.has(cleanName);
+  const safeSug=v5SafeAddonSuggest(cleanName||g.stem);
+  const carMatch=C.byM.get((V.repBase||g.rawStem).toLowerCase());
+  const baseSel=el('select',{onchange:e=>{V.repBase=e.target.value;V.repAd=null;renderPane();}});
+  baseSel.appendChild(el('option',{value:'',selected:!carMatch,text:'— Avto / Standart Sedan (FELON) —'}));
+  C.rows.slice().sort((a,b)=>a.m.localeCompare(b.m)).forEach(r=>{
+    const emTag=(r.c===10||(r.flags&8))?' 🚨 Sirena':'';
+    baseSel.appendChild(el('option',{value:r.m,selected:carMatch&&carMatch.m===r.m,text:r.m+' — '+r.disp+' ('+r.cls+', '+r.h+emTag+')'}));
+  });
+  const nameIn=el('input',{type:'text',value:V.repName,placeholder:'masalan: s650_add',oninput:e=>{V.repName=e.target.value;V.repAd=null;renderPane();}});
+  const gameIn=el('input',{type:'text',value:V.repGame||'',maxlength:11,placeholder:(cleanName||'S650').toUpperCase().slice(0,11),oninput:e=>{V.repGame=e.target.value;V.repAd=null;}});
+  p.appendChild(el('div',{class:'card'},[
+    el('div',{html:'<b>2. Add-On sozlamalari (spawn nomi & sinf)</b>',style:'margin-bottom:6px'}),
+    el('div',{class:'row'},[el('label',{text:'Spawn nomi',style:'min-width:85px'}),nameIn]),
+    isVanilla
+      ? el('div',{class:'warn',style:'margin-top:4px;font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap'},[
+          el('span',{html:'⚠️ <b>'+esc(cleanName)+'</b> — GTA 5 ning asl mashina nomi! Add-On uchun to‘qnashmas nom qo‘ying:'}),
+          el('button',{class:'btn',type:'button',style:'font-size:11px;padding:2px 7px',onclick:()=>{V.repName=safeSug;V.repAd=null;renderPane();}},['🔧 '+safeSug+' ga almashtirish'])
+        ])
+      : el('div',{style:'margin-top:3px;font-size:11px;color:#8fd6a8'},['✅ Papka: dlcpacks\\',cleanName||'…','\\dlc.rpf · dlclist: <Item>dlcpacks:/',cleanName||'…','/</Item>']),
+    el('div',{class:'row',style:'margin-top:6px'},[el('label',{text:'O‘yin nomi',style:'min-width:85px'}),gameIn]),
+    el('div',{class:'row',style:'margin-top:6px'},[el('label',{text:'Asosiy sinf',style:'min-width:85px'}),baseSel]),
+    el('div',{style:'font-size:10px;color:var(--mut);margin-top:4px'},[
+      (V.repUseMeta!==false&&M.vehicles.length)
+        ? 'Yuklangan vehicles.meta ishlatiladi (modelName va txdName avtomatik «'+(cleanName||'…')+'» ga almashtiriladi).'
+        : (carMatch
+            ? 'Avto aniqlandi: '+carMatch.disp+' · Handling: '+carMatch.h+' · Sinf: VC_'+carMatch.cls+((carMatch.c===10||(carMatch.flags&8))?' · 🚨 Sirena yoqiladi!':'')
+            : 'Agar Replace modda .meta fayl bo‘lmasa, mashina turini yuqoridan tanlang (masalan stretch, police4, fbi2, adder).')
+    ])
+  ]));
+
+  // 3-bosqich: Yig'ish va yuklab olish
+  const actKids=[
+    el('div',{style:'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap'},[
+      el('b',{text:'3. Add-On dlc.rpf konvertatsiyasi'}),
+      el('button',{class:'btn pri',type:'button',disabled:V.repBusy,onclick:v5RepRun},[V.repBusy?'⏳ Yig‘ilmoqda…':'🚀 Sifatli Add-On dlc.rpf yig‘ish'])
+    ])
+  ];
+  if(V.repErr)actKids.push(el('div',{class:'warn',style:'margin-top:6px;font-size:11px',text:'❌ '+V.repErr}));
+  if(V.repAd&&V.repAd.A){
+    const A=V.repAd.A,chk=V.repAd.check;
+    actKids.push(el('div',{style:'margin-top:8px;padding:8px;border-radius:6px;background:#11291b;border:1px solid #2b7a4b;font-size:11px'},[
+      el('div',{html:'<b>✅ Tayyor va 100% tekshirildi!</b> ('+Math.round(A.rpf.length/1024)+' KB)'}),
+      el('div',{style:'margin-top:3px;color:#b6e8c8',text:'RPF7 + XML + RSC7 tekshiruvi: '+chk.outerCount+' ta DLC fayl, x64/vehicles.rpf ichida '+chk.innerCount+' ta fayl ('+A.vehFiles.join(', ')+') baytma-bayt tasdiqlandi.'}),
+      A.hasHiYft&&el('div',{style:'color:#9be7b5',text:'✓ Yuqori detallik (_hi.yft) alohida saqlandi.'}),
+      A.hasHiYtd&&el('div',{style:'color:#9be7b5',text:'✓ HD tekstura (+hi.ytd) birga joylandi.'}),
+      V.repAd.ytdSynth&&el('div',{style:'color:#ffd591',text:'ℹ️ Asl .ytd berilmagani uchun yaroqli bo‘sh .ytd yaratildi (ichki/vehshare teksturalari bilan).'})
+    ]));
+    actKids.push(el('div',{class:'row',style:'gap:6px;flex-wrap:wrap;margin-top:8px'},[
+      el('button',{class:'btn pri',type:'button',onclick:v5RepRpfZip},['⬇ Tayyor ZIP yuklash (dlcpacks + yo‘riqnoma)']),
+      el('button',{class:'btn',type:'button',onclick:v5RepRpfOnly},['📦 Faqat dlc.rpf yuklash']),
+      el('button',{class:'btn',type:'button',onclick:()=>v5RepDlAdd(A.name)},[V.dlclistFile?'📝 Yuklangan dlclist.xml ni yangilash':'📝 dlclist.xml ni avtomatik yangilash']),
+      V.dlclistFile&&el('button',{class:'btn',type:'button',onclick:()=>v5RepDlPickNew(A.name)},['📂 Boshqa dlclist.xml tanlash'])
+    ]));
+  }
+  p.appendChild(el('div',{class:'card'},actKids));
+
+  // 4-bosqich: Batafsil o'rnatish yo'riqnomasi
+  const dn=(V.repAd&&V.repAd.A)?V.repAd.A.name:(cleanName||'mashina_nomi');
+  const dlLine='<Item>dlcpacks:/'+dn+'/</Item>';
+  p.appendChild(el('div',{class:'card',style:'font-size:11px;line-height:1.6'},[
+    el('div',{html:'<b>4. GTA 5 ga xatosiz o‘rnatish yo‘riqnomasi</b>',style:'margin-bottom:4px;font-size:12px'}),
+    el('div',{html:'<b>1-qadam — Qaysi faylga (papkaga) tashlanadi?</b><br>ZIP ichidagi <code>dlcpacks\\'+esc(dn)+'</code> papkasini quyidagi joyga tashlang (yoki OpenIV → Edit mode → shu papkaga sudrang):<br><code>GTA V\\mods\\update\\x64\\dlcpacks\\'+esc(dn)+'\\dlc.rpf</code>'}),
+    el('div',{style:'margin-top:6px',html:'<b>2-qadam — dlclist.xml qaerda va qanday nom bilan yoziladi?</b><br>OpenIV dasturida <b>Edit mode</b> ni yoqing →<br><code>mods\\update\\update.rpf → common → data → dlclist.xml</code><br>Eng pastdagi <code>&lt;/Paths&gt;</code> tegidan <b>OLDIN</b> aynan shu qatorni qo‘shing (yoki yuqoridagi avtomatik yangilash tugmasini bosing):'}),
+    el('div',{style:'display:flex;align-items:center;gap:6px;margin:4px 0;padding:5px 8px;background:#0d1420;border:1px solid #2b3b55;border-radius:5px'},[
+      el('code',{style:'flex:1;color:#8be9fd;font-size:11px',text:dlLine}),
+      el('button',{class:'btn',type:'button',style:'font-size:10px;padding:2px 7px',onclick:()=>{navigator.clipboard&&navigator.clipboard.writeText(dlLine);toast('Nusxalandi: '+dlLine);}},['📋 Nusxalash'])
+    ]),
+    el('div',{style:'margin-top:5px',html:'<b>3-qadam — O‘yin ichida chaqirish (Spawn nomi):</b> <code>'+esc(dn)+'</code> (Menyoo / Simple Trainer → Vehicle Spawner → Input Model).'}),
+    el('div',{style:'margin-top:5px;color:#b8c4d8',html:'<b>4-qadam — Xatosiz ishlashi uchun:</b> OpenIV → <i>ASI Manager</i> → <b>ASI Loader + OpenIV.asi</b> yoqilgan bo‘lsin. Ko‘p Add-On modlar bo‘lsa <b>Gameconfig.xml + HeapAdjuster</b> o‘rnatilishi shart. '+((M.els&&M.els.length)?'<b>ELS (.xml)</b> faylini <code>GTA V\\ELS\\pack_default\\'+esc(dn)+'.xml</code> nomiga qo‘ying.':'')})
+  ]));
+}
 function paneV5(p){
   const V=S.v5,L=v5Items();
   if(V.sa<0||!L.sa.includes(V.sa))V.sa=L.sa[0]!=null?L.sa[0]:-1;
   if(V.donor>=0&&!L.donor.includes(V.donor))V.donor=-1; // -1 = ichki shablon
-  p.appendChild(el('h3',{text:'GTA SA → GTA 5 (mashina)'}));
+  let mode=V.mode;
+  if(!mode)mode=(L.rep.length||!L.sa.length)?'replace':'sa';
+  if(mode==='sa'&&!L.sa.length&&L.rep.length)mode='replace';
+  p.appendChild(el('h3',{text:'GTA 5 Replace & SA → Add-On (dlc.rpf)'}));
+  p.appendChild(el('div',{class:'row',style:'gap:6px;margin-bottom:8px;flex-wrap:wrap'},[
+    el('button',{class:'btn'+(mode==='replace'?' pri':''),type:'button',style:'flex:1;min-width:140px',onclick:()=>{V.mode='replace';renderPane();}},['🔄 GTA 5 Replace → Add-On (.rpf)'+(L.rep.length?' ('+v5RepGroups().length+')':'')]),
+    el('button',{class:'btn'+(mode==='sa'?' pri':''),type:'button',style:'flex:1;min-width:130px',onclick:()=>{V.mode='sa';renderPane();}},['🔁 GTA SA (.dff) → GTA 5'+(L.sa.length?' ('+L.sa.length+')':'')])
+  ]));
+  if(mode==='replace'){paneV5Replace(p,L);return;}
   p.appendChild(el('div',{class:'note',html:'SA mashinasini GTA 5 ga o‘tkazadi. Faqat <b>SA mashina</b> kerak: <code>.dff</code> + <code>.txd</code>. '+
     'Natija ikki xil olinadi: <b>dlc.rpf</b> — o‘yinga <b>yangi mashina</b> (addon) bo‘lib qo‘shiladi; yoki <b>ZIP</b> — o‘yindagi <b>felon</b> o‘rniga (felon.yft, felon_hi.yft, felon.ytd). Kuzov, eshiklar, kapot, bagaj, bamperlar, g‘ildiraklar, shisha, chiroqlar va rul o‘z joyiga qo‘yiladi; kolliziya mashina shakliga moslanadi; teksturalar yangi <code>.ytd</code> ga yoziladi.'}));
   if(!L.sa.length){
@@ -32412,17 +33047,57 @@ function paneLog(p){
   p.appendChild(d);
 }
 /* ---------- init ---------- */
+async function v5ReadDrop(dt){
+  const items=dt.items?[...dt.items]:[];
+  if(!items.some(it=>it.webkitGetAsEntry))return[...dt.files];
+  const out=[];
+  const walk=async(entry,pfx)=>{
+    if(!entry)return;
+    if(entry.isFile){
+      const f=await new Promise((res,rej)=>entry.file(res,rej));
+      const p=pfx+'/'+f.name;
+      if(/\/(__macosx|\.git|pictures?|screenshots?|renders?)\//i.test(p)&&/\.(jpe?g|png|webp)$/i.test(f.name))return;
+      if(/\.(url|ini|pdf|md|exe|dll|asi|bat|cmd|oiv)$/i.test(f.name))return;
+      f._fromZip=!!pfx;
+      out.push(f);
+    }else if(entry.isDirectory){
+      const rd=entry.createReader();
+      let batch;
+      do{
+        batch=await new Promise((res,rej)=>rd.readEntries(res,rej));
+        for(const sub of batch)await walk(sub,pfx+'/'+entry.name);
+      }while(batch.length);
+    }
+  };
+  for(const it of items){
+    const ent=it.webkitGetAsEntry();
+    if(ent)await walk(ent,'');
+  }
+  return out.length?out:[...dt.files];
+}
 function init(){
   try{viewer=new G.Viewer($('#gl'),G.poolGet);}catch(e){viewer={ok:false};console.error(e);}
   if(!viewer.ok){$('#hint').textContent='Bu brauzerda WebGL ishlamayapti — 3D ko‘rinish yo‘q, lekin konvertatsiya va eksport ishlaydi.';}
-  const fi=$('#fileIn');
+  const fi=$('#fileIn'),di=$('#dirIn');
   $('#btnAdd').onclick=$('#btnPick').onclick=()=>fi.click();
   fi.onchange=()=>{addFiles(fi.files);fi.value='';};
-  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
+  if(di)di.onchange=()=>{
+    if(di.files.length){
+      const fs=[...di.files].filter(f=>{
+        const rp='/'+(f.webkitRelativePath||f.name);
+        if(/\/(__macosx|\.git|pictures?|screenshots?|renders?)\//i.test(rp)&&/\.(jpe?g|png|webp)$/i.test(f.name))return false;
+        if(/\.(url|ini|pdf|md|exe|dll|asi|bat|cmd|oiv)$/i.test(f.name))return false;
+        f._fromZip=true;return true;
+      });
+      addFiles(fs);
+    }
+    di.value='';
+  };
+  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}S.v5={mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
   const emp=$('#empty');
   ['dragenter','dragover'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();emp.classList.add('over');}));
   ['dragleave','drop'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();if(ev==='drop'||e.target===document.documentElement||!e.relatedTarget)emp.classList.remove('over');}));
-  window.addEventListener('drop',e=>{e.preventDefault();emp.classList.remove('over');if(e.dataTransfer&&e.dataTransfer.files.length)addFiles(e.dataTransfer.files);});
+  window.addEventListener('drop',async e=>{e.preventDefault();emp.classList.remove('over');if(e.dataTransfer){const fs=await v5ReadDrop(e.dataTransfer);if(fs.length)addFiles(fs);}});
   $('#vShade').onclick=()=>{if(!viewer.ok)return;viewer.opt.wire=false;$('#vShade').classList.add('on');$('#vWire').classList.remove('on');viewer.need=true;};
   $('#vWire').onclick=()=>{if(!viewer.ok)return;viewer.opt.wire=true;$('#vWire').classList.add('on');$('#vShade').classList.remove('on');viewer.need=true;};
   $('#vGrid').onclick=()=>{if(!viewer.ok)return;viewer.opt.grid=!viewer.opt.grid;$('#vGrid').classList.toggle('on',viewer.opt.grid);viewer.need=true;};
