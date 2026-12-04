@@ -4535,6 +4535,104 @@ initCase();
     document.body.appendChild(a); a.click(); setTimeout(() => { a.remove(); URL.revokeObjectURL(a.href); }, 4000);
   }
 
+  // html2canvas@1.4.1 zamonaviy CSS rang funksiyalarini (oklab, oklch, lab, lch, color-mix, color) ko'tara olmaydi —
+  // eksport klonidan tools.css / tashqi UI qismlarini olib tashlab, barcha bunday ranglarni sRGB ga o'giramiz
+  const UNSUP_COLOR_RE = /\b(?:oklab|oklch|lab|lch|color-mix|color)\s*\(/i;
+  let _colorNormCtx = null;
+  function cssColorToRgba(token){
+    try{
+      if(!_colorNormCtx){
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+        _colorNormCtx = cv.getContext('2d', { willReadFrequently: true });
+      }
+      _colorNormCtx.clearRect(0, 0, 1, 1);
+      _colorNormCtx.fillStyle = '#010203';
+      _colorNormCtx.fillStyle = token;
+      _colorNormCtx.fillRect(0, 0, 1, 1);
+      const d1 = _colorNormCtx.getImageData(0, 0, 1, 1).data;
+      if(d1[0] === 1 && d1[1] === 2 && d1[2] === 3 && d1[3] === 255){
+        _colorNormCtx.clearRect(0, 0, 1, 1);
+        _colorNormCtx.fillStyle = '#040506';
+        _colorNormCtx.fillStyle = token;
+        _colorNormCtx.fillRect(0, 0, 1, 1);
+        const d2 = _colorNormCtx.getImageData(0, 0, 1, 1).data;
+        if(d2[0] === 4 && d2[1] === 5 && d2[2] === 6 && d2[3] === 255) return 'rgb(0,0,0)';
+      }
+      return d1[3] >= 255 ? `rgb(${d1[0]},${d1[1]},${d1[2]})` : d1[3] === 0 ? 'rgba(0,0,0,0)' : `rgba(${d1[0]},${d1[1]},${d1[2]},${+(d1[3]/255).toFixed(3)})`;
+    }catch(_){
+      return 'rgb(0,0,0)';
+    }
+  }
+  function replaceUnsupportedColors(val){
+    if(!val || !UNSUP_COLOR_RE.test(val)) return val;
+    const re = /\b(?:oklab|oklch|lab|lch|color-mix|color)\s*\(/ig;
+    let out = '', last = 0, m;
+    while((m = re.exec(val))){
+      if(m.index > 0 && /[-a-z0-9_]/i.test(val[m.index - 1])) continue;
+      out += val.slice(last, m.index);
+      let i = re.lastIndex, depth = 1;
+      while(i < val.length && depth > 0){
+        if(val[i] === '(') depth++;
+        else if(val[i] === ')') depth--;
+        i++;
+      }
+      const token = val.slice(m.index, i);
+      out += depth === 0 ? cssColorToRgba(token) : token;
+      last = i; re.lastIndex = i;
+    }
+    return out + val.slice(last);
+  }
+  const H2C_COLOR_PROPS = [
+    ['color','color'], ['backgroundColor','background-color'], ['backgroundImage','background-image'],
+    ['borderTopColor','border-top-color'], ['borderRightColor','border-right-color'],
+    ['borderBottomColor','border-bottom-color'], ['borderLeftColor','border-left-color'],
+    ['outlineColor','outline-color'], ['textDecorationColor','text-decoration-color'],
+    ['columnRuleColor','column-rule-color'], ['boxShadow','box-shadow'], ['textShadow','text-shadow'],
+    ['caretColor','caret-color'], ['accentColor','accent-color'], ['filter','filter'],
+    ['webkitTextFillColor','-webkit-text-fill-color'], ['webkitTextStrokeColor','-webkit-text-stroke-color'],
+    ['fill','fill'], ['stroke','stroke']
+  ];
+  function sanitizeClonedDomForH2c(clonedDoc, clonedEl){
+    clonedDoc.querySelectorAll('link[rel="stylesheet"]').forEach(lk => {
+      const href = lk.getAttribute('href') || '';
+      if(/tools\.css/i.test(href)) lk.remove();
+    });
+    let keepRoot = clonedEl;
+    while(keepRoot && keepRoot.parentElement && keepRoot.parentElement !== clonedDoc.body) keepRoot = keepRoot.parentElement;
+    if(keepRoot && clonedDoc.body){
+      Array.from(clonedDoc.body.children).forEach(ch => { if(ch !== keepRoot && ch.tagName !== 'STYLE') ch.remove(); });
+    }
+    clonedDoc.querySelectorAll('style').forEach(st => {
+      if(st.textContent && UNSUP_COLOR_RE.test(st.textContent)) st.textContent = replaceUnsupportedColors(st.textContent);
+    });
+    const resetSt = clonedDoc.createElement('style');
+    resetSt.textContent = 'html,body{margin:0!important;padding:0!important;background:#fff!important;background-image:none!important;color:#000!important;box-shadow:none!important;text-shadow:none!important;border-color:#000!important;outline-color:#000!important;caret-color:#000!important;accent-color:auto!important;}#pCaptureSandbox{background:#fff!important;background-image:none!important;color:#000!important;box-shadow:none!important;text-shadow:none!important;}';
+    (clonedDoc.head || clonedDoc.documentElement).appendChild(resetSt);
+    const view = clonedDoc.defaultView || window;
+    const nodes = [clonedDoc.documentElement, clonedDoc.body, clonedEl, ...(clonedEl ? clonedEl.querySelectorAll('*') : [])].filter(Boolean);
+    for(const el of nodes){
+      const rawSt = el.getAttribute && el.getAttribute('style');
+      if(rawSt && UNSUP_COLOR_RE.test(rawSt)) el.setAttribute('style', replaceUnsupportedColors(rawSt));
+      if(el.hasAttribute){
+        for(const attr of ['fill','stroke','stop-color','color']){
+          const av = el.getAttribute(attr);
+          if(av && UNSUP_COLOR_RE.test(av)) el.setAttribute(attr, replaceUnsupportedColors(av));
+        }
+      }
+      let cs; try{ cs = view.getComputedStyle(el); }catch(_){ continue; }
+      for(const [jsProp, cssProp] of H2C_COLOR_PROPS){
+        const v = cs[jsProp];
+        if(v && UNSUP_COLOR_RE.test(v)) el.style.setProperty(cssProp, replaceUnsupportedColors(v), 'important');
+      }
+    }
+  }
+  function renderCleanCanvas(el, capScale){
+    return window.html2canvas(el, {
+      scale: capScale, useCORS: true, backgroundColor: '#ffffff', logging: false,
+      onclone: (clonedDoc, clonedEl) => sanitizeClonedDomForH2c(clonedDoc, clonedEl)
+    });
+  }
+
   pDownload.addEventListener('click', async () => {
     if(PS.busy || !PS.kind) return;
     setBusy(true); setBar(0.05);
@@ -4561,7 +4659,7 @@ initCase();
           const pClone = p.cloneNode(true); pClone.style.boxShadow = 'none'; pClone.style.margin = '0';
           cloneWrap.appendChild(pClone); document.body.appendChild(cloneWrap);
           await waitImages(pClone);
-          const canvas = await window.html2canvas(pClone, { scale: capScale, useCORS:true, backgroundColor:'#ffffff', logging:false });
+          const canvas = await renderCleanCanvas(pClone, capScale);
           document.body.removeChild(cloneWrap);
 
           const imgData = useJpeg ? canvas.toDataURL('image/jpeg', 0.95) : canvas.toDataURL('image/png');
@@ -4595,7 +4693,7 @@ initCase();
           const nominalPagePx = rect.width * (pageH / pageW);
 
           if(sec.scrollHeight <= nominalPagePx * 1.05){
-            const canvas = await window.html2canvas(sec, { scale, useCORS:true, backgroundColor:'#ffffff', logging:false });
+            const canvas = await renderCleanCanvas(sec, scale);
             const fitRatio = Math.min(pageW / canvas.width, pageH / canvas.height);
             const drawW = canvas.width * fitRatio, drawH = canvas.height * fitRatio, drawX = (pageW - drawW) / 2;
             if(!pdf) pdf = new jsPDF({ orientation: orient, unit:'mm', format:[pageW, pageH], compress:true });
@@ -4604,7 +4702,7 @@ initCase();
             canvas.width = canvas.height = 0; pageCounter++;
           } else {
             const cs = getComputedStyle(sec), padTopPx = parseFloat(cs.paddingTop) || 56, padBotPx = parseFloat(cs.paddingBottom) || 56;
-            const fullCanvas = await window.html2canvas(sec, { scale, useCORS:true, backgroundColor:'#ffffff', logging:false });
+            const fullCanvas = await renderCleanCanvas(sec, scale);
             let curY = 0, totalH = sec.scrollHeight, firstSlice = true;
             while(curY < totalH - 4){
               const usablePx = firstSlice ? nominalPagePx - padBotPx : nominalPagePx - padTopPx - padBotPx;
