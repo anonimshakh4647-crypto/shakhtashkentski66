@@ -597,12 +597,27 @@ function encodeColorBlock(px,out,o,allowAlpha){ // px: Uint8Array(64) RGBA of th
   }
   out[o]=c0&255;out[o+1]=c0>>8;out[o+2]=c1&255;out[o+3]=c1>>8;out[o+4]=bits&255;out[o+5]=(bits>>>8)&255;out[o+6]=(bits>>>16)&255;out[o+7]=(bits>>>24)&255;
 }
-function encodeDXT(rgba,w,h,kind){ // kind 1 (DXT1) or 3 (DXT3)
+function encodeBC4Alpha(blk,out,o){
+  let a0=0,a1=255;for(let i=0;i<16;i++){const a=blk[i*4+3];if(a>a0)a0=a;if(a<a1)a1=a;}
+  out[o]=a0;out[o+1]=a1;
+  if(a0===a1){for(let i=2;i<8;i++)out[o+i]=0;return;}
+  const al=[a0,a1];for(let i=1;i<7;i++)al.push(((7-i)*a0+i*a1)/7|0);
+  let lo=0,hi=0;
+  for(let i=0;i<16;i++){
+    const a=blk[i*4+3];let best=0,bd=256;
+    for(let k=0;k<8;k++){const d=Math.abs(a-al[k]);if(d<bd){bd=d;best=k;}}
+    if(i<8)lo|=best<<(i*3);else hi|=best<<((i-8)*3);
+  }
+  out[o+2]=lo&255;out[o+3]=(lo>>>8)&255;out[o+4]=(lo>>>16)&255;
+  out[o+5]=hi&255;out[o+6]=(hi>>>8)&255;out[o+7]=(hi>>>16)&255;
+}
+function encodeDXT(rgba,w,h,kind){ // kind 1 (DXT1), 3 (DXT3), or 5 (DXT5)
   const bw=Math.max(1,(w+3)>>2),bh=Math.max(1,(h+3)>>2),bs=kind===1?8:16,out=new Uint8Array(bw*bh*bs),blk=new Uint8Array(64);
   for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){
     for(let y=0;y<4;y++)for(let x=0;x<4;x++){const sx=Math.min(w-1,bx*4+x),sy=Math.min(h-1,by*4+y),s=(sy*w+sx)*4,d=(y*4+x)*4;blk[d]=rgba[s];blk[d+1]=rgba[s+1];blk[d+2]=rgba[s+2];blk[d+3]=rgba[s+3];}
     const o=(by*bw+bx)*bs;
-    if(kind===3){for(let i=0;i<8;i++){const a0=blk[(i*2)*4+3]>>4,a1=blk[(i*2+1)*4+3]>>4;out[o+i]=a0|(a1<<4);}encodeColorBlock(blk,out,o+8,false);}
+    if(kind===5){encodeBC4Alpha(blk,out,o);encodeColorBlock(blk,out,o+8,false);}
+    else if(kind===3){for(let i=0;i<8;i++){const a0=blk[(i*2)*4+3]>>4,a1=blk[(i*2+1)*4+3]>>4;out[o+i]=a0|(a1<<4);}encodeColorBlock(blk,out,o+8,false);}
     else encodeColorBlock(blk,out,o,true);
   }
   return out;
@@ -22199,12 +22214,12 @@ class BB{constructor(){this.mn=[1e30,1e30,1e30];this.mx=[-1e30,-1e30,-1e30];this
 
 /* ---------- SA tomoni: DFF tahlili ---------- */
 const SA_PART=[ // [regex (freym nomi), GTA V suyagi]
-  [/^(door_lf_dummy|door_dside_f)$/i,'door_dside_f'],[/^(door_rf_dummy|door_pside_f)$/i,'door_pside_f'],
-  [/^(door_lr_dummy|door_lb_dummy|door_dside_r)$/i,'door_dside_r'],[/^(door_rr_dummy|door_rb_dummy|door_pside_r)$/i,'door_pside_r'],
-  [/^(bonnet_dummy|bonnet)$/i,'bonnet'],[/^(boot_dummy|boot)$/i,'boot'],
-  [/^(bump_front_dummy|bumper_f)$/i,'bumper_f'],[/^(bump_rear_dummy|bumper_r)$/i,'bumper_r'],
-  [/^(windscreen_dummy|windscreen)$/i,'windscreen'],
-  [/^(steer|steering|steeringwheel|steering_wheel|steer_wheel|wheel_steer|rul|rul_ok|rul_dummy)$/i,'steeringwheel']];
+  [/^(door_lf_dummy|door_lf_ok|door_dside_f(_ok)?)$/i,'door_dside_f'],[/^(door_rf_dummy|door_rf_ok|door_pside_f(_ok)?)$/i,'door_pside_f'],
+  [/^(door_lr_dummy|door_lb_dummy|door_lr_ok|door_lb_ok|door_dside_r(_ok)?)$/i,'door_dside_r'],[/^(door_rr_dummy|door_rb_dummy|door_rr_ok|door_rb_ok|door_pside_r(_ok)?)$/i,'door_pside_r'],
+  [/^(bonnet_dummy|bonnet|bonnet_ok|bonnet_l0)$/i,'bonnet'],[/^(boot_dummy|boot|boot_ok|boot_l0)$/i,'boot'],
+  [/^(bump_front_dummy|bump_front_ok|bumper_f(_ok)?)$/i,'bumper_f'],[/^(bump_rear_dummy|bump_rear_ok|bumper_r(_ok)?)$/i,'bumper_r'],
+  [/^(windscreen_dummy|windscreen|windscreen_ok)$/i,'windscreen'],
+  [/^(steer|steering|steeringwheel|steering[_ ]wheel|steer[_ ]wheel|wheel[_ ]steer|volante|rul)([_ ]?(ok|dummy|hi|l0))?$/i,'steeringwheel']];
 const SA_WHEEL=[[/^(wheel_lf_dummy|wheel_lf)$/i,'wheel_lf'],[/^(wheel_rf_dummy|wheel_rf)$/i,'wheel_rf'],[/^(wheel_lb_dummy|wheel_lr_dummy|wheel_lr)$/i,'wheel_lr'],[/^(wheel_rb_dummy|wheel_rr_dummy|wheel_rr)$/i,'wheel_rr']];
 /* Chiroqlar. SA: material rangi = chiroq turi (o'yin + IVF kodlari, IT SHAKH burilish rangi).
  * GTA 5: vehicle_lightsemissive geometriyasining vertex rangi ALFA kanali = chiroq ID (ZModeler3 / Sollumz jadvali; donor felon ham shunday):
@@ -22273,9 +22288,11 @@ function donorScan(rb){
   const shN=rb.u16(sg+0x18),shP=rb.ptr(sg+0x10),shaders=[];
   for(let i=0;i<shN;i++){const s=rb.ptr(shP+i*8);if(!s)continue;const pp=rb.ptr(s),cnt=rb.u8(s+0x10),psz=rb.u16(s+0x14),pdsz=rb.u16(s+0x16);
     const nh=rb.u32(s+8),name=shaderName(nh,rb.u32(s+0x18));
-    const tex=[];let dOff=0;const types=[];for(let k=0;k<cnt;k++){types.push(rb.u8(pp+k*16));}
-    const hp=pp+psz;for(let k=0;k<cnt;k++)if(types[k]===0){const tp=rb.ptr(pp+k*16+8);tex.push({k,hash:rb.u32(hp+k*4),tp,name:tp?rb.str(rb.ptr(tp+0x28)):''});}
-    shaders.push({i,a:s,pp,cnt,psz,pdsz,nh,fh:rb.u32(s+0x18),name,types,tex});}
+    const tex=[];let diffCol=null;const types=[];for(let k=0;k<cnt;k++){types.push(rb.u8(pp+k*16));}
+    const hp=pp+psz;for(let k=0;k<cnt;k++){const h=rb.u32(hp+k*4),tp=rb.ptr(pp+k*16+8);
+      if(types[k]===0)tex.push({k,hash:h,tp,name:tp?rb.str(rb.ptr(tp+0x28)):''});
+      else if(h===0x185f047c&&tp&&types[k]>=1)diffCol=[rb.f32(tp),rb.f32(tp+4),rb.f32(tp+8)];}
+    shaders.push({i,a:s,pp,cnt,psz,pdsz,nh,fh:rb.u32(s+0x18),name,types,tex,diffCol});}
   const lods=[0x50,0x58,0x60,0x68].map(o=>rb.ptr(drw+o));
   const pg=rb.ptr(frag+0xF0),lod=pg?rb.ptr(pg+0x10):0;
   const kids=[];
@@ -22309,8 +22326,9 @@ function freeModel(rb,heap,m,seen){
 function pickShaders(D,decls){
   const by=re=>D.shaders.filter(s=>re.test(s.name));
   const used=s=>decls.main.has(s.i)||decls.wheel.has(s.i);
-  const best=(list,pref)=>{if(!list.length)return null;const u=list.filter(used);const pool=u.length?u:list;if(pref){const p=pool.find(s=>pref.test(s.name));if(p)return p;}return pool[0];};
-  const P={paint:best(by(/^vehicle_paint/),/paint1$/),glass:best(by(/vehglass/),/vehglass$/),light:best(by(/lightsemissive/),/lightsemissive$/),
+  const bright=s=>!s.diffCol||(s.diffCol[0]+s.diffCol[1]+s.diffCol[2])>=2.4;
+  const best=(list,pref,needBright)=>{if(!list.length)return null;const u=list.filter(used);let pool=u.length?u:list;if(needBright){const b=pool.filter(bright);if(b.length)pool=b;}if(pref){const p=pool.find(s=>pref.test(s.name));if(p)return p;}return pool[0];};
+  const P={paint:best(by(/^vehicle_paint/),/paint1$/),glass:best(by(/vehglass/),/vehglass$/,true),light:best(by(/lightsemissive/),/lightsemissive$/,true),
     tire:best(by(/^vehicle_tire/)),spec:best(by(/^spec$|^normal_spec$|^vehicle_mesh$|^vehicle_generic$|^default/),/^spec$/)};
   if(!P.spec)P.spec=best(D.shaders.filter(s=>!/paint|glass|light|tire|emissive|blurred/.test(s.name)))||D.shaders[0];
   for(const k of['paint','glass','light','tire'])if(!P[k])P[k]=P.spec;
@@ -22320,19 +22338,19 @@ const COMP_SIZE=[0,4,4,8,0,8,12,16,4,4,4,0,0,0,0,0];
 function declStride(flags,types){let s=0;for(let k=0;k<16;k++)if((flags>>k)&1){const ty=((k<8?types[0]:types[1])>>>((k&7)*4))&0xF;s+=COMP_SIZE[ty];}return s;}
 
 /* ---------- teksturalar (YTD) ---------- */
-function solidTex(rgb,a){const w=8,h=8,px=new Uint8Array(w*h*4);for(let i=0;i<w*h;i++){px[i*4]=rgb[0];px[i*4+1]=rgb[1];px[i*4+2]=rgb[2];px[i*4+3]=a==null?255:a;}return{w,h,rgba:px};}
+function solidTex(rgb,a){const s=(a!=null&&a<255)?16:8,px=new Uint8Array(s*s*4);for(let i=0;i<s*s;i++){px[i*4]=rgb[0];px[i*4+1]=rgb[1];px[i*4+2]=rgb[2];px[i*4+3]=a==null?255:a;}return{w:s,h:s,rgba:px};}
 const hex2=v=>v.toString(16).padStart(2,'0');
 function texEncode(t,usage){
   let{w,h,rgba}=t;
   const p2=n=>{let p=4;while(p<n&&p<2048)p*=2;return p;};
   const W=Math.min(2048,G.pow2near?Math.max(4,G.pow2near(w)):p2(w)),H=Math.min(2048,G.pow2near?Math.max(4,G.pow2near(h)):p2(h));
   if(W!==w||H!==h){rgba=G.resize(rgba,w,h,W,H);w=W;h=H;}
-  const small=w*h<=64;
-  if(small){ // A8R8G8B8, bitta daraja
+  const alpha=G.hasAlpha(rgba),small=w*h<=64&&!alpha;
+  if(small){ // A8R8G8B8, bitta daraja (faqat shaffof bo'lmagan kichik ranglar)
     const d=new Uint8Array(w*h*4);for(let i=0;i<w*h;i++){d[i*4]=rgba[i*4+2];d[i*4+1]=rgba[i*4+1];d[i*4+2]=rgba[i*4];d[i*4+3]=rgba[i*4+3];}
     return{w,h,fmt:21,levels:1,stride:w*4,data:d,usage};
   }
-  const alpha=G.hasAlpha(rgba),kind=alpha?3:1,fmt=alpha?0x33545844:0x31545844;
+  const kind=alpha?5:1,fmt=alpha?0x35545844:0x31545844;
   const mips=G.makeMips(rgba,w,h,16).filter(l=>l.w>=4&&l.h>=4);
   const parts=mips.map(l=>G.encodeDXT(l.rgba,l.w,l.h,kind));
   return{w,h,fmt,levels:parts.length,stride:alpha?w:w/2,data:G.cat(parts),usage,alpha};
@@ -22362,10 +22380,10 @@ async function buildYtd(texs){ // texs: [{name, enc}]
   sysBuf[PI-SYS+8]=sp.pages.length;sysBuf[PI-SYS+9]=gp.pages.length;
   list.forEach((t,i)=>{
     w32(HASH+i*4,t.hash);wp(PTRS+i*8,TX(i));
-    const a=TX(i),e=t.enc,argb=e.fmt===21,phys=al(e.data.length,4096);
+    const a=TX(i),e=t.enc,argb=e.fmt===21,use0=argb||e.fmt===0x35545844,phys=al(e.data.length,4096);
     if(phys>=0x1000000)throw new Error('Tekstura juda katta: '+t.name);
     // +0x40: fizik hajm (4 KB) | turi — 0 bo'lsa o'yin ERR_SYS_INVALIDRESOURCE_5 beradi
-    w32(a,0xB6F0EE97);w32(a+4,argb?0:1);wp(a+0x28,NM(i));w32(a+0x30,0x00800001);w32(a+0x40,(phys|(argb?0x20000001:0))>>>0);
+    w32(a,0xB6F0EE97);w32(a+4,use0?0:1);wp(a+0x28,NM(i));w32(a+0x30,0x00800001);w32(a+0x40,(phys|(use0?0x20000001:0))>>>0);
     w16(a+0x50,e.w);w16(a+0x52,e.h);w16(a+0x54,1);w16(a+0x56,e.stride);w32(a+0x58,e.fmt);sysBuf[a-SYS+0x5D]=e.levels;
     const go=gp.off[i];gfxBuf.set(e.data,go);wp(a+0x70,GFX+go);
     for(let k=0;k<t.name.length;k++)sysBuf[NM(i)-SYS+k]=t.name.charCodeAt(k)&127;
@@ -22452,6 +22470,7 @@ async function convert(opt){
   let hasBrake=false;for(const m of SA.meshes)for(const mt of(m.g.materials||[])){const c=mt.color||[];if(LIGHT_ROLE.some(([rgb,r])=>r==='brake'&&eqc(c,rgb)))hasBrake=true;}
   const tailAs=!hasBrake&&opt.tailAs==='brake'?'brake':'tail';
   const lightUse={},lightTri={};
+  const glassAlphaOut=a=>Math.min(155,Math.max(96,Math.round(a*0.88)));
   function addMesh(m,targetBone,isWheel,xf,rotN){
     const g=m.g,nV=g.nV,P=g.pos,N=g.nrm,UV=g.uvs&&g.uvs[0],UV2=g.uvs&&g.uvs[1],mats=g.materials||[];
     // normal yo'q bo'lsa -- hisoblash
@@ -22460,6 +22479,18 @@ async function convert(opt){
     for(let i=0;i<nV;i++){const x=P[i*3],y=P[i*3+1],z=P[i*3+2];let p=[x*r[0]+y*r[3]+z*r[6]+tp[0],x*r[1]+y*r[4]+z*r[7]+tp[1],x*r[2]+y*r[5]+z*r[8]+tp[2]];
       const a=NN[i*3],b=NN[i*3+1],c=NN[i*3+2];let n=[a*r[0]+b*r[3]+c*r[6],a*r[1]+b*r[4]+c*r[7],a*r[2]+b*r[5]+c*r[8]];
       if(xf){p=xf(p);if(rotN)n=[-n[0],-n[1],n[2]];}const l=Math.hypot(n[0],n[1],n[2])||1;WP[i*3]=p[0];WP[i*3+1]=p[1];WP[i*3+2]=p[2];WN[i*3]=n[0]/l;WN[i*3+1]=n[1]/l;WN[i*3+2]=n[2]/l;}
+    // shaffof bo'lmagan SA oynalari (windscreen_ok, winds, eshik ustki qora oynasi) -> shaffof shisha qilib ajratamiz
+    const isWinFrame=/^(windscreen|windshield|winds|okn[ao]|steklo|glass)(_ok|_dam|_l0|_hi)?$/i.test(m.name||'');
+    const isDoor=!isWheel&&/^door_/.test(targetBone)&&!mats.some(mt=>(mt.color?mt.color[3]:255)<250);
+    let doorBeltZ=1e9,doorHalfX=1e9;
+    if(isDoor){
+      let paintZ=-1e9,allMinZ=1e9,allMaxZ=-1e9;const bodyV=new Uint8Array(mats.length);
+      mats.forEach((mt,i)=>{const c=mt.color||[255,255,255,255],tx=(mt.tex||'').toLowerCase();if((eqc(c,[60,255,0])||eqc(c,[255,0,175])||(mt.textured&&tx&&!/carbon|mirror|zerkal/i.test(tx))))bodyV[i]=1;});
+      for(let t=0;t<g.nTri;t++){const mi=g.tris[t*4+3];for(let k=0;k<3;k++){const z=WP[g.tris[t*4+k]*3+2];if(z<allMinZ)allMinZ=z;if(z>allMaxZ)allMaxZ=z;if(bodyV[mi]&&z>paintZ)paintZ=z;}}
+      doorBeltZ=(paintZ>-1e8?paintZ:allMinZ+0.68*(allMaxZ-allMinZ))-0.035;
+      let bx=0;for(let t=0;t<g.nTri;t++)if(bodyV[g.tris[t*4+3]])for(let k=0;k<3;k++){const v=g.tris[t*4+k];if(WP[v*3+2]<doorBeltZ-0.05)bx=Math.max(bx,Math.abs(WP[v*3]));}
+      if(bx>0.3)doorHalfX=bx+0.03;
+    }
     const wp=i=>[WP[i*3],WP[i*3+1],WP[i*3+2]];
     const remap=new Map();let lastKey=null,lastG=null,lastRm=null;
     const bbAdd=(bb,i)=>{const x=WP[i*3],y=WP[i*3+1],z=WP[i*3+2];if(x<bb.mn[0])bb.mn[0]=x;if(y<bb.mn[1])bb.mn[1]=y;if(z<bb.mn[2])bb.mn[2]=z;if(x>bb.mx[0])bb.mx[0]=x;if(y>bb.mx[1])bb.mx[1]=y;if(z>bb.mx[2])bb.mx[2]=z;bb.n++;};
@@ -22467,9 +22498,17 @@ async function convert(opt){
     for(let t=0;t<g.nTri;t++){
       const a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2],mi=g.tris[t*4+3],mt=mats[mi]||{color:[255,255,255,255],tex:''};
       if(a===b||b===c||a===c)continue;
-      let mk=null;
-      if(!isWheel){mk=matKind(mt,false);if(mk.kind!=='light')mk=null;}
-      let lkey='';
+      const mc=mt.color||[255,255,255,255];
+      let mk=null,bunkerGlass=false;
+      if(!isWheel){
+        mk=matKind(mt,false);
+        if(mk.kind==='spec'&&!mt.tex&&mc[3]>=250&&Math.max(mc[0],mc[1],mc[2])<=45){
+          if(isWinFrame)bunkerGlass=true;
+          else if(isDoor&&mt.fx){const cz=(WP[a*3+2]+WP[b*3+2]+WP[c*3+2])/3,cx=(WP[a*3]+WP[b*3]+WP[c*3])/3;if(cz>doorBeltZ&&Math.abs(cx)<=doorHalfX)bunkerGlass=true;}
+        }
+        if(mk.kind!=='light')mk=null;
+      }
+      let lkey=bunkerGlass?'|G':'';
       if(mk){ // chiroq: tomon -- uchburchak markazi (rang kodi xato bo'lsa ham), markazdagisi -- rang bo'yicha; ID -- GTA 5 jadvali
         const cx=(WP[a*3]+WP[b*3]+WP[c*3])/3,cy=(WP[a*3+1]+WP[b*3+1]+WP[c*3+1])/3;
         const side=cx<-0.02?'l':cx>0.02?'r':(mk.side||'l'),front=cy>=midY;
@@ -22482,14 +22521,16 @@ async function convert(opt){
         const tgt=lightTarget(role,side,front),slot=role==='fog'?'fog_'+side:tgt;lkey=tgt+'|'+role+'|'+slot;}
       const mkey=mi+'|'+lkey;
       let mi_=matInfo.get(mkey);
-      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=mk2.kind,lid=0,role='',slot='';
+      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=bunkerGlass?'glass':mk2.kind,lid=0,role='',slot='';
         if(mk){const [tgt,r,sl]=lkey.split('|');role=r;slot=sl;lid=LIGHT_ID[tgt]||0;
           // harakatlanuvchi qismdagi chiroq (bagaj, bamper, eshik) o'sha qism bilan yuradi; aks holda chiroq suyagi (bo'lsa)
           if(targetBone==='chassis'||!D.byName[targetBone])bone=D.byName[tgt]?tgt:targetBone;}
-        const tex=(mt.textured&&mt.tex)?mt.tex.toLowerCase():'';const tint=(kind==='paint'||kind==='light')?null:tintOf(mt.color||[255,255,255]);
+        const tex=(mt.textured&&mt.tex)?mt.tex.toLowerCase():'';const tint=(kind==='paint'||kind==='light')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
         const shiny=kind==='spec'&&(!!mt.fx||/chrom|hrom|krom|metal|mirror|zerkal/i.test(tex));
-        const key=(isWheel?'W':'M')+'|'+bone+'|'+kind+'|'+tex+'|'+(tint?tint.join(','):'')+(shiny?'|S':'')+(kind==='light'?'|L'+lid+'|'+role:'');
-        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,alpha:(mt.color&&mt.color[3])||255,lid,role});
+        const wFx=isWheel&&!!mt.fx;
+        const alRaw=bunkerGlass?150:(mc[3]!=null?mc[3]:255);
+        const key=(isWheel?'W':'M')+'|'+bone+'|'+kind+'|'+tex+'|'+(tint?tint.join(','):'')+(shiny?'|S':'')+(wFx?'|F':'')+(kind==='glass'?'|A'+alRaw:'')+(kind==='light'?'|L'+lid+'|'+role:'');
+        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,wFx,alpha:alRaw,lid,role});
         let rm=remap.get(key);if(!rm){rm=new Int32Array(nV).fill(-1);remap.set(key,rm);}
         mi_={gr,rm,bone,light:mk?slot:null,lid};matInfo.set(mkey,mi_);}
       const gr=mi_.gr,rm=mi_.rm,bone=mi_.bone;
@@ -22638,12 +22679,13 @@ async function convert(opt){
   const W_=()=>addT('itv_white',solidTex([255,255,255]),20),SPEC=()=>addT('itv_spec',solidTex([96,96,96]),23),NRM=()=>addT('itv_nrm',solidTex([128,128,255]),22),BLK=()=>addT('itv_black',solidTex([0,0,0]),20);
   const missing=new Set();
   const texFor=(gr)=>{
+    const glA=gr.kind==='glass'?glassAlphaOut(gr.alpha):255;
     if(gr.tex){const t=getTex(gr.tex);
-      if(t&&t.rgba){if(!gr.tint)return addT(gr.tex,t,20);
-        const nm=(gr.tex+'_t'+gr.tint.map(hex2).join('')).slice(0,60);if(!tex.has(nm)){const px=new Uint8Array(t.rgba);for(let i=0;i<px.length;i+=4){px[i]=px[i]*gr.tint[0]/255;px[i+1]=px[i+1]*gr.tint[1]/255;px[i+2]=px[i+2]*gr.tint[2]/255;}addT(nm,{w:t.w,h:t.h,rgba:px},20);}return nm;}
+      if(t&&t.rgba){if(!gr.tint&&glA>=255)return addT(gr.tex,t,20);
+        const nm=(gr.tex+(gr.tint?'_t'+gr.tint.map(hex2).join(''):'')+(glA<255?'_a'+hex2(glA):'')).slice(0,60);if(!tex.has(nm)){const px=new Uint8Array(t.rgba);for(let i=0;i<px.length;i+=4){if(gr.tint){px[i]=px[i]*gr.tint[0]/255;px[i+1]=px[i+1]*gr.tint[1]/255;px[i+2]=px[i+2]*gr.tint[2]/255;}if(glA<255)px[i+3]=Math.round(px[i+3]*glA/255);}addT(nm,{w:t.w,h:t.h,rgba:px},20);}return nm;}
       missing.add(gr.tex);}
-    if(gr.tint&&gr.kind!=='paint'&&gr.kind!=='light'){const nm='itv_c'+gr.tint.map(hex2).join('');return addT(nm,solidTex(gr.tint,gr.kind==='glass'?Math.max(30,gr.alpha):255),20);}
-    if(gr.kind==='glass')return addT('itv_glass',solidTex([40,44,48],Math.max(40,gr.alpha)),20);
+    if(gr.tint&&gr.kind!=='paint'&&gr.kind!=='light'){const nm='itv_c'+gr.tint.map(hex2).join('')+(glA<255?'a'+hex2(glA):'');return addT(nm,solidTex(gr.tint,glA),20);}
+    if(gr.kind==='glass')return addT('itv_glass_a'+hex2(glA),solidTex([40,44,48],glA),20);
     if(gr.kind==='light'){const c=LIGHT_RGB[gr.role]||[255,255,255];return addT('itv_l'+c.map(hex2).join(''),solidTex(c),20);}
     return W_();
   };
@@ -22655,7 +22697,7 @@ async function convert(opt){
   // har shader parametri uchun ALOHIDA tekstura obyekti (bitta obyektni bir nechta parametr ko'rsatsa o'yin uni ikki marta
   // joylashtiradi -> ERR_SYS_INVALIDRESOURCE_5). texRefs -- faqat hisob uchun (nom -> obyektlar soni).
   const texRef=name=>{const a=heap.alloc(0x50+al(name.length+1,16),16);rb.bytes(a,0x50).set(TXEX_TPL);const np=a+0x50;rb.zero(np,al(name.length+1,16));for(let k=0;k<name.length;k++)rb.w8(np+k,name.charCodeAt(k)&127);rb.wp(a+0x28,np);texRefs.set(name,(texRefs.get(name)||0)+1);return a;};
-  const HD=SHN('diffusesampler'),HS=SHN('specsampler'),HB=SHN('bumpsampler');
+  const HD=SHN('diffusesampler'),HS=SHN('specsampler'),HB=SHN('bumpsampler'),HDIRT=SHN('dirtsampler'),HEMISS=SHN('emissivemultiplier');
   const getDonorTex=opt.getDonorTex||null,avgCache=new Map();
   const donorAvg=name=>{if(!getDonorTex)return null;const k=name.toLowerCase();if(avgCache.has(k))return avgCache.get(k);let r=null;
     try{const t=getDonorTex(name);if(t&&t.rgba){const px=t.rgba,st=Math.max(4,Math.floor(px.length/4/4096))*4;let a=[0,0,0],n=0;for(let i=0;i<px.length;i+=st){a[0]+=px[i];a[1]+=px[i+1];a[2]+=px[i+2];n++;}if(n)r=a.map(v=>Math.round(v/n));}}catch(e){}
@@ -22663,26 +22705,34 @@ async function convert(opt){
   const solidN=(rgb,usage)=>addT('itv_s'+rgb.map(hex2).join(''),solidTex(rgb),usage);
   function auxTex(gr,h,oldName){ // diffuz bo'lmagan donor teksturasi o'rniga
     if(h===HB)return NRM();
-    const isSpec=h===HS,dirt=/dirt|mud/i.test(oldName);
+    const isSpec=h===HS,dirt=h===HDIRT||/dirt|mud/i.test(oldName);
+    if(gr.kind==='glass'){
+      if(dirt)return'vehicle_generic_glassdirt';
+      if(isSpec)return'vehicle_generic_smallspecmap';
+    }
     if(dirt)return BLK();
     const av=gr.kind==='spec'?null:donorAvg(oldName); // oddiy qismlar uchun donor 'spec' teksturasi materialga xos -- olinmaydi
     if(isSpec){
+      if(gr.kind==='tire'){
+        if(gr.tex&&!/chrom|hrom|krom|metal|alloy|rim|disk|spoke/i.test(gr.tex))return solidN([32,32,32],23);
+        if(gr.wFx||(gr.tint&&Math.min(...gr.tint)>=96))return solidN([140,140,140],23);
+        return solidN([56,56,56],23);}
+      if(gr.kind==='glass')return solidN([165,165,165],23);
       if(gr.shiny)return solidN([235,235,235],23);
       if(av)return solidN(av,23);
-      if(gr.kind==='paint'||gr.kind==='glass'||gr.kind==='light')return solidN([255,255,255],23);
-      if(gr.kind==='tire')return solidN([110,110,110],23);
+      if(gr.kind==='paint'||gr.kind==='light')return solidN([255,255,255],23);
       return SPEC();}
     if(av)return solidN(av,20);
     return W_();
   }
   function shaderFor(gr){
-    const diff=texFor(gr),src=PS[gr.kind]||PS.spec,key=src.i+'|'+diff+'|'+(gr.shiny?1:0)+'|'+gr.kind;
+    const diff=texFor(gr),src=PS[gr.kind]||PS.spec,key=src.i+'|'+diff+'|'+(gr.shiny?1:0)+'|'+(gr.wFx?1:0)+'|'+gr.kind;
     if(shKey.has(key))return shKey.get(key);
     const s=heap.alloc(0x30,16);rb.bytes(s,0x30).set(rb.bytes(src.a,0x30));
     const pp=heap.alloc(al(src.pdsz,16),16);rb.bytes(pp,src.pdsz).set(rb.bytes(src.pp,src.pdsz));rb.wp(s,pp);
-    for(let k=0;k<src.cnt;k++){const ty=src.types[k],o=pp+k*16+8,old=rb.ptr(src.pp+k*16+8);
-      if(ty!==0){if(old)rb.wp(o,old-src.pp+pp);continue;}
-      const h=rb.u32(src.pp+src.psz+k*4),oldName=old?rb.str(rb.ptr(old+0x28)):'';
+    for(let k=0;k<src.cnt;k++){const ty=src.types[k],o=pp+k*16+8,old=rb.ptr(src.pp+k*16+8),h=rb.u32(src.pp+src.psz+k*4);
+      if(ty!==0){if(old){const np=old-src.pp+pp;rb.wp(o,np);if(gr.kind==='light'&&h===HEMISS&&ty===1)rb.wf(np,6.5);}continue;}
+      const oldName=old?rb.str(rb.ptr(old+0x28)):'';
       let nm=null;
       if(h===HD)nm=diff;else if(!old)nm=null;else if(keepShared(oldName))nm=oldName;
       else nm=auxTex(gr,h,oldName);
@@ -22729,7 +22779,7 @@ async function convert(opt){
             else if(k===2){vbuf[o+2]=bone;}
             else if(k===3){if(ty===6){vdv.setFloat32(o,n[0],true);vdv.setFloat32(o+4,n[1],true);vdv.setFloat32(o+8,n[2],true);}}
             else if(k===4||k===5){vbuf[o]=vbuf[o+1]=vbuf[o+2]=vbuf[o+3]=255;if(k===4&&gr.lid)vbuf[o+3]=gr.lid;}
-            else if(k>=6&&k<=13){const q=k===7?uv2:uv;if(ty===5){vdv.setFloat32(o,q[0],true);vdv.setFloat32(o+4,q[1],true);}else if(ty===1){vdv.setUint16(o,toHalf(q[0]),true);vdv.setUint16(o+2,toHalf(q[1]),true);}}
+            else if(k>=6&&k<=13){const q=((k===7||k===8)&&gr.kind==='glass'||k===8&&gr.kind==='light')?[0,0]:(k===7?uv2:uv);if(ty===5){vdv.setFloat32(o,q[0],true);vdv.setFloat32(o+4,q[1],true);}else if(ty===1){vdv.setUint16(o,toHalf(q[0]),true);vdv.setUint16(o+2,toHalf(q[1]),true);}}
             else if(k===14){let tg=TG?[TG[i*3],TG[i*3+1],TG[i*3+2]]:[1,0,0];const d=v3d(tg,n);tg=v3s(tg,[n[0]*d,n[1]*d,n[2]*d]);let l=v3l(tg);if(l<1e-8){tg=Math.abs(n[0])<0.9?v3x(n,[1,0,0]):v3x(n,[0,1,0]);l=v3l(tg)||1;}
               if(ty===7){vdv.setFloat32(o,tg[0]/l,true);vdv.setFloat32(o+4,tg[1]/l,true);vdv.setFloat32(o+8,tg[2]/l,true);vdv.setFloat32(o+12,1,true);}}
             else if(k===15){let tg=TG?[TG[i*3],TG[i*3+1],TG[i*3+2]]:[1,0,0];const bn=v3x(n,tg),l=v3l(bn)||1;if(ty===7){vdv.setFloat32(o,bn[0]/l,true);vdv.setFloat32(o+4,bn[1]/l,true);vdv.setFloat32(o+8,bn[2]/l,true);vdv.setFloat32(o+12,1,true);}}
@@ -23103,7 +23153,7 @@ ${[[0,0,0,156],[111,111,0,156],[4,4,111,156],[27,27,0,156],[64,64,0,156]].map(co
           </Item>
         </Probabilities>
       </plateProbabilities>
-      <lightSettings value="1" />
+      <lightSettings value="0" />
       <sirenSettings value="0" />
     </Item>
   </variationData>
@@ -32782,7 +32832,7 @@ function paneV5(p){
     'Natija ikki xil olinadi: <b>dlc.rpf</b> — o‘yinga <b>yangi mashina</b> (addon) bo‘lib qo‘shiladi; yoki <b>ZIP</b> — o‘yindagi <b>felon</b> o‘rniga (felon.yft, felon_hi.yft, felon.ytd). Kuzov, eshiklar, kapot, bagaj, bamperlar, g‘ildiraklar, shisha, chiroqlar va rul o‘z joyiga qo‘yiladi; kolliziya mashina shakliga moslanadi; teksturalar yangi <code>.ytd</code> ga yoziladi.'}));
   if(!L.sa.length){
     const miss=['SA mashina (.dff + .txd)'];
-    p.appendChild(el('div',{class:'card',id:'v5Need'},[el('div',{html:'<b>Yetishmayapti:</b> '+miss.join(', ')}),el('div',{class:'row'},[el('button',{class:'btn pri',type:'button',onclick:()=>$('#fileIn').click()},['📂 Fayl qo‘shish'])])]));
+    p.appendChild(el('div',{class:'card',id:'v5Need'},[el('div',{html:'<b>Yetishmayapti:</b> '+miss.join(', ')}),el('div',{class:'row',style:'gap:6px;flex-wrap:wrap'},[el('button',{class:'btn pri',type:'button',onclick:()=>$('#fileIn').click()},['📂 Fayl qo‘shish']),el('button',{class:'btn',type:'button',onclick:()=>$('#dirIn').click()},['📁 Papka tanlash'])])]));
     return;
   }
   const sel=(label,id,list,cur,on)=>{const s=el('select',{id},list.map(i=>el('option',{value:i,text:S.items[i].file,selected:i===cur})));s.addEventListener('change',()=>{on(+s.value);V.res=null;V.err='';renderPane();});return el('div',{class:'row'},[el('label',{text:label}),s]);};
@@ -32874,10 +32924,11 @@ function paneV5(p){
      dlLine.textContent=bad?'—':G.SA2V.dlclistLine(n);dlCard.querySelectorAll('button').forEach(x=>x.disabled=bad);
      dirName.textContent=bad?'—':n;dirPath.textContent=bad?'—':'GTA V\\mods\\update\\x64\\dlcpacks\\'+n+'\\dlc.rpf';stepCard.querySelectorAll('button').forEach(x=>x.disabled=bad);
      if(V.dlFor!==n){V.dlInfo='';V.dlFor=n;}dlSt.innerHTML=V.dlInfo||'';dlSt.style.display=V.dlInfo?'':'none';
+     const bm=V.donor>=0?'bo‘sh/donor':(V.name||'felon');
      note.innerHTML='<b>3-qadam — o‘yinda chaqirish:</b> o‘yinni ishga tushiring, trainer (Menyoo, Simple Trainer va h.k.) da «Spawn vehicle by name» ga <b>'+esc5(n)+'</b> deb yozing.<br>'+
        '<b>Oldindan kerak:</b> OpenIV → «ASI Manager» da <b>ASI Loader</b> va <b>OpenIV.asi</b> o‘rnatilgan; <code>mods</code> papkasida <code>update\\update.rpf</code> nusxasi bor (OpenIV «Copy to mods folder»).<br>'+
        '<b>Yakuniy joylar:</b> <code>GTA V\\mods\\update\\x64\\dlcpacks\\'+esc5(n)+'\\dlc.rpf</code> va <code>GTA V\\mods\\update\\update.rpf → common → data → dlclist.xml</code> ichida <code>&lt;Item&gt;dlcpacks:/'+esc5(n)+'/&lt;/Item&gt;</code>.<br>'+
-       'Fizika (og‘irlik, motor, tezlik) va ovoz GTA 5 dagi felon’niki (handling.meta qo‘shilmaydi). Mashina chiqmasa: papka nomi, fayl nomi (dlc.rpf) va dlclist qatorini tekshiring.';};
+       'Fizika (og‘irlik, motor, tezlik) va ovoz: GTA 5 dagi <code>'+esc5(bm)+'</code> asosida (kerak bo‘lsa yuqoridan <i>schafter3</i>, <i>felon</i> kabi mos model tanlang). Mashina chiqmasa: papka nomi, fayl nomi (dlc.rpf) va dlclist qatorini tekshiring.';};
    i.addEventListener('input',()=>{V.addon=G.SA2V.addonName(i.value);if(i.value!==V.addon){const c=i.selectionStart;i.value=V.addon;try{i.setSelectionRange(c,c);}catch(e){}}upd();});
    p.appendChild(el('div',{class:'row'},[el('label',{text:'Addon nomi (spawn)'}),i]));
    p.appendChild(warn);
@@ -32913,15 +32964,17 @@ async function v5Run(){
   V.busy=false;setBusy(false);renderPane();
 }
 async function v5MakeAddon(n){ // yig'ish + o'z o'quvchimiz bilan tekshiruv (arxiv ochiladi, ichidagi fayllar aynan bir xil)
-  const V=S.v5,R=V.res;if(V._ad&&V._ad.n===n&&V._ad.res===R)return V._ad.A;
-  const A=await G.SA2V.buildAddon({name:n,yft:R.yft,ytd:R.ytd});
+  const V=S.v5,R=V.res,bm=V.donor>=0?'':(V.name||'felon');
+  if(V._ad&&V._ad.n===n&&V._ad.bm===bm&&V._ad.res===R)return V._ad.A;
+  const A=await G.SA2V.buildAddon({name:n,baseModel:bm,yft:R.yft,ytd:R.ytd});
   const L=await G.readRpf(G.memSrc(A.rpf),'',0),get=async p=>{const it=L.find(x=>x.path===p);return it?await it.get():null;};
   const same=(a,b)=>!!a&&a.length===b.length&&a.every((v,k)=>v===b[k]);
   const vp='x64/vehicles.rpf/';
-  if(L.length!==7||!same(await get(vp+n+'.yft'),R.yft)||!same(await get(vp+n+'_hi.yft'),R.yft)||!same(await get(vp+n+'.ytd'),R.ytd)||!(await get('common/data/vehicles.meta')))throw new Error('dlc.rpf tekshiruvdan o‘tmadi');
-  V._ad={n,res:R,A};return A;
+  if(L.length<7||!same(await get(vp+n+'.yft'),R.yft)||!same(await get(vp+n+'_hi.yft'),R.yft)||!same(await get(vp+n+'.ytd'),R.ytd)||!(await get('common/data/vehicles.meta')))throw new Error('dlc.rpf tekshiruvdan o‘tmadi');
+  V._ad={n,bm,res:R,A};return A;
 }
 function v5GuideTxt(n){
+  const bm=(S.v5&&S.v5.donor<0&&S.v5.name)?S.v5.name:'felon';
   return['GTA SA -> GTA 5 addon mashina (IT SHAKH)','',
     'Spawn nomi: '+n,'',
     '1-QADAM. PAPKA',
@@ -32937,7 +32990,7 @@ function v5GuideTxt(n){
     '3-QADAM. O\u2018YINDA',
     '  Trainer (Menyoo, Simple Trainer) > Spawn vehicle by name > '+n,'',
     'Kerak: OpenIV + ASI Loader + OpenIV.asi, mods papkasida update\\update.rpf nusxasi.',
-    'Fizika va ovoz: GTA 5 dagi felon.',''].join('\r\n');
+    'Fizika va ovoz: GTA 5 dagi '+bm+'.',''].join('\r\n');
 }
 async function v5RpfZip(){
   const V=S.v5,R=V.res;if(!R||V.busy)return;
