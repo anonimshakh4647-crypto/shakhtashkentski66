@@ -19337,7 +19337,8 @@ function meshesFromModels(models,shaders,partName){
     for(const g of m.geoms){
       if(g.error||!g.idx)continue;
       const sh=shaders&&shaders[g.shader]||{name:'?',diffuse:''};
-      out.push({pos:g.pos,nrm:g.nrm,uv:g.uv,col:g.col,idx:g.idx,shaderIndex:g.shader,vbone:g.vbone||null,mat:{color:[255,255,255,255],tex:(sh.diffuse||'').toLowerCase(),shaderName:sh.name,shaderIndex:g.shader}});
+      const em=(/^itwh_l[rdbt]_/i.test(sh.diffuse||'')||/dash_emissive/.test(sh.name||''))?2:0;
+      out.push({pos:g.pos,nrm:g.nrm,uv:g.uv,col:g.col,idx:g.idx,shaderIndex:g.shader,vbone:g.vbone||null,mat:{color:[255,255,255,255],tex:(sh.diffuse||'').toLowerCase(),shaderName:sh.name,shaderIndex:g.shader,emissive:em}});
     }
   }
   return out;
@@ -21588,7 +21589,7 @@ class Viewer{
     this.prog=p;gl.useProgram(p);
     this.loc={};for(const n of['aPos','aNrm','aUV'])this.loc[n]=gl.getAttribLocation(p,n);
     for(const n of['uPV','uM','uV','uTex','uUseTex','uCol','uLit','uTint','uShine','uNight','uFlagTime','uFlagAmp'])this.loc[n]=gl.getUniformLocation(p,n);this.loc.uXD=gl.getUniformLocation(p,'uXD[0]');this.loc.uXC=gl.getUniformLocation(p,'uXC[0]');
-    this.model=null;this.meshes=[];this.texCache=new Map();
+    this.model=null;this.meshes=[];this.texCache=new Map();this.cutoutCache=new Map();
     this.opt={wire:false,tex:true,hidden:new Set(),lod:'high',hl:null,bg:[0.055,0.07,0.1],grid:true,flagWind:1};
     this.cam={yaw:-0.7,pitch:0.45,dist:6,tx:0,ty:0,tz:0.6};
     this.white=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.white);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
@@ -21675,6 +21676,13 @@ class Viewer{
         o.bi=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,o.bi);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
         const sh=(m.mat.shaderName||'').toLowerCase();
         o.alpha=(m.mat.color&&m.mat.color[3]<255)?m.mat.color[3]/255:(/vehglass/.test(sh)?0.35:1);o.shine=m.mat.shine||0;
+        let isCutout=/decal|badge|cutout|alpha|vehglass/.test(sh);
+        if(!isCutout&&m.mat.tex){
+          let hit=this.cutoutCache.get(m.mat.tex);
+          if(hit===undefined){const pt=this.poolGet(m.mat.tex);hit=false;if(pt&&pt.rgba){const px=pt.rgba;for(let k=3;k<px.length;k+=4)if(px[k]<200){hit=true;break;}}this.cutoutCache.set(m.mat.tex,hit);}
+          isCutout=hit;
+        }
+        o.blend=o.alpha<1||isCutout;
         this.meshes.push(o);
       });
     });
@@ -21701,7 +21709,7 @@ class Viewer{
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     this.texCache.set(name,tx);return tx;
   }
-  invalidateTextures(){const gl=this.gl;if(!this.ok)return;for(const t of this.texCache.values())if(t)gl.deleteTexture(t);this.texCache.clear();if(this._tvTex){gl.deleteTexture(this._tvTex);this._tvTex=null;}this.need=true;}
+  invalidateTextures(){const gl=this.gl;if(!this.ok)return;for(const t of this.texCache.values())if(t)gl.deleteTexture(t);this.texCache.clear();if(this.cutoutCache)this.cutoutCache.clear();if(this._tvTex){gl.deleteTexture(this._tvTex);this._tvTex=null;}this.need=true;}
   visible(o){const p=o.part;return p.lod===this.opt.lod&&!this.opt.hidden.has(p.key);}
   bounds(){
     let mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9],any=false;
@@ -21735,7 +21743,7 @@ class Viewer{
     gl.uniform1f(L.uFlagTime,FWT);
     const pass=(transparent)=>{
       for(const o of this.meshes){
-        if(!this.visible(o)||(o.alpha<1)!==transparent)continue;
+        if(!this.visible(o)||(!!o.blend)!==transparent)continue;
         const PMo=PMF?PMF(o.part):null;if(PMo===false||(o.part.hidden&&!PMo))continue;
         gl.bindBuffer(gl.ARRAY_BUFFER,o.bp);gl.enableVertexAttribArray(L.aPos);gl.vertexAttribPointer(L.aPos,3,gl.FLOAT,false,0,0);
         gl.bindBuffer(gl.ARRAY_BUFFER,o.bn);gl.enableVertexAttribArray(L.aNrm);gl.vertexAttribPointer(L.aNrm,3,gl.FLOAT,false,0,0);
@@ -21752,7 +21760,7 @@ class Viewer{
         if(!o.mesh.mat.tex&&(o.mesh.mat.shaderName||'').indexOf('vehicle_paint')===0){cr=0.65;cg=0.1;cb=0.1;} // paint preview
         if(tex&&(o.mesh.mat.shaderName||'').indexOf('vehicle_paint')===0){cr=cg=cb=1;}
         gl.uniform4f(L.uCol,cr,cg,cb,o.alpha);gl.uniform1f(L.uLit,o.noN?0:1);gl.uniform1f(L.uShine,o.shine&&this.opt.shine!==false?(o.shine>1?o.shine:0.75):0);if(hlM){gl.uniform1f(L.uUseTex,0);gl.uniform4f(L.uCol,1.0,0.42,0.02,1);gl.uniform1f(L.uShine,0);}gl.uniform3f(L.uTint,hlM?0.25:hl?0.18:0,hlM?0.08:hl?0.12:0,0);
-        if(o.mesh.mat.emissive&&!this.opt.wire&&!hlM){gl.uniform1f(L.uLit,0);gl.uniform1f(L.uShine,0);const et=o.mesh.mat.emissive>1?0.14:0.04;gl.uniform3f(L.uTint,et,et,et);}
+        if(o.mesh.mat.emissive&&!this.opt.wire&&!hlM){gl.uniform1f(L.uLit,0);gl.uniform1f(L.uShine,0);const et=o.mesh.mat.emissive>1?0.05:0.03;gl.uniform3f(L.uTint,et,et,et);}
         if(CQV&&!this.opt.wire){if(col[0]===255&&col[1]===255&&((col[2]>=245&&col[2]<=250)||(col[2]>=228&&col[2]<=239))){gl.uniform1f(L.uLit,0);gl.uniform1f(L.uShine,0);gl.uniform3f(L.uTint,0.06,0.06,0.06);}   // chiroq nusxasi: o'z rangida yonadi
           else if(o.mesh.mat.glow&&CQV.glow){const g=CQV.glow;gl.uniform1f(L.uLit,0);gl.uniform1f(L.uShine,0);gl.uniform4f(L.uCol,g[0]/255,g[1]/255,g[2]/255,o.alpha);gl.uniform3f(L.uTint,0.1*g[0]/255,0.1*g[1]/255,0.1*g[2]/255);}}   // tungi nur
         if(LS&&!this.opt.wire){const lk0=LK[(col[0]|0)+','+(col[1]|0)+','+(col[2]|0)];if(lk0){const lk=lk0[0],kd=lk0[1],rear=kd==='r';gl.uniform1f(L.uUseTex,0);gl.uniform1f(L.uShine,0);
@@ -22120,20 +22128,29 @@ class RB{
 class Heap{
   constructor(rb,cuts){this.rb=rb;this.cuts=cuts;this.free=[];this.used=0;}
   release(a,n){if(!a||n<=0)return;const s=this.rb.off(a);this.free.push([s,s+n]);}
+  merge(){
+    this.free.sort((a,b)=>a[0]-b[0]);const m=[];
+    for(const r of this.free){const l=m[m.length-1];if(l&&r[0]<=l[1])l[1]=Math.max(l[1],r[1]);else if(r[1]>r[0])m.push(r.slice());}
+    this.free=m;
+  }
   finalize(){
-    this.free.sort((a,b)=>a[0]-b[0]);const m=[];for(const r of this.free){const l=m[m.length-1];if(l&&r[0]<=l[1])l[1]=Math.max(l[1],r[1]);else m.push(r.slice());}
-    this.free=m;this.total=m.reduce((s,r)=>s+r[1]-r[0],0);this.free0=m.map(r=>r.slice());
-    for(const r of m)this.rb.d.fill(0,r[0],r[1]); // eski ma'lumot nol (siqilganda joy olmaydi)
+    this.merge();this.total=this.free.reduce((s,r)=>s+r[1]-r[0],0);this.free0=this.free.map(r=>r.slice());
+    for(const r of this.free)this.rb.d.fill(0,r[0],r[1]); // eski ma'lumot nol (siqilganda joy olmaydi)
   }
   nextCut(o){let lo=0,hi=this.cuts.length;while(lo<hi){const mid=(lo+hi)>>1;if(this.cuts[mid]<=o)lo=mid+1;else hi=mid;}return lo<this.cuts.length?this.cuts[lo]:Infinity;}
   alloc(n,a){
     a=a||16;n=Math.max(1,n);
+    // Eng mos (Best-Fit): kichik strukturalar kichik bo'shliqlarga, VB/IB katta sahifalarga tushadi
+    let bi=-1,bs=0,bw=Infinity;
     for(let i=0;i<this.free.length;i++){const r=this.free[i];let s=al(r[0],a);
-      while(s+n<=r[1]){const c=this.nextCut(s);if(s+n<=c){const e=s+n;if(s>r[0]&&e<r[1]){this.free.splice(i+1,0,[e,r[1]]);r[1]=s;}else if(s>r[0])r[1]=s;else if(e<r[1])r[0]=e;else this.free.splice(i,1);
-          this.used+=n;(this.log||(this.log=[])).push([s,n]);return this.rb.addr(s);}
+      while(s+n<=r[1]){const c=this.nextCut(s);if(s+n<=c){const w=Math.min(r[1],c)-s;if(w<bw){bi=i;bs=s;bw=w;if(bw===n)break;}if(c>=r[1])break;}
         s=al(c,a);}
+      if(bw===n)break;
     }
-    throw new Error('Donor faylda joy yetmadi ('+n+' bayt). Kichikroq (kamroq poligonli) SA model yoki kattaroq donor kerak.');
+    if(bi>=0){const r=this.free[bi],e=bs+n;if(bs>r[0]&&e<r[1]){this.free.splice(bi+1,0,[e,r[1]]);r[1]=bs;}else if(bs>r[0])r[1]=bs;else if(e<r[1])r[0]=e;else this.free.splice(bi,1);
+      this.used+=n;(this.log||(this.log=[])).push([bs,n]);return this.rb.addr(bs);}
+    const err=new Error('Donor faylda joy yetmadi ('+n+' bayt). Kichikroq (kamroq poligonli) SA model yoki kattaroq donor kerak.');
+    err._heapFull=true;err.need=n;throw err;
   }
 }
 /* sys segmentiga OXIRIDAN yangi sahifalar qo'shish (eng kichik mavjud o'lchamdan boshlab; katta->kichik tartib saqlanadi,
@@ -22216,8 +22233,8 @@ class BB{constructor(){this.mn=[1e30,1e30,1e30];this.mx=[-1e30,-1e30,-1e30];this
 const SA_PART=[ // [regex (freym nomi), GTA V suyagi]
   [/^(door_lf_dummy|door_lf_ok|door_dside_f(_ok)?)$/i,'door_dside_f'],[/^(door_rf_dummy|door_rf_ok|door_pside_f(_ok)?)$/i,'door_pside_f'],
   [/^(door_lr_dummy|door_lb_dummy|door_lr_ok|door_lb_ok|door_dside_r(_ok)?)$/i,'door_dside_r'],[/^(door_rr_dummy|door_rb_dummy|door_rr_ok|door_rb_ok|door_pside_r(_ok)?)$/i,'door_pside_r'],
-  [/^(bonnet_dummy|bonnet|bonnet_ok|bonnet_l0)$/i,'bonnet'],[/^(boot_dummy|boot|boot_ok|boot_l0)$/i,'boot'],
-  [/^(bump_front_dummy|bump_front_ok|bumper_f(_ok)?)$/i,'bumper_f'],[/^(bump_rear_dummy|bump_rear_ok|bumper_r(_ok)?)$/i,'bumper_r'],
+  [/^(bonnet|hood|kapot)([_ ]?(dummy|ok|l\d+))?$/i,'bonnet'],[/^(boot|trunk|bagaj)([_ ]?(dummy|ok|l\d+))?$/i,'boot'],
+  [/^(bump_front|front_?bump|bumper_f|bump_f)([_ ]?(dummy|ok|l?\d+))?$/i,'bumper_f'],[/^(bump_rear|rear_?bump|bumper_r|bump_r)([_ ]?(dummy|ok|l?\d+))?$/i,'bumper_r'],
   [/^(windscreen_dummy|windscreen|windscreen_ok)$/i,'windscreen'],
   [/^(steer|steering|steeringwheel|steering[_ ]wheel|steer[_ ]wheel|wheel[_ ]steer|volante|rul)([_ ]?(ok|dummy|hi|l0))?$/i,'steeringwheel']];
 const SA_WHEEL=[[/^(wheel_lf_dummy|wheel_lf)$/i,'wheel_lf'],[/^(wheel_rf_dummy|wheel_rf)$/i,'wheel_rf'],[/^(wheel_lb_dummy|wheel_lr_dummy|wheel_lr)$/i,'wheel_lr'],[/^(wheel_rb_dummy|wheel_rr_dummy|wheel_rr)$/i,'wheel_rr']];
@@ -22329,6 +22346,8 @@ function pickShaders(D,decls){
   const bright=s=>!s.diffCol||(s.diffCol[0]+s.diffCol[1]+s.diffCol[2])>=2.4;
   const best=(list,pref,needBright)=>{if(!list.length)return null;const u=list.filter(used);let pool=u.length?u:list;if(needBright){const b=pool.filter(bright);if(b.length)pool=b;}if(pref){const p=pool.find(s=>pref.test(s.name));if(p)return p;}return pool[0];};
   const P={paint:best(by(/^vehicle_paint/),/paint1$/),glass:best(by(/vehglass/),/vehglass$/,true),light:best(by(/lightsemissive/),/lightsemissive$/,true),
+    decal:best(by(/^vehicle_decal$|^vehicle_decal2$|^vehicle_badges$/),/^vehicle_decal$/),
+    mesh:best(by(/^vehicle_mesh$|^vehicle_generic$|^spec$|^normal_spec$|^default/),/^vehicle_mesh$/),
     tire:best(by(/^vehicle_tire/)),spec:best(by(/^spec$|^normal_spec$|^vehicle_mesh$|^vehicle_generic$|^default/),/^spec$/)};
   if(!P.spec)P.spec=best(D.shaders.filter(s=>!/paint|glass|light|tire|emissive|blurred/.test(s.name)))||D.shaders[0];
   for(const k of['paint','glass','light','tire'])if(!P[k])P[k]=P.spec;
@@ -22447,8 +22466,16 @@ async function convert(opt){
   if(!geomTpl.main)throw new Error('Donor YFT da namuna geometriya topilmadi');
   if(!geomTpl.wheel){geomTpl.wheel=geomTpl.main;modelTpl.wheel=modelTpl.main;}
   const declPick=(key,si)=>{const m=declOf[key].get(si)||declOf.main.get(si);let best=null,bn=-1;if(m)for(const[k,v]of m)if(v>bn){bn=v;best=k;}
-    if(!best){const dt=geomTpl[key];return null;}const[f,t0,t1]=best.split(':').map(Number);return{flags:f,types:[t0>>>0,t1>>>0]};};
+    if(!best)return null;const[f,t0,t1]=best.split(':').map(Number);return{flags:f,types:[t0>>>0,t1>>>0]};};
   const PS=pickShaders(D,{main:new Set(declOf.main.keys()),wheel:new Set(declOf.wheel.keys())});
+  const shKind=g=>(g.kind==='spec'&&g.tex&&g.gloss&&PS.mesh)?'mesh':g.kind;
+  // Asosiy va g'ildirak uchun vertex formati (sintetik vehicle_decal S650 dagidek 0x405f/0x4059 ishlatadi)
+  const declFor=(key,g)=>{
+    const k=shKind(g);
+    let dc=(k==='decal'&&!PS.decal)?{flags:key==='main'?0x405f:0x4059,types:[0x55996996,0x77555555]}:declPick(key,(PS[k]||PS.spec).i);
+    if(!dc)dc={flags:key==='main'?0xdf:0x40d9,types:[0x55996996,0x77555555]};
+    return{flags:key==='main'?(dc.flags|6):(dc.flags&~6),types:dc.types};
+  };
   // eski modellarni bo'shatish (asosiy drawable barcha LOD + g'ildirak + boshqa bolalar drawable'lari + shikastlangan)
   for(const m of mainModels)freeModel(rb,heap,m,seen);
   for(const k of D.kids){if(k.drw)for(const m of modelsOf(rb,rb.ptr(k.drw+0x50)))freeModel(rb,heap,m,seen);if(k.dmg)for(const m of modelsOf(rb,rb.ptr(k.dmg+0x50)))freeModel(rb,heap,m,seen);}
@@ -22465,11 +22492,63 @@ async function convert(opt){
   const wPick=wheelCand.filter(m=>m.part==='@wheel_rf');const wList=wPick.length?wPick:wheelCand.length?[wheelCand[0].part].flatMap(p=>wheelCand.filter(m=>m.part===p)):[];
   const getG=(key,o)=>{let g=groups.get(key);if(!g){g=newGroup(o);groups.set(key,g);}return g;};
   const tintOf=c=>{const d=Math.max(Math.abs(c[0]-255),Math.abs(c[1]-255),Math.abs(c[2]-255));return d<12?null:[c[0],c[1],c[2]];};
+  const cutoutCache=new Map();
+  const hasCutoutTex=nm=>{if(!nm)return false;const k=nm.toLowerCase();if(cutoutCache.has(k))return cutoutCache.get(k);
+    const t=getTex(k);let hit=false;if(t&&t.rgba){const px=t.rgba;for(let i=3;i<px.length;i+=4)if(px[i]<200){hit=true;break;}}
+    cutoutCache.set(k,hit);return hit;};
   // chiroq: old/orqa chegarasi (g'ildiraklar o'rtasi); IVF stop bo'lmasa, SA orqa chirog'i opt.tailAs bo'yicha ('tail' gabarit | 'brake' stop)
   const midY=(()=>{const ys=Object.values(SA.wheelD).map(f=>SA.pos(f)[1]);return ys.length?(Math.min(...ys)+Math.max(...ys))/2:0;})();
   let hasBrake=false;for(const m of SA.meshes)for(const mt of(m.g.materials||[])){const c=mt.color||[];if(LIGHT_ROLE.some(([rgb,r])=>r==='brake'&&eqc(c,rgb)))hasBrake=true;}
   const tailAs=!hasBrake&&opt.tailAs==='brake'?'brake':'tail';
   const lightUse={},lightTri={};
+  function doorGlassProfile(WP,tris,nTri,mats){
+    let allMinY=1e9,allMaxY=-1e9,allMinZ=1e9,allMaxZ=-1e9;
+    const bodyV=new Uint8Array(mats.length);
+    mats.forEach((mt,i)=>{const c=mt.color||[255,255,255,255],tx=(mt.tex||'').toLowerCase();
+      if(eqc(c,[60,255,0])||eqc(c,[255,0,175])||(mt.textured&&tx&&!/carbon|mirror|zerkal/i.test(tx)))bodyV[i]=1;});
+    for(let t=0;t<nTri;t++)for(let k=0;k<3;k++){const v=tris[t*4+k],y=WP[v*3+1],z=WP[v*3+2];
+      if(y<allMinY)allMinY=y;if(y>allMaxY)allMaxY=y;if(z<allMinZ)allMinZ=z;if(z>allMaxZ)allMaxZ=z;}
+    const triComp=new Int32Array(nTri).fill(-1),keepComp=[];
+    for(let mi=0;mi<mats.length;mi++){
+      if(!bodyV[mi])continue;
+      const vToT=new Map(),mTris=[];
+      for(let t=0;t<nTri;t++)if(tris[t*4+3]===mi){mTris.push(t);for(let k=0;k<3;k++){const v=tris[t*4+k];let L=vToT.get(v);if(!L){L=[];vToT.set(v,L);}L.push(t);}}
+      for(const st of mTris){
+        if(triComp[st]>=0)continue;
+        const cid=keepComp.length,q=[st];triComp[st]=cid;let area=0,mnZ=1e9;
+        while(q.length){
+          const t=q.pop(),a=tris[t*4],b=tris[t*4+1],c=tris[t*4+2];
+          area+=0.5*v3l(v3x([WP[b*3]-WP[a*3],WP[b*3+1]-WP[a*3+1],WP[b*3+2]-WP[a*3+2]],[WP[c*3]-WP[a*3],WP[c*3+1]-WP[a*3+1],WP[c*3+2]-WP[a*3+2]]));
+          for(const p of[a,b,c]){if(WP[p*3+2]<mnZ)mnZ=WP[p*3+2];for(const nb of(vToT.get(p)||[]))if(triComp[nb]<0){triComp[nb]=cid;q.push(nb);}}
+        }
+        keepComp.push(area>=0.08&&mnZ<=allMinZ+0.45*(allMaxZ-allMinZ)?1:0);
+      }
+    }
+    const NB=24,spanY=Math.max(0.01,allMaxY-allMinY),binZ=new Float64Array(NB).fill(-1e9);
+    const pushPt=(y,z)=>{const b=Math.max(0,Math.min(NB-1,Math.floor((y-allMinY)/spanY*NB)));if(z>binZ[b])binZ[b]=z;};
+    for(let t=0;t<nTri;t++){
+      const cid=triComp[t];if(cid<0||!keepComp[cid])continue;
+      const idx=[tris[t*4],tris[t*4+1],tris[t*4+2]];
+      for(let e=0;e<3;e++){const p0=idx[e],p1=idx[(e+1)%3];for(let s=0;s<=6;s++){const w=s/6;pushPt(WP[p0*3+1]*(1-w)+WP[p1*3+1]*w,WP[p0*3+2]*(1-w)+WP[p1*3+2]*w);}}
+    }
+    const filled=Array.from(binZ,v=>v>-1e8);
+    if(filled.some(Boolean)){
+      for(let b=0;b<NB;b++)if(!filled[b]){
+        let l=-1,r=-1;for(let k=b-1;k>=0;k--)if(filled[k]){l=k;break;}for(let k=b+1;k<NB;k++)if(filled[k]){r=k;break;}
+        binZ[b]=(l>=0&&r>=0)?binZ[l]+(binZ[r]-binZ[l])*(b-l)/(r-l):(l>=0?binZ[l]:binZ[r]);
+      }
+      if(binZ[1]-binZ[0]>0.05)binZ[0]=binZ[1];
+      if(binZ[NB-2]-binZ[NB-1]>0.05)binZ[NB-1]=binZ[NB-2];
+      const mL=new Float64Array(NB),mR=new Float64Array(NB);
+      mL[0]=binZ[0];for(let b=1;b<NB;b++)mL[b]=Math.max(mL[b-1],binZ[b]);
+      mR[NB-1]=binZ[NB-1];for(let b=NB-2;b>=0;b--)mR[b]=Math.max(mR[b+1],binZ[b]);
+      for(let b=0;b<NB;b++)binZ[b]=Math.max(binZ[b],Math.min(mL[b],mR[b]));
+    }else binZ.fill(allMinZ+0.68*(allMaxZ-allMinZ));
+    const beltAt=y=>{const u=Math.max(0,Math.min(NB-1,(y-allMinY)/spanY*NB-0.5)),b0=Math.floor(u),b1=Math.min(NB-1,b0+1),f=u-b0;return binZ[b0]*(1-f)+binZ[b1]*f-0.025;};
+    let bx=0;for(let t=0;t<nTri;t++){const cid=triComp[t];if(cid<0||!keepComp[cid])continue;
+      for(let k=0;k<3;k++){const v=tris[t*4+k];if(WP[v*3+2]<beltAt(WP[v*3+1])-0.05)bx=Math.max(bx,Math.abs(WP[v*3]));}}
+    return{beltAt,halfX:bx>0.3?bx+0.03:1e9};
+  }
   const glassAlphaOut=a=>Math.min(155,Math.max(96,Math.round(a*0.88)));
   function addMesh(m,targetBone,isWheel,xf,rotN){
     const g=m.g,nV=g.nV,P=g.pos,N=g.nrm,UV=g.uvs&&g.uvs[0],UV2=g.uvs&&g.uvs[1],mats=g.materials||[];
@@ -22478,37 +22557,34 @@ async function convert(opt){
     const WP=new Float32Array(nV*3),WN=new Float32Array(nV*3),r=m.T.r,tp=m.T.p;
     for(let i=0;i<nV;i++){const x=P[i*3],y=P[i*3+1],z=P[i*3+2];let p=[x*r[0]+y*r[3]+z*r[6]+tp[0],x*r[1]+y*r[4]+z*r[7]+tp[1],x*r[2]+y*r[5]+z*r[8]+tp[2]];
       const a=NN[i*3],b=NN[i*3+1],c=NN[i*3+2];let n=[a*r[0]+b*r[3]+c*r[6],a*r[1]+b*r[4]+c*r[7],a*r[2]+b*r[5]+c*r[8]];
-      if(xf){p=xf(p);if(rotN)n=[-n[0],-n[1],n[2]];}const l=Math.hypot(n[0],n[1],n[2])||1;WP[i*3]=p[0];WP[i*3+1]=p[1];WP[i*3+2]=p[2];WN[i*3]=n[0]/l;WN[i*3+1]=n[1]/l;WN[i*3+2]=n[2]/l;}
+      if(xf){p=xf(p);if(rotN)n=[-n[0],-n[1],n[2]];}
+      WP[i*3]=Number.isFinite(p[0])?p[0]:0;WP[i*3+1]=Number.isFinite(p[1])?p[1]:0;WP[i*3+2]=Number.isFinite(p[2])?p[2]:0;
+      const l=Math.hypot(n[0],n[1],n[2]);if(l>1e-6&&Number.isFinite(l)){WN[i*3]=n[0]/l;WN[i*3+1]=n[1]/l;WN[i*3+2]=n[2]/l;}else{WN[i*3]=0;WN[i*3+1]=0;WN[i*3+2]=1;}}
     // shaffof bo'lmagan SA oynalari (windscreen_ok, winds, eshik ustki qora oynasi) -> shaffof shisha qilib ajratamiz
     const isWinFrame=/^(windscreen|windshield|winds|okn[ao]|steklo|glass)(_ok|_dam|_l0|_hi)?$/i.test(m.name||'');
     const isDoor=!isWheel&&/^door_/.test(targetBone)&&!mats.some(mt=>(mt.color?mt.color[3]:255)<250);
-    let doorBeltZ=1e9,doorHalfX=1e9;
-    if(isDoor){
-      let paintZ=-1e9,allMinZ=1e9,allMaxZ=-1e9;const bodyV=new Uint8Array(mats.length);
-      mats.forEach((mt,i)=>{const c=mt.color||[255,255,255,255],tx=(mt.tex||'').toLowerCase();if((eqc(c,[60,255,0])||eqc(c,[255,0,175])||(mt.textured&&tx&&!/carbon|mirror|zerkal/i.test(tx))))bodyV[i]=1;});
-      for(let t=0;t<g.nTri;t++){const mi=g.tris[t*4+3];for(let k=0;k<3;k++){const z=WP[g.tris[t*4+k]*3+2];if(z<allMinZ)allMinZ=z;if(z>allMaxZ)allMaxZ=z;if(bodyV[mi]&&z>paintZ)paintZ=z;}}
-      doorBeltZ=(paintZ>-1e8?paintZ:allMinZ+0.68*(allMaxZ-allMinZ))-0.035;
-      let bx=0;for(let t=0;t<g.nTri;t++)if(bodyV[g.tris[t*4+3]])for(let k=0;k<3;k++){const v=g.tris[t*4+k];if(WP[v*3+2]<doorBeltZ-0.05)bx=Math.max(bx,Math.abs(WP[v*3]));}
-      if(bx>0.3)doorHalfX=bx+0.03;
-    }
+    const doorProf=isDoor?doorGlassProfile(WP,g.tris,g.nTri,mats):null;
     const wp=i=>[WP[i*3],WP[i*3+1],WP[i*3+2]];
     const remap=new Map();let lastKey=null,lastG=null,lastRm=null;
     const bbAdd=(bb,i)=>{const x=WP[i*3],y=WP[i*3+1],z=WP[i*3+2];if(x<bb.mn[0])bb.mn[0]=x;if(y<bb.mn[1])bb.mn[1]=y;if(z<bb.mn[2])bb.mn[2]=z;if(x>bb.mx[0])bb.mx[0]=x;if(y>bb.mx[1])bb.mx[1]=y;if(z>bb.mx[2])bb.mx[2]=z;bb.n++;};
-    const matInfo=new Map();
+    const matInfo=new Map(),rTri=new Int32Array(3);
     for(let t=0;t<g.nTri;t++){
       const a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2],mi=g.tris[t*4+3],mt=mats[mi]||{color:[255,255,255,255],tex:''};
       if(a===b||b===c||a===c)continue;
       const mc=mt.color||[255,255,255,255];
+      const tex=(mt.textured&&mt.tex)?mt.tex.toLowerCase():'';
+      const isNeon=/^itwh_l[rdbt]_/i.test(tex);
       let mk=null,bunkerGlass=false;
-      if(!isWheel){
+      if(!isNeon&&!isWheel){
         mk=matKind(mt,false);
         if(mk.kind==='spec'&&!mt.tex&&mc[3]>=250&&Math.max(mc[0],mc[1],mc[2])<=45){
           if(isWinFrame)bunkerGlass=true;
-          else if(isDoor&&mt.fx){const cz=(WP[a*3+2]+WP[b*3+2]+WP[c*3+2])/3,cx=(WP[a*3]+WP[b*3]+WP[c*3])/3;if(cz>doorBeltZ&&Math.abs(cx)<=doorHalfX)bunkerGlass=true;}
+          else if(doorProf&&mt.fx){const cz=(WP[a*3+2]+WP[b*3+2]+WP[c*3+2])/3,cy=(WP[a*3+1]+WP[b*3+1]+WP[c*3+1])/3,cx=(WP[a*3]+WP[b*3]+WP[c*3])/3;if(cz>doorProf.beltAt(cy)&&Math.abs(cx)<=doorProf.halfX)bunkerGlass=true;}
         }
         if(mk.kind!=='light')mk=null;
       }
-      let lkey=bunkerGlass?'|G':'';
+      const isCutout=!isNeon&&!mk&&!bunkerGlass&&hasCutoutTex(tex)&&((mc[3]!=null?mc[3]:255)>=220||(!isWinFrame&&!/glass|stekl|okn|wind/i.test(tex+' '+(m.name||''))));
+      let lkey=isNeon?'|N':bunkerGlass?'|G':isCutout?'|D':'';
       if(mk){ // chiroq: tomon -- uchburchak markazi (rang kodi xato bo'lsa ham), markazdagisi -- rang bo'yicha; ID -- GTA 5 jadvali
         const cx=(WP[a*3]+WP[b*3]+WP[c*3])/3,cy=(WP[a*3+1]+WP[b*3+1]+WP[c*3+1])/3;
         const side=cx<-0.02?'l':cx>0.02?'r':(mk.side||'l'),front=cy>=midY;
@@ -22521,27 +22597,32 @@ async function convert(opt){
         const tgt=lightTarget(role,side,front),slot=role==='fog'?'fog_'+side:tgt;lkey=tgt+'|'+role+'|'+slot;}
       const mkey=mi+'|'+lkey;
       let mi_=matInfo.get(mkey);
-      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=bunkerGlass?'glass':mk2.kind,lid=0,role='',slot='';
-        if(mk){const [tgt,r,sl]=lkey.split('|');role=r;slot=sl;lid=LIGHT_ID[tgt]||0;
+      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=isNeon?'light':bunkerGlass?'glass':isCutout?'decal':mk2.kind,lid=0,role='',slot='',emiss=0;
+        if(isNeon){role='neon';emiss=(mt.amb!=null&&mt.amb>=10)?12.0:7.5;}
+        else if(mk){const [tgt,r,sl]=lkey.split('|');role=r;slot=sl;lid=LIGHT_ID[tgt]||0;emiss=6.5;
           // harakatlanuvchi qismdagi chiroq (bagaj, bamper, eshik) o'sha qism bilan yuradi; aks holda chiroq suyagi (bo'lsa)
           if(targetBone==='chassis'||!D.byName[targetBone])bone=D.byName[tgt]?tgt:targetBone;}
-        const tex=(mt.textured&&mt.tex)?mt.tex.toLowerCase():'';const tint=(kind==='paint'||kind==='light')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
-        const shiny=kind==='spec'&&(!!mt.fx||/chrom|hrom|krom|metal|mirror|zerkal/i.test(tex));
+        const tint=(kind==='paint'||kind==='light')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
+        // Teksturali kuzov qoplamasi (livery, mcls_tex) va to'q plastiklar haqiqiy xrom emas — 235 spec qora rangni ko'zgu-kulrang qilib qo'yadi
+        const shiny=kind==='spec'&&(/chrom|hrom|krom|mirror|zerkal|alloy|nickel/i.test(tex)||(!tex&&!!mt.fx&&Math.min(mc[0],mc[1],mc[2])>=110));
+        const gloss=kind==='spec'&&!!mt.fx;
         const wFx=isWheel&&!!mt.fx;
-        const alRaw=bunkerGlass?150:(mc[3]!=null?mc[3]:255);
-        const key=(isWheel?'W':'M')+'|'+bone+'|'+kind+'|'+tex+'|'+(tint?tint.join(','):'')+(shiny?'|S':'')+(wFx?'|F':'')+(kind==='glass'?'|A'+alRaw:'')+(kind==='light'?'|L'+lid+'|'+role:'');
-        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,wFx,alpha:alRaw,lid,role});
+        const alRaw=kind==='glass'?(bunkerGlass?150:(mc[3]!=null?mc[3]:255)):255;
+        const key=(isWheel?'W':'M')+'|'+bone+'|'+kind+'|'+tex+'|'+(tint?tint.join(','):'')+(shiny?'|S':gloss?'|G':'')+(wFx?'|F':'')+(kind==='glass'?'|A'+alRaw:'')+(kind==='light'?'|L'+lid+'|'+role+'|E'+emiss:'');
+        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,gloss,wFx,alpha:alRaw,lid,role,emiss});
         let rm=remap.get(key);if(!rm){rm=new Int32Array(nV).fill(-1);remap.set(key,rm);}
         mi_={gr,rm,bone,light:mk?slot:null,lid};matInfo.set(mkey,mi_);}
       const gr=mi_.gr,rm=mi_.rm,bone=mi_.bone;
+      for(let k=0;k<3;k++){const v=k===0?a:k===1?b:c;let r=rm[v];if(r<0){WF[0]=WP[v*3];WF[1]=WP[v*3+1];WF[2]=WP[v*3+2];WF[3]=WN[v*3];WF[4]=WN[v*3+1];WF[5]=WN[v*3+2];
+          const u0=UV&&Number.isFinite(UV[v*2])?UV[v*2]:0,v0=UV&&Number.isFinite(UV[v*2+1])?UV[v*2+1]:0;
+          WF[6]=u0;WF[7]=v0;WF[8]=UV2&&Number.isFinite(UV2[v*2])?UV2[v*2]:u0;WF[9]=UV2&&Number.isFinite(UV2[v*2+1])?UV2[v*2+1]:v0;r=gAdd(gr,0);rm[v]=r;}
+        rTri[k]=r;}
+      if(rTri[0]===rTri[1]||rTri[1]===rTri[2]||rTri[0]===rTri[2])continue;
       if(mi_.light){const lp=lightPts[mi_.light]||(lightPts[mi_.light]=new BB());bbAdd(lp,a);bbAdd(lp,b);bbAdd(lp,c);lightUse[mi_.lid]=(lightUse[mi_.lid]||0)+1;
         const A=[WP[a*3],WP[a*3+1],WP[a*3+2]],B=[WP[b*3],WP[b*3+1],WP[b*3+2]],C=[WP[c*3],WP[c*3+1],WP[c*3+2]],cr=v3x(v3s(B,A),v3s(C,A)),l2=v3l(cr),ar=l2/2,fy=l2>1e-12?Math.abs(cr[1])/l2:0;
         // og'irlik: yuza x (oldga/orqaga qaragan qismi)^2 -- chiroq oynasi oldga/orqaga qaraydi, kapot/bagaj ustidagi rasm (chiroq rangida) -- tepaga
         (lightTri[mi_.light]||(lightTri[mi_.light]=[])).push((A[0]+B[0]+C[0])/3,(A[1]+B[1]+C[1])/3,(A[2]+B[2]+C[2])/3,ar+1e-9,ar*fy*fy);}
-      gr.T.need(3);
-      for(const v of[a,b,c]){let r=rm[v];if(r<0){WF[0]=WP[v*3];WF[1]=WP[v*3+1];WF[2]=WP[v*3+2];WF[3]=WN[v*3];WF[4]=WN[v*3+1];WF[5]=WN[v*3+2];
-          WF[6]=UV?UV[v*2]:0;WF[7]=UV?UV[v*2+1]:0;WF[8]=UV2?UV2[v*2]:WF[6];WF[9]=UV2?UV2[v*2+1]:WF[7];r=gAdd(gr,0);rm[v]=r;}
-        gr.T.a[gr.T.n++]=r;}
+      gr.T.need(3);gr.T.a[gr.T.n++]=rTri[0];gr.T.a[gr.T.n++]=rTri[1];gr.T.a[gr.T.n++]=rTri[2];
       gr.nt++;
       if(!isWheel){const pb=partBB[bone]||(partBB[bone]=new BB());for(const v of[a,b,c]){bbAdd(bodyBB,v);bbAdd(pb,v);}}
     }
@@ -22563,21 +22644,23 @@ async function convert(opt){
 
   // --- joy yetadimi? avval SYS bo'sh joyi (va <=127 sahifa ichida kengaytirish), sig'masagina GFX ---
   let useGfx=false,gEst=0,GP=null;
-  {let estSys=1<<20,estData=0;for(const g of groups.values()){const src=PS[g.kind]||PS.spec,key=g.wheel?'wheel':'main',dc=declPick(key,src.i);let fl=dc?dc.flags:0xdf;fl=key==='main'?(fl|6):(fl&~6);
-      const st=dc?declStride(fl,dc.types):60;g.stride=st;const sb=(0x98+0x80+0x60+16+D.nb*2+64)*Math.ceil(g.nv/2000)+4096;estSys+=sb;estData+=g.nv*st+g.nt*6+512;}
-    const maxSysExtra=Math.max(0,127-pageList(sf).length-pageList(gf).length),needAll=Math.ceil((estSys+estData)*1.22);
+  const calcPg=()=>useGfx?GP.P:Math.max(0x4000,Math.min(0x40000,(heap.free.reduce((mx,r)=>{let s=r[0];while(s<r[1]){const c=Math.min(r[1],heap.nextCut(s));mx=Math.max(mx,c-s);s=c;}return mx;},0))||Math.min(...pageList(sf)))-4096);
+  {const pg0=calcPg();let estSys=256<<10,estData=0;for(const g of groups.values()){const key=g.wheel?'wheel':'main',dc=declFor(key,g),st=declStride(dc.flags,dc.types);
+      g.stride=st;const mv=Math.max(300,Math.min(65000,Math.floor((pg0-64)/st))),sb=(0x98+0x80+0x60+16+D.nb*2+64)*Math.ceil(g.nv/mv)+512;estSys+=sb;estData+=g.nv*st+g.nt*6+512;}
+    const maxSysExtra=Math.max(0,127-pageList(sf).length-pageList(gf).length),needAll=Math.ceil((estSys+estData)*1.06)+(opt._extraSys||0);
     let canSys=needAll<=heap.total;
-    if(!canSys&&maxSysExtra>0){try{const t=extendSys(data,sysSz,sf,needAll-heap.total);if(t.pages<=maxSysExtra)canSys=true;}catch(_){}}
+    if(!canSys&&maxSysExtra>0&&(opt.forceSys||gfxSize>0)){try{const t=extendSys(data,sysSz,sf,needAll-heap.total);if(t.pages<=maxSysExtra)canSys=true;}catch(_){}}
     useGfx=!canSys&&gfxSize===0&&!opt.forceSys;
-    const est=useGfx?Math.ceil(estSys*1.12):needAll;
+    const est=useGfx?Math.ceil(estSys*1.06):needAll;
     if(est>heap.total){const old=sysSz,ext=extendSys(data,sysSz,sf,est-heap.total);
       if(pageList(ext.sf).length+pageList(gf).length>127)throw new Error('Model juda katta (sahifalar soni GTA V chegarasi 128 dan oshdi).');
       data=ext.data;sysSz=ext.sysSize;sf=ext.sf;rb.d=data;rb.dv=dvOf(data);rb.sys=sysSz;
-      heap.free=heap.free.map(r=>r[0]>=old?[r[0]+ext.extra,r[1]+ext.extra]:r);heap.free.push([old,old+ext.extra]);heap.free.sort((a,b)=>a[0]-b[0]);heap.free0=heap.free0.map(r=>r[0]>=old?[r[0]+ext.extra,r[1]+ext.extra]:r).concat([[old,old+ext.extra]]).sort((a,b)=>a[0]-b[0]);
+      heap.free=heap.free.map(r=>r[0]>=old?[r[0]+ext.extra,r[1]+ext.extra]:r);heap.free.push([old,old+ext.extra]);heap.merge();heap.free0=heap.free0.map(r=>r[0]>=old?[r[0]+ext.extra,r[1]+ext.extra]:r).concat([[old,old+ext.extra]]).sort((a,b)=>a[0]-b[0]);
       heap.cuts=mkCuts();heap.total+=ext.extra;
       rep.info.push('Model katta: donorga '+ext.pages+' ta sahifa ('+(ext.extra/1048576).toFixed(1)+' MB) qo‘shildi');}
     // vertex/indeks ma'lumoti grafik (gfx) segmentiga: faqat SYS ga sig'maganda, jami <= 127 sahifa chegarasi bilan
     if(useGfx){const maxGfx=Math.max(1,127-pageList(sf).length);let P=0x100000;gEst=Math.ceil(estData*1.15);while(Math.ceil(gEst/(P*0.8))>maxGfx&&P<0x1000000)P*=2;GP={P,pages:[],used:[],max:maxGfx};}}
+  try{
   const gAlloc=n=>{n=al(Math.max(16,n),16);if(n>GP.P)throw new Error('Geometriya bo‘lagi sahifaga sig‘madi');
     for(let p=0;p<GP.pages.length;p++){const s=al(GP.used[p],16);if(s+n<=GP.P){GP.used[p]=s+n;return{addr:GFX+p*GP.P+s,view:GP.pages[p].subarray(s,s+n)};}}
     if(GP.pages.length>=(GP.max||127))throw new Error('Model juda katta (jami sahifalar GTA V chegarasi 128 dan oshdi)');
@@ -22721,37 +22804,51 @@ async function convert(opt){
       if(gr.shiny)return solidN([235,235,235],23);
       if(av)return solidN(av,23);
       if(gr.kind==='paint'||gr.kind==='light')return solidN([255,255,255],23);
+      if(gr.kind==='spec'&&!gr.gloss)return solidN([56,56,56],23);
       return SPEC();}
     if(av)return solidN(av,20);
     return W_();
   }
+  const DECAL_SPEC=[[0,0,0xf1fe2b71],[0,2,0xd5588afc],[0,3,0x608799c6],[1,174,0xdac8f5e7,208,[8,0,0,0]],[1,173,0x90f4fd1b,224,[1,0.001,0,0]],[1,172,0xa114f369,240,[25,0,0,0]],[1,171,0x3bc8669f,256,[0.5,0,0,0]],[1,170,0xff11711d,272,[1,0,0,0]],[1,167,0x185f047c,288,[2,5,5,0]],[2,165,0x505f2850,304,[0,0,0,0]],[1,164,0x0041e541,336,[0,0,0,0]],[1,163,0x168b499d,352,[0,0,0,0]],[1,162,0x84f7d5d9,368,[0,0,0,0]]];
+  function buildDecalShader(diff,specNm){
+    const s=heap.alloc(0x30,16),pp=heap.alloc(480,16);rb.zero(s,0x30);rb.zero(pp,480);
+    rb.wp(s,pp);rb.w32(s+0x08,0x57fd87b6);rb.w8(s+0x10,13);rb.w8(s+0x11,1);rb.w16(s+0x12,0x8000);
+    rb.w16(s+0x14,384);rb.w16(s+0x16,480);rb.w32(s+0x18,0x3e184728);rb.w32(s+0x20,0xff02);rb.w32(s+0x24,0x03000000);
+    for(let k=0;k<DECAL_SPEC.length;k++){const[ty,u1,h,off,v]=DECAL_SPEC[k],e=pp+k*16;
+      rb.w8(e,ty);rb.w8(e+1,u1);rb.w32(pp+384+k*4,h);
+      if(ty===0){const tn=h===0xf1fe2b71?diff:(h===0x608799c6?specNm:null);rb.wp(e+8,tn?texRef(tn):0);}
+      else{rb.wp(e+8,pp+off);for(let f=0;f<4;f++)rb.wf(pp+off+f*4,v[f]);}}
+    return s;
+  }
   function shaderFor(gr){
-    const diff=texFor(gr),src=PS[gr.kind]||PS.spec,key=src.i+'|'+diff+'|'+(gr.shiny?1:0)+'|'+(gr.wFx?1:0)+'|'+gr.kind;
+    const sk=shKind(gr),diff=texFor(gr),isSynDec=gr.kind==='decal'&&!PS.decal,src=PS[sk]||PS.spec;
+    const key=(isSynDec?'DEC':src.i)+'|'+diff+'|'+(gr.shiny?1:gr.gloss?2:0)+'|'+(gr.wFx?1:0)+'|'+gr.kind+'|'+(gr.emiss||0);
     if(shKey.has(key))return shKey.get(key);
-    const s=heap.alloc(0x30,16);rb.bytes(s,0x30).set(rb.bytes(src.a,0x30));
-    const pp=heap.alloc(al(src.pdsz,16),16);rb.bytes(pp,src.pdsz).set(rb.bytes(src.pp,src.pdsz));rb.wp(s,pp);
-    for(let k=0;k<src.cnt;k++){const ty=src.types[k],o=pp+k*16+8,old=rb.ptr(src.pp+k*16+8),h=rb.u32(src.pp+src.psz+k*4);
-      if(ty!==0){if(old){const np=old-src.pp+pp;rb.wp(o,np);if(gr.kind==='light'&&h===HEMISS&&ty===1)rb.wf(np,6.5);}continue;}
-      const oldName=old?rb.str(rb.ptr(old+0x28)):'';
-      let nm=null;
-      if(h===HD)nm=diff;else if(!old)nm=null;else if(keepShared(oldName))nm=oldName;
-      else nm=auxTex(gr,h,oldName);
-      rb.wp(o,nm?texRef(nm):0);
+    let s;
+    if(isSynDec){s=buildDecalShader(diff,SPEC());}
+    else{
+      s=heap.alloc(0x30,16);rb.bytes(s,0x30).set(rb.bytes(src.a,0x30));
+      const pp=heap.alloc(al(src.pdsz,16),16);rb.bytes(pp,src.pdsz).set(rb.bytes(src.pp,src.pdsz));rb.wp(s,pp);
+      for(let k=0;k<src.cnt;k++){const ty=src.types[k],o=pp+k*16+8,old=rb.ptr(src.pp+k*16+8),h=rb.u32(src.pp+src.psz+k*4);
+        if(ty!==0){if(old){const np=old-src.pp+pp;rb.wp(o,np);if(gr.kind==='light'&&h===HEMISS&&ty===1)rb.wf(np,gr.emiss||6.5);}continue;}
+        const oldName=old?rb.str(rb.ptr(old+0x28)):'';
+        let nm=null;
+        if(h===HD)nm=diff;else if(!old)nm=null;else if(!(gr.shiny&&h===HS)&&!(gr.role==='neon'&&h===HDIRT)&&keepShared(oldName))nm=oldName;
+        else nm=auxTex(gr,h,oldName);
+        rb.wp(o,nm?texRef(nm):0);
+      }
     }
     const idx=SH.length;SH.push(s);shKey.set(key,idx);return idx;
   }
   // --- geometriya yozish ---
   const nb=D.nb,bidBuf=new Uint8Array(nb*2);for(let i=0;i<nb;i++){bidBuf[i*2]=i&255;bidBuf[i*2+1]=i>>8;}
-  const pageMin=Math.min(...pageList(sf));
-  function writeGeoms(key,grs){ // -> [{g,si,bb}]
-    const out=[];const tpl=geomTpl[key];
+  const PG=calcPg();
+  function writeGeoms(key,grs){ // -> [{g,si,bb}] (bMask xossasi bilan)
+    const out=[];const tpl=geomTpl[key];let bMask=0;
     for(const gr of grs){
-      const si=shaderFor(gr),srcSh=PS[gr.kind]||PS.spec;
-      let dc=declPick(key,srcSh.i);
-      if(!dc){const t=geomTpl[key];const dec=dvOf(t.vb);dc={flags:key==='main'?0xdf:0x40d9,types:[0x55996996,0x77555555]};}
-      let flags=dc.flags;if(key==='main')flags|=6;else flags&=~6; // asosiy: teri (blend), g'ildirak: teri yo'q
-      const types=dc.types,stride=declStride(flags,types);
-      const PG=useGfx?GP.P:Math.max(0x4000,pageMin-4096);let maxV=Math.min(65000,Math.floor((PG-64)/stride));const maxT=Math.floor((PG-64)/6);
+      const si=shaderFor(gr);bMask|=(1<<(rb.u8(SH[si]+0x11)&31));
+      const dc=declFor(key,gr),flags=dc.flags,types=dc.types,stride=declStride(flags,types);
+      let maxV=Math.min(65000,Math.floor((PG-64)/stride)),maxT=Math.floor((PG-64)/6);
       // uchburchaklarni bo'laklarga (vertex soni / sahifa chegarasi)
       let start=0;const GT=gr.T.a,mapI=new Int32Array(gr.nv),mapG=new Int32Array(gr.nv).fill(-1);let gen=0;
       const GPa=gr.P.a,GNa=gr.N.a,GUa=gr.U.a,GU2a=gr.U2.a;
@@ -22763,7 +22860,7 @@ async function convert(opt){
         const vc=vl.length,ic=tn*3;
         let VD=null,ID=null;
         try{VD=dataAlloc(vc*stride);ID=dataAlloc(ic*2);}
-        catch(e){if(!useGfx&&VD){const s0=rb.off(VD.addr);heap.free.push([s0,s0+vc*stride]);heap.free.sort((a,b)=>a[0]-b[0]);heap.used-=vc*stride;}if(!useGfx&&maxV>300){maxV=Math.floor(maxV/2);continue;}throw e;}
+        catch(e){if(!useGfx&&VD){const s0=rb.off(VD.addr);heap.free.push([s0,s0+vc*stride]);heap.merge();heap.used-=vc*stride;}if(!useGfx&&maxV>300){maxV=Math.floor(maxV/2);maxT=Math.max(100,Math.floor(maxT/2));continue;}throw e;}
         start=t;const vd=VD.addr,id=ID.addr;
         const vbuf=VD.view,vdv=dvOf(vbuf),bone=boneIdx(gr.bone);
         // tangentlar
@@ -22778,11 +22875,11 @@ async function convert(opt){
             else if(k===1){vbuf[o+2]=255;}
             else if(k===2){vbuf[o+2]=bone;}
             else if(k===3){if(ty===6){vdv.setFloat32(o,n[0],true);vdv.setFloat32(o+4,n[1],true);vdv.setFloat32(o+8,n[2],true);}}
-            else if(k===4||k===5){vbuf[o]=vbuf[o+1]=vbuf[o+2]=vbuf[o+3]=255;if(k===4&&gr.lid)vbuf[o+3]=gr.lid;}
+            else if(k===4||k===5){vbuf[o]=vbuf[o+1]=vbuf[o+2]=vbuf[o+3]=255;if(k===4&&gr.kind==='light')vbuf[o+3]=gr.lid||0;}
             else if(k>=6&&k<=13){const q=((k===7||k===8)&&gr.kind==='glass'||k===8&&gr.kind==='light')?[0,0]:(k===7?uv2:uv);if(ty===5){vdv.setFloat32(o,q[0],true);vdv.setFloat32(o+4,q[1],true);}else if(ty===1){vdv.setUint16(o,toHalf(q[0]),true);vdv.setUint16(o+2,toHalf(q[1]),true);}}
-            else if(k===14){let tg=TG?[TG[i*3],TG[i*3+1],TG[i*3+2]]:[1,0,0];const d=v3d(tg,n);tg=v3s(tg,[n[0]*d,n[1]*d,n[2]*d]);let l=v3l(tg);if(l<1e-8){tg=Math.abs(n[0])<0.9?v3x(n,[1,0,0]):v3x(n,[0,1,0]);l=v3l(tg)||1;}
-              if(ty===7){vdv.setFloat32(o,tg[0]/l,true);vdv.setFloat32(o+4,tg[1]/l,true);vdv.setFloat32(o+8,tg[2]/l,true);vdv.setFloat32(o+12,1,true);}}
-            else if(k===15){let tg=TG?[TG[i*3],TG[i*3+1],TG[i*3+2]]:[1,0,0];const bn=v3x(n,tg),l=v3l(bn)||1;if(ty===7){vdv.setFloat32(o,bn[0]/l,true);vdv.setFloat32(o+4,bn[1]/l,true);vdv.setFloat32(o+8,bn[2]/l,true);vdv.setFloat32(o+12,1,true);}}
+            else if(k===14||k===15){let tg=TG?[TG[i*3],TG[i*3+1],TG[i*3+2]]:[1,0,0];const d=v3d(tg,n);tg=v3s(tg,[n[0]*d,n[1]*d,n[2]*d]);let l=v3l(tg);if(l<1e-8||!Number.isFinite(l)){tg=Math.abs(n[0])<0.9?v3x(n,[1,0,0]):v3x(n,[0,1,0]);l=v3l(tg)||1;}
+              tg=[tg[0]/l,tg[1]/l,tg[2]/l];const v3=k===14?tg:(()=>{const bn=v3x(n,tg),bl=v3l(bn)||1;return[bn[0]/bl,bn[1]/bl,bn[2]/bl];})();
+              if(ty===7){vdv.setFloat32(o,v3[0],true);vdv.setFloat32(o+4,v3[1],true);vdv.setFloat32(o+8,v3[2],true);vdv.setFloat32(o+12,1,true);}}
             o+=sz;}}
         const idv=dvOf(ID.view);for(let j=0;j<ic;j++)idv.setUint16(j*2,tl[j],true);
         const dec=heap.alloc(16,16),vb=heap.alloc(0x80,16),ib=heap.alloc(0x60,16),g=heap.alloc(0x98,16);
@@ -22795,6 +22892,7 @@ async function convert(opt){
         out.push({g,si,bb,vc,ic});
       }
     }
+    out.bMask=bMask;
     return out;
   }
   function writeModel(key,geoms,hdr){
@@ -22810,11 +22908,13 @@ async function convert(opt){
     return all;
   }
   const mainGr=[...groups.values()].filter(g=>!g.wheel&&g.nt),wheelGr=[...groups.values()].filter(g=>g.wheel&&g.nt);
-  // tartib: shaffof (shisha) oxirida
-  mainGr.sort((a,b)=>(a.kind==='glass')-(b.kind==='glass'));
+  // tartib: shaffof bo'lmagan -> dekal/sticker -> yorug'lik -> shisha
+  const kOrd=g=>g.kind==='glass'?3:g.kind==='light'?2:g.kind==='decal'?1:0;
+  mainGr.sort((a,b)=>kOrd(a)-kOrd(b));wheelGr.sort((a,b)=>kOrd(a)-kOrd(b));
   const mg=writeGeoms('main',mainGr);
   let hdr=D.lods[0];if(!hdr){hdr=heap.alloc(16,16);rb.wp(D.drw+0x50,hdr);}
   const mBB=writeModel('main',mg,hdr);
+  if(mg.bMask)rb.w32(D.drw+0x80,(rb.u32(D.drw+0x80)&0xffffff00)|mg.bMask);
   for(const o of[0x58,0x60,0x68])rb.wp(D.drw+o,0);
   rb.wp(D.drw+0xA0,hdr);
   for(const o of[0x70,0x74,0x78,0x7C])rb.wf(D.drw+o,9998);
@@ -22826,7 +22926,8 @@ async function convert(opt){
     if(k.drw&&k!==wheelKid){const h=rb.ptr(k.drw+0x50);if(h){const n0=rb.u16(h+8),a=rb.ptr(h);rb.w16(h+8,0);if(a)for(let q=0;q<n0;q++)rb.wp(a+q*8,0);}for(const o of[0x58,0x60,0x68])rb.wp(k.drw+o,0);rb.wp(k.drw+0xA0,h);}}
   if(wheelKid&&wheelKid.drw&&wheelGr.length){
     const wg=writeGeoms('wheel',wheelGr);let h=rb.ptr(wheelKid.drw+0x50);if(!h){h=heap.alloc(16,16);rb.wp(wheelKid.drw+0x50,h);}
-    wBB=writeModel('wheel',wg,h);for(const o of[0x58,0x60,0x68])rb.wp(wheelKid.drw+o,0);rb.wp(wheelKid.drw+0xA0,h);
+    wBB=writeModel('wheel',wg,h);if(wg.bMask)rb.w32(wheelKid.drw+0x80,(rb.u32(wheelKid.drw+0x80)&0xffffff00)|wg.bMask);
+    for(const o of[0x58,0x60,0x68])rb.wp(wheelKid.drw+o,0);rb.wp(wheelKid.drw+0xA0,h);
     wsph(wheelKid.drw+0x20,wBB);rb.wv3(wheelKid.drw+0x30,wBB.mn);rb.wv3(wheelKid.drw+0x40,wBB.mx);
   }else if(wheelKid&&wheelKid.drw){const h=rb.ptr(wheelKid.drw+0x50);if(h){rb.w16(h+8,0);const a=rb.ptr(h);if(a)rb.wp(a,0);}}
   // shader guruhi: faqat yangi shaderlar
@@ -22836,18 +22937,30 @@ async function convert(opt){
 
   // --- fizika / kolliziya ---
   const tagBone=t=>D.byTag[t]||null;
-  const mainG=[...groups.values()].filter(g=>!g.wheel&&g.nt);let bSoup=null;const pSoup=new Map(),wrapStat={n:0,t:0};
-  const bodySoup=()=>bSoup||(bSoup=soupOf(mainG));
+  const isMovablePart=b=>/^(bonnet|boot|door_|bumper_|windscreen)/.test(b||'');
+  const mainG=[...groups.values()].filter(g=>!g.wheel&&g.nt);
+  const bodyG=mainG.filter(g=>!isMovablePart(g.bone)&&g.kind!=='glass');
+  let bSoup=null;const pSoup=new Map(),wrapStat={n:0,t:0};
+  const bodySoup=()=>bSoup||(bSoup=soupOf(bodyG.length?bodyG:mainG));
   const partSoup=n=>{if(!pSoup.has(n)){const L=mainG.filter(g=>g.bone===n);pSoup.set(n,L.length?soupOf(L):null);}return pSoup.get(n);};
-  const newT=[];
+  const bumR=partBB['bumper_r']||null;
+  const newT=[],partNames=[];
   if(D.comp&&compN){
+    let bootFit=null;
     for(let i=0;i<compN;i++){
       const b=kidBound[i],kid=D.kids.find(k=>k.i===i)||D.kids[i],bone=kid?tagBone(kid.tag):null;
+      const bn=bone?bone.name:'chassis';partNames.push(bn);
       const t=rb.v3(compT1+i*64+48);let nt,Sb=S;
-      const isWheel=bone&&/^wheel_[lr][fr]$/.test(bone.name);
+      const isWheel=bone&&/^wheel_[lr][fr]$/.test(bn);
       // qism (eshik, kapot, bagaj, bamper): donor bo'lagi SA qismining geometriya chegarasiga moslanadi (suyakka emas --
       // donor suyaklari ba'zan qism markazida turmaydi)
-      const sb=bone&&!isWheel&&bone.i!==0&&partBB[bone.name]&&partBB[bone.name].n>=6?partBB[bone.name]:null;
+      let sb=bone&&!isWheel&&bone.i!==0&&partBB[bn]&&partBB[bn].n>=6?partBB[bn]:null;
+      if(sb&&bn==='boot'){
+        const mn=sb.mn.slice(),mx=sb.mx.slice();
+        mx[1]=Math.max(mn[1]+0.08,Math.min(mx[1],NW[bone.i][1]+0.02));
+        if(bumR&&bumR.n){const minZ=Math.min(mx[2]-0.18,bumR.mx[2]+0.055);if(minZ>mn[2])mn[2]=minZ;}
+        sb={mn,mx,s:[0,1,2].map(k=>mx[k]-mn[k])};bootFit={mn,mx};
+      }
       const isPart=!!sb&&b&&rb.u8(b+0x10)!==12;
       if(isWheel)nt=v3a(NW[bone.i],v3s(t,bone.W));
       else if(isPart){const bmn=v3a(t,rb.v3(b+0x30)),bmx=v3a(t,rb.v3(b+0x20)),bs=v3s(bmx,bmn);
@@ -22858,18 +22971,32 @@ async function convert(opt){
       if(b){const ty=rb.u8(b+0x10);
         if(ty===12&&isWheel&&wheelR>0.05)scaleDisc(rb,b,wheelR,Math.min(wheelHW,wheelR*0.9));
         else if(ty===4){scaleGeomBound(rb,b,Sb);
-          const bn=bone?bone.name:'chassis',body=!isPart;const soup=body?bodySoup():partSoup(bn);
-          if(soup&&soup.n&&!opt.noWrap){const mv=shrinkWrap(rb,b,nt,soup,body?0.3:0.15);wrapStat.n+=mv.n;wrapStat.t+=mv.t;}}
+          const body=!isPart;const soup=body?bodySoup():partSoup(bn);
+          if(soup&&soup.n&&!opt.noWrap){const mv=shrinkWrap(rb,b,nt,soup,body?0.3:0.15);wrapStat.n+=mv.n;wrapStat.t+=mv.t;}
+          if(bn==='boot'&&bootFit)clampGeomBound(rb,b,nt,p=>[p[0],Math.min(p[1],bootFit.mx[1]),Math.max(p[2],bootFit.mn[2])]);}
         else if(ty===3)scaleBoxBound(rb,b,Sb);
         else if(ty!==12)rep.warn.push('Kolliziya bolasi '+i+' turi '+ty+' — o‘lcham moslanmadi');}
       for(const T of new Set([compT1,compT2]))if(T)rb.wv3(T+i*64+48,nt);
       if(kid&&kid.drw&&bone)rb.wv3(kid.drw+0xE0,v3s(nt,NW[bone.i]));
     }
+    // Bagaj ochilganda qisilib qolmasligi uchun kuzov (chassis / chassis_lowlod) bagaj zonasidan tozalansin
+    const bi=partNames.indexOf('boot');
+    if(bi>=0&&kidBound[bi]&&rb.u8(kidBound[bi]+0x10)===4){
+      const bb=kidBound[bi],bt=newT[bi],bmn=v3a(rb.v3(bb+0x30),bt),bmx=v3a(rb.v3(bb+0x20),bt);
+      const bx0=(bmn[0]+bmx[0])/2,bhx=(bmx[0]-bmn[0])/2,floorZ=bmn[2]-0.05;
+      for(let i=0;i<compN;i++){
+        if((partNames[i]!=='chassis'&&partNames[i]!=='chassis_lowlod')||!kidBound[i]||rb.u8(kidBound[i]+0x10)!==4)continue;
+        clampGeomBound(rb,kidBound[i],newT[i],p=>{
+          if(Math.abs(p[0]-bx0)<=bhx-0.04&&p[1]<=bmx[1]+0.02&&p[1]>=bmn[1]-0.04&&p[2]>=floorZ&&p[2]<=bmx[2]+0.06)return[p[0],p[1],floorZ];
+          return p;
+        });
+      }
+    }
     if(D.link){const n=rb.u32(D.link+0x10);for(let i=0;i<Math.min(n,compN);i++)rb.wv3(D.link+0x20+i*64+48,newT[i]);}
     // bolalar AABB, composite chegaralari, BVH
     const all=new BB(),cbb=[];
-    for(let i=0;i<compN;i++){const b=kidBound[i],bb=new BB();if(b){const mn=rb.v3(b+0x30),mx=rb.v3(b+0x20);bb.add(v3a(mn,newT[i]));bb.add(v3a(mx,newT[i]));}else{bb.add(newT[i]);}cbb.push(bb);all.addB(bb);
-      if(compBB){rb.wv3(compBB+i*32,bb.mn);rb.wv3(compBB+i*32+16,bb.mx);}}
+    for(let i=0;i<compN;i++){const b=kidBound[i],bb=new BB(),lb=new BB();if(b){const mn=rb.v3(b+0x30),mx=rb.v3(b+0x20);lb.add(mn);lb.add(mx);bb.add(v3a(mn,newT[i]));bb.add(v3a(mx,newT[i]));}else{bb.add(newT[i]);lb.add([0,0,0]);}cbb.push(bb);all.addB(bb);
+      if(compBB){rb.wv3(compBB+i*32,lb.mn);rb.wv3(compBB+i*32+16,lb.mx);}}
     rb.wv3(D.comp+0x20,all.mx);rb.wv3(D.comp+0x30,all.mn);rb.wv3(D.comp+0x40,all.c);rb.wf(D.comp+0x14,v3l(all.s)/2);
     const bvh=rb.ptr(D.comp+0xA8);if(bvh)rebuildBvh(rb,heap,bvh,cbb,all);
     if(wrapStat.t)rep.info.push('Kolliziya SA shakliga tortildi: '+wrapStat.n+'/'+wrapStat.t+' nuqta');
@@ -22898,6 +23025,7 @@ async function convert(opt){
   rep.info.push('Geometriya: '+stat.meshes+' bo‘lak, '+stat.verts+' vertex, '+stat.tris+' uchburchak; '+SH.length+' shader; '+texList.length+' tekstura');
   if(SA.skipped.length)rep.info.push('Tashlab ketildi: '+SA.skipped.slice(0,10).join(', ')+(SA.skipped.length>10?'…':''));
   return{yft,ytd:ytd.bytes,report:rep,stat,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
+  }catch(e){if(e&&e._heapFull&&!useGfx&&(opt._retry||0)<3)return convert(Object.assign({},opt,{scan:SA,_extraSys:(opt._extraSys||0)+Math.max(1<<20,e.need||0),_retry:(opt._retry||0)+1}));throw e;}
 }
 /* ---------- kolliziya shakllarini o'zgartirish ---------- */
 function boxVD(L){return[(L[1]*L[1]+L[2]*L[2])/12,(L[0]*L[0]+L[2]*L[2])/12,(L[0]*L[0]+L[1]*L[1])/12];}
@@ -22917,31 +23045,49 @@ function scaleGeomBound(rb,b,S){
     const keep=rb.u8(p)&7;rb.wf(p,area);rb.w8(p,(rb.u8(p)&~7)|keep);}
   scaleVD(rb,b,oldL,v3s(rb.v3(b+0x20),rb.v3(b+0x30)));
 }
-/* kolliziya vertexlarini SA sirtiga tortish (topologiya, oktantlar o'zgarmaydi; har nuqta markazdan chiqqan nur bo'ylab,
-   cheklangan masofagacha). Keyin qayta kvantlash va chegaralar. */
+function commitBoundVerts(rb,b,V,SV,oldL){
+  const vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0),mg=rb.f32(b+0x2C);
+  const bb=new BB();V.forEach(p=>bb.add(p));if(SV)SV.forEach(p=>bb.add(p));const nc=bb.c,nq=bb.s.map(e=>Math.max(e,1e-3)/65000);
+  const wr=(p,L)=>{for(let i=0;i<nv;i++)for(let k=0;k<3;k++)rb.wi16(p+i*6+k*2,Math.max(-32767,Math.min(32767,Math.round((L[i][k]-nc[k])/nq[k]))));};
+  wr(vp,V);if(SV)wr(sp,SV);rb.wv3(b+0x90,nq);rb.wv3(b+0xA0,nc);
+  const V2=[],vb=new BB();for(let i=0;i<nv;i++){const p=[0,1,2].map(k=>nc[k]+rb.i16(vp+i*6+k*2)*nq[k]);V2.push(p);vb.add(p);}
+  const m=[mg,mg,mg];rb.wv3(b+0x30,v3s(vb.mn,m));rb.wv3(b+0x20,v3a(vb.mx,m));rb.wv3(b+0x40,vb.c);
+  const cg=[0,0,0];V2.forEach(p=>{cg[0]+=p[0]/nv;cg[1]+=p[1]/nv;cg[2]+=p[2]/nv;});rb.wv3(b+0x50,cg);
+  let r=0;for(const p of V2)r=Math.max(r,v3l(v3s(p,vb.c)));rb.wf(b+0x14,r+mg);
+  const pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4);
+  for(let i=0;i<np;i++){const p=pp+i*16;if((rb.u8(p)&7)!==0)continue;const ia=rb.u16(p+4)&0x7FFF,ib=rb.u16(p+6)&0x7FFF,ic=rb.u16(p+8)&0x7FFF;if(ia>=nv||ib>=nv||ic>=nv)continue;
+    const A=V2[ia],B=V2[ib],C=V2[ic],area=Math.max(1e-6,v3l(v3x(v3s(B,A),v3s(C,A)))/2),keep=rb.u8(p)&7;rb.wf(p,area);rb.w8(p,(rb.u8(p)&~7)|keep);}
+  scaleVD(rb,b,oldL,v3s(rb.v3(b+0x20),rb.v3(b+0x30)));
+}
+function clampGeomBound(rb,b,T,fn){
+  const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0);
+  if(!vp||!nv)return 0;
+  const dec=p=>{const V=[];for(let i=0;i<nv;i++)V.push([0,1,2].map(k=>c[k]+rb.i16(p+i*6+k*2)*q[k]));return V;};
+  const V=dec(vp),SV=sp?dec(sp):null,oldL=v3s(rb.v3(b+0x20),rb.v3(b+0x30));let moved=0;
+  for(let i=0;i<nv;i++){const nw=v3s(fn(v3a(T,V[i])),T);if(v3l(v3s(nw,V[i]))>1e-4){if(SV)SV[i]=v3a(SV[i],v3s(nw,V[i]));V[i]=nw;moved++;}}
+  if(moved)commitBoundVerts(rb,b,V,SV,oldL);
+  return moved;
+}
+/* kolliziya vertexlarini SA sirtiga tortish (topologiya, oktantlar o'zgarmaydi; normal burilishi va degeneratsiya nazorati bilan) */
 function shrinkWrap(rb,b,T,soup,maxAbs){
-  const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0),mg=rb.f32(b+0x2C);
+  const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0),pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4);
   if(!vp||!nv)return{n:0,t:0};
   const dec=p=>{const V=[];for(let i=0;i<nv;i++)V.push([0,1,2].map(k=>c[k]+rb.i16(p+i*6+k*2)*q[k]));return V;};
   const V=dec(vp),SV=sp?dec(sp):null,bb0=new BB();V.forEach(p=>bb0.add(p));const cl=bb0.c,o=v3a(T,cl);let n=0;
   const oldL=v3s(rb.v3(b+0x20),rb.v3(b+0x30));
+  const vTris=Array.from({length:nv},()=>[]),tris=[],refN=[];
+  for(let i=0;i<np;i++){const p=pp+i*16;if((rb.u8(p)&7)!==0)continue;const ia=rb.u16(p+4)&0x7FFF,ib=rb.u16(p+6)&0x7FFF,ic=rb.u16(p+8)&0x7FFF;
+    if(ia>=nv||ib>=nv||ic>=nv)continue;const cr=v3x(v3s(V[ib],V[ia]),v3s(V[ic],V[ia])),ls=v3d(cr,cr);if(ls<1e-12)continue;
+    const ti=tris.length;tris.push([ia,ib,ic]);refN.push([cr,ls]);vTris[ia].push(ti);vTris[ib].push(ti);vTris[ic].push(ti);}
+  const flipOk=(vi,cand)=>{const old=V[vi];V[vi]=cand;let ok=true;for(const ti of vTris[vi]){const[ia,ib,ic]=tris[ti],cr=v3x(v3s(V[ib],V[ia]),v3s(V[ic],V[ia]));
+      if(v3d(cr,refN[ti][0])<=0.05*refN[ti][1]){ok=false;break;}}V[vi]=old;return ok;};
   for(let i=0;i<nv;i++){const w=v3a(T,V[i]),dv=v3s(w,o),d=v3l(dv);if(d<0.02)continue;const dir=[dv[0]/d,dv[1]/d,dv[2]/d];
     const t=rayNear(soup,o,dir,d,Math.min(maxAbs,0.4*d));if(t==null)continue;
-    const nw=[o[0]+dir[0]*t-T[0],o[1]+dir[1]*t-T[1],o[2]+dir[2]*t-T[2]];if(SV)SV[i]=v3a(SV[i],v3s(nw,V[i]));V[i]=nw;n++;}
-  if(n){
-    const bb=new BB();V.forEach(p=>bb.add(p));if(SV)SV.forEach(p=>bb.add(p));const nc=bb.c,nq=bb.s.map(e=>Math.max(e,1e-3)/65000);
-    const wr=(p,L)=>{for(let i=0;i<nv;i++)for(let k=0;k<3;k++)rb.wi16(p+i*6+k*2,Math.max(-32767,Math.min(32767,Math.round((L[i][k]-nc[k])/nq[k]))));};
-    wr(vp,V);if(SV)wr(sp,SV);rb.wv3(b+0x90,nq);rb.wv3(b+0xA0,nc);
-    // qayta o'qib, aniq chegaralar
-    const V2=[];const vb=new BB();for(let i=0;i<nv;i++){const p=[0,1,2].map(k=>nc[k]+rb.i16(vp+i*6+k*2)*nq[k]);V2.push(p);vb.add(p);}
-    const m=[mg,mg,mg];rb.wv3(b+0x30,v3s(vb.mn,m));rb.wv3(b+0x20,v3a(vb.mx,m));rb.wv3(b+0x40,vb.c);
-    const cg=[0,0,0];V2.forEach(p=>{cg[0]+=p[0]/nv;cg[1]+=p[1]/nv;cg[2]+=p[2]/nv;});rb.wv3(b+0x50,cg);
-    let r=0;for(const p of V2)r=Math.max(r,v3l(v3s(p,vb.c)));rb.wf(b+0x14,r+mg);
-    const pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4);
-    for(let i=0;i<np;i++){const p=pp+i*16;if((rb.u8(p)&7)!==0)continue;const ia=rb.u16(p+4)&0x7FFF,ib=rb.u16(p+6)&0x7FFF,ic=rb.u16(p+8)&0x7FFF;if(ia>=nv||ib>=nv||ic>=nv)continue;
-      const A=V2[ia],B=V2[ib],C=V2[ic],area=v3l(v3x(v3s(B,A),v3s(C,A)))/2,keep=rb.u8(p)&7;rb.wf(p,area);rb.w8(p,(rb.u8(p)&~7)|keep);}
-    scaleVD(rb,b,oldL,v3s(rb.v3(b+0x20),rb.v3(b+0x30)));
-  }
+    const full=[o[0]+dir[0]*t-T[0],o[1]+dir[1]*t-T[1],o[2]+dir[2]*t-T[2]];
+    let nw=null;for(const f of[1,0.5,0.25]){const cnd=[V[i][0]+(full[0]-V[i][0])*f,V[i][1]+(full[1]-V[i][1])*f,V[i][2]+(full[2]-V[i][2])*f];if(flipOk(i,cnd)){nw=cnd;break;}}
+    if(!nw)continue;
+    if(SV)SV[i]=v3a(SV[i],v3s(nw,V[i]));V[i]=nw;n++;}
+  if(n)commitBoundVerts(rb,b,V,SV,oldL);
   return{n,t:nv};
 }
 function scaleBoxBound(rb,b,S){
@@ -23031,7 +23177,7 @@ function addonXml(name){
       <ptfxAssetName>null</ptfxAssetName>
       <audioNameHash>FELON</audioNameHash>
       <layout>LAYOUT_STANDARD</layout>
-      <coverBoundOffsets>POLICE_COVER_OFFSET_INFO</coverBoundOffsets>
+      <coverBoundOffsets>FELON_COVER_OFFSET_INFO</coverBoundOffsets>
       <explosionInfo>EXPLOSION_INFO_DEFAULT</explosionInfo>
       <scenarioLayout />
       <cameraName>DEFAULT_FOLLOW_VEHICLE_CAMERA</cameraName>
@@ -23054,9 +23200,9 @@ function addonXml(name){
       <shouldUseCinematicViewMode value="true" />
       <shouldCameraTransitionOnClimbUpDown value="false" />
       <shouldCameraIgnoreExiting value="false" />
-      <AllowPretendOccupants value="true" />
-      <AllowJoyriding value="true" />
-      <AllowSundayDriving value="true" />
+      <AllowPretendOccupants value="false" />
+      <AllowJoyriding value="false" />
+      <AllowSundayDriving value="false" />
       <AllowBodyColorMapping value="true" />
       <wheelScale value="0.250000" />
       <wheelScaleRear value="0.250000" />
@@ -23070,12 +23216,12 @@ function addonXml(name){
       <damageOffsetScale value="1.000000" />
       <diffuseTint value="0x00FFFFFF" />
       <steerWheelMult value="1.000000" />
-      <HDTextureDist value="5.000000" />
+      <HDTextureDist value="25.000000" />
       <lodDistances content="float_array">
-        15.000000
-        30.000000
-        60.000000
-        120.000000
+        500.000000
+        500.000000
+        500.000000
+        500.000000
         500.000000
         500.000000
       </lodDistances>
@@ -23087,13 +23233,13 @@ function addonXml(name){
       <visibleSpawnDistScale value="1.000000" />
       <trackerPathWidth value="2.000000" />
       <weaponForceMult value="1.000000" />
-      <frequency value="100" />
+      <frequency value="0" />
       <swankness>SWANKNESS_3</swankness>
-      <maxNum value="10" />
-      <flags>FLAG_AVERAGE_CAR</flags>
+      <maxNum value="0" />
+      <flags>FLAG_AVERAGE_CAR FLAG_NO_BROKEN_DOWN_SCENARIO FLAG_DONT_SPAWN_IN_CARGEN</flags>
       <type>VEHICLE_TYPE_CAR</type>
       <plateType>VPT_FRONT_AND_BACK_PLATES</plateType>
-      <dashboardType>VDT_FEROCI</dashboardType>
+      <dashboardType>VDT_RACE</dashboardType>
       <vehicleClass>VC_SEDAN</vehicleClass>
       <wheelType>VWT_SPORT</wheelType>
       <trailers />
@@ -23117,10 +23263,10 @@ function addonXml(name){
       <buoyancySphereSizeScale value="1.000000" />
       <pOverrideRagdollThreshold type="NULL" />
       <firstPersonDrivebyData>
-        <Item>STD_POLICE_FRONT_LEFT</Item>
-        <Item>STD_POLICE_FRONT_RIGHT</Item>
-        <Item>STD_POLICE_REAR_LEFT</Item>
-        <Item>STD_POLICE_REAR_RIGHT</Item>
+        <Item>STD_BUFFALO_FRONT_LEFT</Item>
+        <Item>STD_BUFFALO_FRONT_RIGHT</Item>
+        <Item>STD_BALLER_REAR_LEFT</Item>
+        <Item>STD_BALLER_REAR_RIGHT</Item>
       </firstPersonDrivebyData>
     </Item>
   </InitDatas>
@@ -23325,8 +23471,8 @@ function addonMetaCustom(o,name,gameName){
       const isEm=car.c===10||!!(car.flags&8),isSup=car.c===3||car.c===4||car.c===5;
       const aud=isEm?(car.m==='fbi2'?'POLICE':car.m.toUpperCase()):(car.dlcIdx===0?car.m.toUpperCase():'FELON');
       const lay=car.m==='stretch'?'LAYOUT_STD_STRETCH':(car.c===9?'LAYOUT_VAN':((car.m==='bus'||car.m==='coach'||car.m==='airbus')?'LAYOUT_BUS':'LAYOUT_STANDARD'));
-      const flags=isEm?'FLAG_HAS_LIVERY FLAG_EXTRAS_REQUIRE FLAG_LAW_ENFORCEMENT FLAG_EMERGENCY_SERVICE FLAG_AVERAGE_CAR FLAG_DONT_SPAWN_IN_CARGEN':'FLAG_AVERAGE_CAR FLAG_HAS_INTERIOR_EXTRAS';
-      const dash=(isEm||isSup||car.m==='stretch')?'VDT_RACE':'VDT_FEROCI';
+      const flags=isEm?'FLAG_HAS_LIVERY FLAG_EXTRAS_REQUIRE FLAG_LAW_ENFORCEMENT FLAG_EMERGENCY_SERVICE FLAG_AVERAGE_CAR FLAG_DONT_SPAWN_IN_CARGEN':'FLAG_AVERAGE_CAR FLAG_NO_BROKEN_DOWN_SCENARIO FLAG_DONT_SPAWN_IN_CARGEN';
+      const dash='VDT_RACE';
       vehicles=xmlSetTag(vehicles,'handlingId',car.h);
       vehicles=xmlSetTag(vehicles,'audioNameHash',aud);
       vehicles=xmlSetTag(vehicles,'vehicleClass','VC_'+car.cls);
