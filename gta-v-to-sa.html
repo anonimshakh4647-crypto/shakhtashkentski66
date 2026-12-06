@@ -22335,6 +22335,8 @@ function matKind(m,isWheel){
   const c=m.color||[255,255,255,255];
   if(isWheel)return{kind:'tire'};
   for(const[rgb,role,side]of LIGHT_ROLE)if(eqc(c,rgb))return{kind:'light',role,side};
+  // SA burilish chiroqlari plagini: chiroq oynasi teksturasi nomi leftflash / rightflash (rang kodi yo'q)
+  if(m.textured&&/^(left|right)flash$/i.test(m.tex||''))return{kind:'light',role:'turn',side:/^left/i.test(m.tex)?'l':'r',byName:true};
   if(eqc(c,[60,255,0]))return{kind:'paint',slot:1};
   if(eqc(c,[255,0,175]))return{kind:'paint',slot:2};
   if(c[3]<250)return{kind:'glass'};
@@ -22808,7 +22810,7 @@ async function convert(opt){
       let lkey=isNeon?'|N':bunkerGlass?'|G':xMir?'|R':xDash?'|H':isCutout?'|D':'';
       if(mk){ // chiroq: tomon -- uchburchak markazi (rang kodi xato bo'lsa ham), markazdagisi -- rang bo'yicha; ID -- GTA 5 jadvali
         const cx=(WP[a*3]+WP[b*3]+WP[c*3])/3,cy=(WP[a*3+1]+WP[b*3+1]+WP[c*3+1])/3;
-        const side=cx<-0.02?'l':cx>0.02?'r':(mk.side||'l'),front=cy>=midY;
+        const side=(mk.byName&&Math.abs(cx)<0.5)?mk.side:cx<-0.02?'l':cx>0.02?'r':(mk.side||'l'),front=cy>=midY;
         // joyi bo'yicha: oldidagi fara/orqa/orqaga-yurish rangli chiroq -- fara (faralar bilan yonadi), orqadagisi -- orqa chiroq;
         // burilish kodlari ham old/orqa joyiga qarab (SA modellarida rang kodlari ko'pincha aralash)
         let role=mk.role;
@@ -22934,7 +22936,8 @@ async function convert(opt){
        rep.info.push('Rul shakli aniq disk emas — aylanmaydi, alohida «'+nm+'» suyagida qotirildi');}}}
   // --- SA qismlari uchun yangi suyaklar: skelet massivlari (suyaklar, matritsalar, ota/bola indekslari, teglar), fragment suyak
   // matritsalari va ularning soni kengaytiriladi. Yangi suyaklar chassis ning bolasi (qimirlamaydi), joyi -- qism markazi.
-  {const names=[...new Set([...groups.values()].filter(g=>!g.wheel&&g.nt&&g.bone&&!D.byName[g.bone]).map(g=>g.bone))];
+  const LBX=((lightUse[5]||lightUse[6])?['indicator_lf','indicator_rf']:[]).filter(n=>!D.byName[n]);
+  {const names=[...new Set([...LBX,...[...groups.values()].filter(g=>!g.wheel&&g.nt&&g.bone&&!D.byName[g.bone]).map(g=>g.bone)])];
     const nb0=D.nb,sk=D.skel,ft=rb.ptr(D.frag+0xA8),room=Math.max(0,128-nb0);   // xavfsiz chegara: jami 128 suyak
     const okArr=!ft||rb.u8(ft+0x10)===nb0;const list=okArr?names.slice(0,room):[];
     if(names.length>list.length){const keep=new Set(list);for(const g of groups.values())if(!g.wheel&&g.bone&&!D.byName[g.bone]&&!keep.has(g.bone))g.bone=partParent.get(g.bone)||'chassis';
@@ -22969,7 +22972,9 @@ async function convert(opt){
       if(rb.u32(D.frag+0xC4)===nb0)rb.w32(D.frag+0xC4,nb);
       nbs.forEach(b=>{D.bones.push(b);if(!(b.name in D.byName))D.byName[b.name]=b;D.byTag[b.tag]=b;});D.nb=nb;D.bp=BP;
       const nKid=PI.filter(x=>x).length;
-      rep.info.push('Alohida qismlar: '+K+' ta SA detali o‘z suyagida'+(nKid?' ('+nKid+' tasi eshik / kapot / bagaj / bamper ichida — o‘sha qism bilan birga harakatlanadi)':'')+': '+list.slice(0,14).join(', ')+(K>14?' …':'')+' — skelet '+nb0+' → '+nb+' suyak');}}
+      const lbAdd=list.filter(n=>LBX.includes(n)),pList=list.filter(n=>!LBX.includes(n)),KP=pList.length;
+      if(KP)rep.info.push('Alohida qismlar: '+KP+' ta SA detali o‘z suyagida'+(nKid?' ('+nKid+' tasi eshik / kapot / bagaj / bamper ichida — o‘sha qism bilan birga harakatlanadi)':'')+': '+pList.slice(0,14).join(', ')+(KP>14?' …':'')+' — skelet '+nb0+' → '+nb+' suyak');
+      if(lbAdd.length)rep.info.push('Old burilish chiroqlari uchun skeletga '+lbAdd.join(' / ')+' suyagi qo‘shildi (shablonda yo‘q edi — GTA 5 old burilishni shu suyak bo‘yicha yoqadi)');}}
   if(P30.dashN)rep.info.push('Spidometr / panel: '+P30.dashN+' ta uchburchak GTA 5 panel yorug‘ligi (vehicle_dash_emissive) bilan — dvigatel yonganda yonadi');
   else if(PS.dash)rep.info.push('Spidometr / panel: rul oldida shkala belgilari topilmadi — panel oddiy qoldi');
   if(P30.mirN)rep.info.push('Yon ko‘zgu: '+P30.mirN+' ta ko‘zgu yuzasi aks ettiruvchi (haqiqiy ko‘zgudek) qilindi');
@@ -23029,7 +23034,7 @@ async function convert(opt){
    const ids=Object.keys(lightUse).map(Number).sort((a,b)=>a-b);
    if(ids.length)rep.info.push('Chiroqlar (GTA 5 ID, vertex alfa): '+ids.map(i=>nm[i]+' = '+i).join(', ')+(tailAs==='brake'?' — SA orqa chirog‘i stop-signal qilib berildi':''));
    else rep.warn.push('SA modelda chiroq materiallari (rang kodlari) topilmadi — GTA 5 da chiroq oynalari yonmaydi, faqat yorug‘lik manbalari ishlaydi');
-   if((lightUse[5]||lightUse[6])&&!D.byName.indicator_lf)rep.warn.push('Old burilish chiroqlari (ID 5/6): shablon skeletida indicator_lf/rf suyagi yo‘q — oynasi ID bilan belgilandi, lekin o‘yinda yonishi tekshirilmagan');}
+   if((lightUse[5]||lightUse[6])&&!(D.byName.indicator_lf&&D.byName.indicator_rf))rep.warn.push('Old burilish chiroqlari (ID 5/6): shablon skeletida indicator_lf/rf suyagi yo‘q — oynasi ID bilan belgilandi, lekin o‘yinda yonishi tekshirilmagan');}
   if(dl.exhaust)for(const b of D.bones)if(/^exhaust(_\d+)?$/i.test(b.name))fixed[b.name]=dl.exhaust.slice();
   setF('engine',dl.engine);setF('petrolcap',dl.petrol);
   if(dl.seatF){setF('seat_dside_f',sideX(dl.seatF,-1));setF('seat_pside_f',sideX(dl.seatF,1));}
