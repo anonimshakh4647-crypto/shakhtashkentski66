@@ -3377,10 +3377,10 @@ function gmSetPos(x, y, z, fromPick) {
 function gmClearGroup(gr) { while (gr.children.length) { const c = gr.children[0]; gr.remove(c); if (c.dispose) c.dispose(); } }
 
 /* uy modeli xarita uchun: XY markazga keltirilgan, Z = birinchi qavat poli */
-const MP = { model: null, open: false, img: null, hover: null, url: null };
+const MP = { model: null, c: [0, 0], open: false, img: null, hover: null, url: null };
 function mapHouseModel() {
     if (MP.model) return MP.model; let m = null; try { m = buildHouse(S.P, {}); } catch (e) { return null; } if (!m) return null;
-    const bb = m.bb; MP.model = shiftXY(m, (bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2); return MP.model;
+    const bb = m.bb; MP.c = [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2]; MP.model = shiftXY(m, MP.c[0], MP.c[1]); return MP.model;
 }
 function gmPlaceHouse() {
     const v = GM.view; if (!v) return; gmClearGroup(v.house); gmClearGroup(v.marker);
@@ -3401,6 +3401,21 @@ function gmPlaceHouse() {
         g.setIndex(new THREE.BufferAttribute(index, 1)); root.add(new THREE.Mesh(g, mats));
     }
     v.house.add(root);
+    gmPlaceMods(v, x, y, z, rot);
+}
+/* loyihadagi modlar (masalan Toshkent teleminorasi) uy bilan birga: GTA paketidagidek joyda (modsForPack bilan bir xil hisob) --
+   uy markaziga nisbatan siljish uy burilishi bilan buriladi, Z = uy Z + mod z, burilish = uy + mod burilishi, o'lcham = mod masshtabi */
+function gmPlaceMods(v, x, y, z, rot) {
+    let list; try { list = modInst().filter(i => i && i.on !== false); } catch (e) { return; } if (!list.length) return;
+    const c = MP.c || [0, 0], ca = Math.cos(rot), sa = Math.sin(rot);
+    for (const it of list) {
+        let md = null; try { md = modLoad(it.id); } catch (e) { console.error(e); } if (!md) continue;
+        let parts; try { parts = modThree(md); } catch (e) { console.error(e); continue; }
+        const mx = (+it.x || 0) - c[0], my = (+it.y || 0) - c[1], g = new THREE.Group();
+        g.position.set(x + mx * ca - my * sa, y + mx * sa + my * ca, z + (+it.z || 0)); g.rotation.z = rot + (+it.rz || 0) * Math.PI / 180; g.scale.setScalar(modK(it));
+        for (const p of parts) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); }
+        v.house.add(g);
+    }
 }
 
 async function gmDraw() {
