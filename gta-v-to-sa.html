@@ -22452,6 +22452,21 @@ function p30Scan(SA,getTex,midY){
   }
   return out;
 }
+// (p32) GTA 5 transport suyaklarining ma'lum nomlari: yangi (SA detali) suyakning tegi ulardan biriga tushsa, o'yin uni o'sha qism
+// (masalan oyna, extra, g'ildirak) deb tanishi mumkin -- shuning uchun bunday teglar chetlab o'tiladi.
+function p32KnownTags(tagOf){const N=[];const a=(...x)=>x.forEach(v=>N.push(v));
+  a('chassis','chassis_lowlod','chassis_dummy','bodyshell','bumper_f','bumper_r','wing_rf','wing_lf','bonnet','boot','windscreen','windscreen_r','roof','roof2','spoiler','struts','numberplate','platelight','interiorlight','dashglow','dials','steering','steeringwheel','hbgrip_l','hbgrip_r','engine','engineblock','overheat','overheat_2','petrolcap','petroltank','petroltank_l','petroltank_r','light_cover','emissives','bobble_head','bobble_base','bobble_hand','slipstream_l','slipstream_r','neon_l','neon_r','neon_f','neon_b','tow_arm','tow_mount_a','tow_mount_b','tipper','legs','bucket','cargodoor','door_hatch_l','door_hatch_r','attach_female','attach_male','handlebars','forks_u','forks_l','swingarm','crank','pedal_r','pedal_l','static_prop','moving_prop','static_prop2','moving_prop2','rudder','rudder2','frame_1','frame_2','extra_ten','wheel_f','wheel_r','headlight_l','headlight_r','taillight_l','taillight_r','indicator_lf','indicator_rf','indicator_lr','indicator_rr','brakelight_l','brakelight_r','brakelight_m','reversinglight_l','reversinglight_r','transmission_f','transmission_m','transmission_r','gun_root','turret_1base','turret_1barrel','rotor_main','rotor_rear','prop_1','prop_2','elevator_l','elevator_r','aileron_l','aileron_r','airbrake_l','airbrake_r','gear_f','gear_rl','gear_rr','tail');
+  for(const x of['lf','rf','lr','rr','lm','rm'])a('window_'+x,'doorlight_'+x,'suspension_'+x,'spring_'+x);
+  for(const x of['dside_f','dside_r','pside_f','pside_r'])a('door_'+x,'handle_'+x,'seat_'+x);
+  for(let i=1;i<=7;i++)a('seat_dside_r'+i,'seat_pside_r'+i);
+  for(const x of['lf','rf','lr','rr','lm1','rm1','lm2','rm2','lm3','rm3'])a('wheel_'+x,'hub_'+x,'wheelmesh_'+x);
+  for(const x of['lf','rf','lr','rr'])for(let i=1;i<=3;i++)a('window_'+x+i);
+  a('exhaust');for(let i=2;i<=16;i++)a('exhaust_'+i);
+  for(let i=1;i<=20;i++)a('siren'+i,'siren_glass'+i);
+  for(let i=1;i<=4;i++)a('extralight_'+i,'arm_'+i,'frame_pickup_'+i,'gun_barrel'+i);
+  for(let i=1;i<=14;i++)a('extra_'+i);for(let i=1;i<=10;i++)a('break_extra_'+i);for(let i=1;i<=16;i++)a('mod_col_'+i);for(let i=1;i<=13;i++)a('soft_'+i);
+  for(const c of 'abcdefghijklmnopqrstuvwxyz')a('misc_'+c);
+  return new Set(N.map(tagOf));}
 function saScan(dff){
   const X=G.DFF._t,ctx=X.dffCtx(dff),W=new Map();
   const world=f=>{if(!W.has(f))W.set(f,X.fWorld(f));return W.get(f);};
@@ -22861,7 +22876,8 @@ async function convert(opt){
   const partBone=(m,par)=>{if(partNameMap.has(m))return partNameMap.get(m);
     if(m===chassisMain&&!par){partNameMap.set(m,'chassis');return'chassis';}
     let sn=sanit(m);if(RESV.test(sn))sn='sa_'+sn;let nm=sn,k=2;while(usedPartNames.has(nm))nm=sn+'_'+(k++);usedPartNames.add(nm);partNameMap.set(m,nm);if(par)partParent.set(nm,par);return nm;};
-  // shablon qismi (eshik, kapot, bagaj, bamper, rul): asosiy atomik -- shablon suyagiga, qolgan detallari -- shu suyakning BOLASI (birga harakatlanadi)
+  // shablon qismi (eshik, kapot, bagaj, bamper, rul): uning BARCHA SA detallari -- shablon suyagining o'ziga. Bola suyak qilinmaydi:
+  // skelet oxiriga qo'shilgan eshik bolalari bilan GTA 5 da ochilgan eshiklar mashinadan ajralib uchib ketdi (p28 dan oldingi tuzilma o'yinda to'g'ri ishlagan).
   const mainOfPart=new Map();
   {const byP=new Map();for(const m of SA.meshes){if(m.part.startsWith('@')||m.part==='chassis'||!D.byName[m.part])continue;if(!byP.has(m.part))byP.set(m.part,[]);byP.get(m.part).push(m);}
    for(const [pt,L] of byP){const re=(SA_PART.find(x=>x[1]===pt)||[])[0];const cand=L.filter(m=>re&&re.test(m.name||'')&&!/_dummy$/i.test(m.name||''));
@@ -22869,7 +22885,7 @@ async function convert(opt){
   const P30=(()=>{try{return p30Scan(SA,getTex,midY);}catch(e){return{MIRF:new Map(),DASHF:new Map(),DASH_C:null,dashN:0,mirN:0,info:['p30: '+(e&&e.message||e)]};}})();
   if(!PS.dash&&P30.DASHF.size){P30.DASHF.clear();P30.dashN=0;P30.DASH_C=null;}
   for(const m of SA.meshes){if(m.part.startsWith('@'))continue;
-    const tb=(m.part==='chassis'||!D.byName[m.part])?partBone(m):(mainOfPart.get(m.part)===m?m.part:partBone(m,m.part));
+    const tb=(m.part==='chassis'||!D.byName[m.part])?partBone(m):m.part;
     addMesh(m,tb,false,null);}
   // g'ildirak (wheel_lf suyagi fazosida): dummy markazidan, o'ng tomondagi bo'lsa 180° burib chap qilamiz
   let wheelR=0,wheelHW=0;
@@ -22945,10 +22961,11 @@ async function convert(opt){
     if(list.length){const K=list.length,nb=nb0+K,ob=D.bp-16;
       const BK=heap.alloc(16+nb*0x50,16);rb.zero(BK,16+nb*0x50);rb.bytes(BK,16+nb0*0x50).set(rb.bytes(ob,16+nb0*0x50));rb.w32(BK,nb);const BP=BK+16;
       const usedT=new Set(D.bones.map(b=>b.tag)),tagOf=str=>{let h=0;for(const ch of str.toUpperCase()){h=((h<<4)+ch.charCodeAt(0))>>>0;const x=(h&0xF0000000)>>>0;if(x)h=(h^(x>>>24))>>>0;h=(h&~x)>>>0;}return h%0xFE8F+0x170;};
+      const KNOWN_T=p32KnownTags(tagOf);
       const parOf=nm=>{const pp=partParent.get(nm);return pp&&D.byName[pp]?D.byName[pp].i:0;};
       const PI=list.map(parOf),kidsNew=new Map();PI.forEach((pi,j)=>{if(!kidsNew.has(pi))kidsNew.set(pi,[]);kidsNew.get(pi).push(nb0+j);});
       const I3=[[1,0,0],[0,1,0],[0,0,1]],nbs=[];
-      list.forEach((nm,j)=>{const i=nb0+j,a=BP+i*0x50;let tag=tagOf(nm);while(usedT.has(tag))tag=tag>=0xFFF0?0x170:tag+1;usedT.add(tag);
+      list.forEach((nm,j)=>{const i=nb0+j,a=BP+i*0x50;let tag=tagOf(nm);const own=LBX.includes(nm);while(usedT.has(tag)||(!own&&KNOWN_T.has(tag)))tag=tag>=0xFFF0?0x170:tag+1;usedT.add(tag);
         rb.wf(a+12,1);rb.wf(a+0x20,1);rb.wf(a+0x24,1);rb.wf(a+0x28,1);rb.wf(a+0x2C,1);rb.w16(a+0x32,PI[j]);
         const sl=al(nm.length+1,16),sp=heap.alloc(sl,16);rb.zero(sp,sl);for(let k=0;k<nm.length;k++)rb.w8(sp+k,nm.charCodeAt(k)&127);rb.wp(a+0x38,sp);
         rb.w16(a+0x40,7);rb.w16(a+0x42,i);rb.w16(a+0x44,tag);rb.w16(a+0x46,i);
