@@ -22340,6 +22340,116 @@ function matKind(m,isWheel){
   if(c[3]<250)return{kind:'glass'};
   return{kind:'spec'};
 }
+// (p30) Spidometr (haydovchi paneli) yorug'ligi va yon ko'zgu oynasi uchun SA uchburchaklarini belgilash.
+//  * Panel: rul oldidagi, haydovchiga qaragan qism. (a) mayda yorug' belgilar (raqamlar, shkala chiziqlari, ko'rsatkich) --
+//    tekstura/rang namunasi uchburchakning o'z UV nuqtalarida olinadi; (b) asosan shu yerda ishlatiladigan shkala teksturasi
+//    (to'q fon + yorug' belgilar) yoki nomi spidometr/pribor/gauge/dial... bo'lgan tekstura/detal.
+//    Yorug' plastmassa panel butunlay yonib ketmasligi uchun: (a) to'plami jami 0.035 m2 dan katta bo'lsa -- olinmaydi.
+//  * Ko'zgu: mashinaning old yon tomonida (g'ildiraklardan tashqarida, belbog' balandligida), orqaga/oldga qaragan, tekis,
+//    kichik (0.003..0.06 m2), oq/kumush (yorug') plastinka; yoki teksturasi/detali nomi mirror/zerkal...
+const P30_GAUGE=/speedo|spido|spedo|pribor|gauge|(^|[^a-z])dials?|tacho|cluster|tablo|shkala|odomet|vehicledash/i;
+const P30_MIRROR=/mirr|zerkal|zerk|zerc|spiegel|retrov|rearview/i;
+function p30Scan(SA,getTex,midY){
+  const out={MIRF:new Map(),DASHF:new Map(),DASH_C:null,dashN:0,mirN:0,info:[]};
+  const WPc=new Map();
+  const wpOf=m=>{if(WPc.has(m))return WPc.get(m);const g=m.g,P=g.pos,n=g.nV,r=m.T.r,tp=m.T.p,A=new Float32Array(n*3);
+    for(let i=0;i<n;i++){const x=P[i*3],y=P[i*3+1],z=P[i*3+2];const a=x*r[0]+y*r[3]+z*r[6]+tp[0],b=x*r[1]+y*r[4]+z*r[7]+tp[1],c=x*r[2]+y*r[5]+z*r[8]+tp[2];
+      A[i*3]=Number.isFinite(a)?a:0;A[i*3+1]=Number.isFinite(b)?b:0;A[i*3+2]=Number.isFinite(c)?c:0;}
+    WPc.set(m,A);return A;};
+  const TX=new Map();
+  const tx=nm=>{const k=(nm||'').toLowerCase();if(!k)return null;if(TX.has(k))return TX.get(k);let t=null;try{t=getTex(k);}catch(e){t=null;}
+    if(!(t&&t.rgba&&t.w>0&&t.h>0&&t.rgba.length>=t.w*t.h*4))t=null;TX.set(k,t);return t;};
+  const pix=(t,u,v)=>{if(!Number.isFinite(u)||!Number.isFinite(v))return null;let x=Math.floor((u-Math.floor(u))*t.w),y=Math.floor((v-Math.floor(v))*t.h);
+    x=Math.min(t.w-1,Math.max(0,x));y=Math.min(t.h-1,Math.max(0,y));const i=(y*t.w+x)*4;return[t.rgba[i],t.rgba[i+1],t.rgba[i+2],t.rgba[i+3]];};
+  const TS=new Map();
+  const tstat=t=>{if(TS.has(t))return TS.get(t);const p=t.rgba,st=Math.max(1,Math.floor(p.length/4/16384))*4;let n=0,d=0,b=0,s=0;
+    for(let i=0;i+3<p.length;i+=st){if(p[i+3]<128)continue;const l=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2];n++;s+=l;if(l<60)d++;else if(l>170)b++;}
+    const r=n?{avg:s/n,dark:d/n,bright:b/n}:{avg:0,dark:1,bright:0};TS.set(t,r);return r;};
+  const matTex=mt=>(mt&&mt.textured&&mt.tex)?mt.tex:'';
+  // materialning o'rtacha yorqinligi (tekstura o'rtachasi x rang); tekstura TXD da bo'lmasa -- null
+  const matLum=mt=>{const c=mt.color||[255,255,255,255],tn=matTex(mt);if(!tn)return 0.299*c[0]+0.587*c[1]+0.114*c[2];
+    const t=tx(tn);if(!t)return null;const a=tstat(t).avg;return a*(0.299*c[0]+0.587*c[1]+0.114*c[2])/255;};
+  // uchburchak yorqinligi -- uchta uchi va markazidagi UV nuqtalarda
+  const triLum=(mt,UV,a,b,c)=>{const col=mt.color||[255,255,255,255],tn=matTex(mt);
+    if(!tn)return{l:0.299*col[0]+0.587*col[1]+0.114*col[2],a:col[3]!=null?col[3]:255};
+    const t=tx(tn);if(!t||!UV)return null;
+    const us=[[UV[a*2],UV[a*2+1]],[UV[b*2],UV[b*2+1]],[UV[c*2],UV[c*2+1]]];us.push([(us[0][0]+us[1][0]+us[2][0])/3,(us[0][1]+us[1][1]+us[2][1])/3]);
+    let L=0,AL=0,n=0;for(const q of us){const p=pix(t,q[0],q[1]);if(!p)continue;L+=(0.299*p[0]*col[0]+0.587*p[1]*col[1]+0.114*p[2]*col[2])/255;AL+=p[3];n++;}
+    return n?{l:L/n,a:AL/n}:null;};
+  const kindOf=mt=>matKind(mt||{color:[255,255,255,255]},false).kind;
+  // kuzov chegaralari (barqaror: 0.5% / 99.5% kvantillar) va rul
+  const xs=[],zs=[];const sw=[1e9,1e9,1e9,-1e9,-1e9,-1e9];let nSw=0;
+  for(const m of SA.meshes){if(m.part.startsWith('@'))continue;const A=wpOf(m),st=Math.max(1,Math.floor(A.length/3/20000));
+    for(let i=0;i<A.length;i+=3*st){xs.push(Math.abs(A[i]));zs.push(A[i+2]);}
+    if(m.part==='steeringwheel'){for(let i=0;i<A.length;i+=3){for(let k=0;k<3;k++){if(A[i+k]<sw[k])sw[k]=A[i+k];if(A[i+k]>sw[k+3])sw[k+3]=A[i+k];}}nSw+=A.length/3;}}
+  if(!xs.length)return out;
+  xs.sort((p,q)=>p-q);zs.sort((p,q)=>p-q);
+  const q_=(a,f)=>a[Math.min(a.length-1,Math.max(0,Math.floor(f*(a.length-1))))];
+  const halfW=q_(xs,0.995),zMin=q_(zs,0.005),zMax=q_(zs,0.995),H=Math.max(0.3,zMax-zMin);
+  const wds=Object.values(SA.wheelD||{}).map(f=>SA.pos(f)).filter(p=>p&&p.every(Number.isFinite));
+  const wX=wds.length?wds.reduce((a,p)=>a+Math.abs(p[0]),0)/wds.length:0,frontY=wds.length?Math.max(...wds.map(p=>p[1])):null;
+  // ---------- panel (spidometr) ----------
+  const swD=Math.max(sw[3]-sw[0],sw[5]-sw[2]),hasBox=nSw>=30&&swD>=0.2&&swD<=0.8;
+  {
+    const sc=[(sw[0]+sw[3])/2,(sw[1]+sw[4])/2,(sw[2]+sw[5])/2],R=Math.max(0.2,0.55*swD);
+    const inBox=(x,y,z)=>hasBox&&Math.abs(x-sc[0])<=R&&y>=sc[1]+0.03&&y<=sc[1]+0.5&&z>=sc[2]-0.08&&z<=sc[2]+0.38;
+    // rul bo'lmasa (yoki tashqarida) -- faqat nomli detallar uchun: salonning old qismi
+    const cab=(x,y,z)=>Math.abs(x)<=0.8*halfW&&z>=zMin+0.3*H&&z<=zMax&&(frontY==null||(y>=midY-0.8&&y<=frontY));
+    const B=[],A_=[];let aB=0,aA=0;
+    for(const m of SA.meshes){if(m.part!=='chassis')continue;const g=m.g,A=wpOf(m),UV=g.uvs&&g.uvs[0],mats=g.materials||[],nT=g.nTri;
+      const tot=new Float64Array(mats.length),inA=new Float64Array(mats.length),nmA=new Float64Array(mats.length),inL=[],nmL=[];for(let i=0;i<mats.length;i++){inL.push([]);nmL.push([]);}
+      for(let t=0;t<nT;t++){const a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2],mi=g.tris[t*4+3],mt=mats[mi];if(!mt||a===b||b===c||a===c)continue;
+        const e1=[A[b*3]-A[a*3],A[b*3+1]-A[a*3+1],A[b*3+2]-A[a*3+2]],e2=[A[c*3]-A[a*3],A[c*3+1]-A[a*3+1],A[c*3+2]-A[a*3+2]];
+        const n=[e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]],nl=Math.hypot(n[0],n[1],n[2]),ar=nl/2;if(!(ar>1e-10))continue;
+        tot[mi]+=ar;
+        const cx=(A[a*3]+A[b*3]+A[c*3])/3,cy=(A[a*3+1]+A[b*3+1]+A[c*3+1])/3,cz=(A[a*3+2]+A[b*3+2]+A[c*3+2])/3;
+        if(Math.abs(n[1])/nl<0.55)continue;
+        if(!inBox(cx,cy,cz)){if(cab(cx,cy,cz)){nmA[mi]+=ar;nmL[mi].push([t,ar,cx,cy,cz]);}continue;}
+        inA[mi]+=ar;inL[mi].push([t,ar,cx,cy,cz]);
+        if(ar>0.0015||kindOf(mt)!=='spec')continue;
+        // teksturasiz -- faqat oqqa yaqin (kulrang xrom halqalar belgi emas); teksturali -- o'z UV nuqtasidagi rang
+        const L=triLum(mt,UV,a,b,c);if(!L||L.a<128||L.l<(matTex(mt)?150:185))continue;
+        B.push([m,t,ar,cx,cy,cz]);aB+=ar;}
+      for(let mi=0;mi<mats.length;mi++){const mt=mats[mi];if((!inL[mi].length&&!nmL[mi].length)||kindOf(mt)!=='spec')continue;const tn=matTex(mt),t=tn?tx(tn):null;if(!t)continue;
+        const named=P30_GAUGE.test(tn)||P30_GAUGE.test(m.name||'');
+        if(named){const a2=inA[mi]+nmA[mi];if(a2>=0.3*tot[mi]&&a2<=0.08)for(const q of inL[mi].concat(nmL[mi])){A_.push([m,...q]);aA+=q[1];}continue;}
+        if(inL[mi].length&&inA[mi]>=0.8*tot[mi]&&tot[mi]>=0.0015&&tot[mi]<=0.06){const S=tstat(t);
+          if(S.dark>=0.35&&S.bright>=0.02&&S.bright<=0.45)for(const q of inL[mi]){A_.push([m,...q]);aA+=q[1];}}}}
+    // (a) mayda belgilar: har material kamida 12 ta bo'lsin (tasodifiy yorug' bo'lakchalar -- masalan kuzov rasmidan -- olinmaydi)
+    {const cnt=new Map();for(const q of B){const k=q[0].name+'|'+q[0].g.tris[q[1]*4+3];cnt.set(k,(cnt.get(k)||0)+1);}
+     const B2=B.filter(q=>cnt.get(q[0].name+'|'+q[0].g.tris[q[1]*4+3])>=12);aB=B2.reduce((s_,q)=>s_+q[2],0);B.length=0;B.push(...B2);}
+    let use=A_.slice();
+    if(B.length>=12&&aB<=0.035)use=use.concat(B);
+    else if(B.length)out.info.push('panel: yorug‘ belgilar '+B.length+' ta, jami '+aB.toFixed(3)+' m² — spidometr belgisi emas deb olinmadi');
+    if(use.length){let ca=[0,0,0],sa=0;
+      for(const [m,t,ar,cx,cy,cz] of use){let f=out.DASHF.get(m);if(!f){f=new Uint8Array(m.g.nTri);out.DASHF.set(m,f);}if(!f[t]){f[t]=1;out.dashN++;ca[0]+=cx*ar;ca[1]+=cy*ar;ca[2]+=cz*ar;sa+=ar;}}
+      if(sa>0)out.DASH_C=ca.map(v=>v/sa);}
+  }
+  // ---------- yon ko'zgu ----------
+  for(const m of SA.meshes){if(m.part.startsWith('@')||m.part==='steeringwheel')continue;const g=m.g,A=wpOf(m),mats=g.materials||[],nT=g.nTri;
+    const meshNamed=P30_MIRROR.test(m.name||'');const acc=new Map();
+    for(let t=0;t<nT;t++){const a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2],mi=g.tris[t*4+3],mt=mats[mi];if(!mt||a===b||b===c||a===c)continue;
+      const k0=kindOf(mt);if(k0==='light'||k0==='paint'||k0==='glass')continue;
+      const e1=[A[b*3]-A[a*3],A[b*3+1]-A[a*3+1],A[b*3+2]-A[a*3+2]],e2=[A[c*3]-A[a*3],A[c*3+1]-A[a*3+1],A[c*3+2]-A[a*3+2]];
+      const n=[e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]],nl=Math.hypot(n[0],n[1],n[2]),ar=nl/2;if(!(ar>1e-10))continue;
+      const cx=(A[a*3]+A[b*3]+A[c*3])/3,key=mi*2+(cx<0?0:1);let o=acc.get(key);
+      if(!o){o={mi,A:0,ny:0,c:[0,0,0],mn:[1e9,1e9,1e9],mx:[-1e9,-1e9,-1e9],T:[]};acc.set(key,o);}
+      o.A+=ar;o.ny+=Math.abs(n[1])/2;o.T.push(t);
+      for(const v of[a,b,c])for(let k=0;k<3;k++){const w=A[v*3+k];o.c[k]+=w*ar/3;if(w<o.mn[k])o.mn[k]=w;if(w>o.mx[k])o.mx[k]=w;}}
+    for(const o of acc.values()){const mt=mats[o.mi],tn=matTex(mt);if(!(o.A>0))continue;
+      const c=o.c.map(v=>v/o.A),ex=o.mx[0]-o.mn[0],ey=o.mx[1]-o.mn[1],ez=o.mx[2]-o.mn[2],fy=o.ny/o.A;
+      const texNamed=P30_MIRROR.test(tn);
+      const shape=o.A>=0.003&&o.A<=0.06&&fy>=0.6&&ey<=0.2&&ex<=0.4&&ez<=0.35&&ex>=0.05&&ez>=0.03;
+      const lum=matLum(mt),bright=lum!=null&&lum>=165;
+      const place=Math.abs(c[0])>=Math.max(0.72*halfW,wX>0?wX+0.08:0)&&c[2]>=zMin+0.38*H&&c[2]<=zMin+0.88*H&&(frontY==null||(c[1]>=midY-0.3&&c[1]<=frontY+0.15));
+      const ok=(texNamed&&o.A<=0.08&&fy>=0.5)||(shape&&bright&&(meshNamed||place));
+      if(!ok)continue;
+      let f=out.MIRF.get(m);if(!f){f=new Uint8Array(nT);out.MIRF.set(m,f);}
+      for(const t of o.T)if(!f[t]){f[t]=1;}
+      out.mirN++;}
+  }
+  return out;
+}
 function saScan(dff){
   const X=G.DFF._t,ctx=X.dffCtx(dff),W=new Map();
   const world=f=>{if(!W.has(f))W.set(f,X.fWorld(f));return W.get(f);};
@@ -22428,6 +22538,7 @@ function pickShaders(D,decls){
     decal:best(by(/^vehicle_decal$|^vehicle_decal2$|^vehicle_badges$/),/^vehicle_decal$/),
     mesh:best(by(/^vehicle_mesh$|^vehicle_generic$|^spec$|^normal_spec$|^default/),/^vehicle_mesh$/),
     tire:best(by(/^vehicle_tire/)),spec:best(by(/^spec$|^normal_spec$|^vehicle_mesh$|^vehicle_generic$|^default/),/^spec$/)};
+  P.dash=by(/^vehicle_dash_emissive$/).filter(used)[0]||null;
   if(!P.spec)P.spec=best(D.shaders.filter(s=>!/paint|glass|light|tire|emissive|blurred/.test(s.name)))||D.shaders[0];
   for(const k of['paint','glass','light','tire'])if(!P[k])P[k]=P.spec;
   return P;
@@ -22554,7 +22665,7 @@ async function convert(opt){
     try{const t=getTex(k);if(t&&t.rgba){const px=t.rgba,st=Math.max(1,Math.floor(px.length/4/65536))*4;let c=0,d=0;
       for(let i=0;i<px.length;i+=st){if(px[i+3]<128)continue;c++;if(0.299*px[i]+0.587*px[i+1]+0.114*px[i+2]<50)d++;}r=c>0&&d>=0.25*c;}}catch(e){r=false;}
     darkCache.set(k,r);return r;};
-  const shKind=g=>(g.kind==='spec'&&g.tex&&g.gloss&&PS.mesh&&!texDark(g.tex))?'mesh':g.kind;
+  const shKind=g=>g.kind==='mirror'?(PS.mesh?'mesh':'spec'):g.kind==='dash'?(PS.dash?'dash':'spec'):(g.kind==='spec'&&g.tex&&g.gloss&&PS.mesh&&!texDark(g.tex))?'mesh':g.kind;
   // Asosiy va g'ildirak uchun vertex formati (sintetik vehicle_decal S650 dagidek 0x405f/0x4059 ishlatadi)
   const declFor=(key,g)=>{
     const k=shKind(g);
@@ -22671,6 +22782,7 @@ async function convert(opt){
     const doorProf=isDoor?doorGlassProfile(WP,g.tris,g.nTri,mats):null;
     const wp=i=>[WP[i*3],WP[i*3+1],WP[i*3+2]];
     const remap=new Map();let lastKey=null,lastG=null,lastRm=null;
+    const mirF=isWheel?null:P30.MIRF.get(m),dashF=isWheel?null:P30.DASHF.get(m);
     const bbAdd=(bb,i)=>{const x=WP[i*3],y=WP[i*3+1],z=WP[i*3+2];if(x<bb.mn[0])bb.mn[0]=x;if(y<bb.mn[1])bb.mn[1]=y;if(z<bb.mn[2])bb.mn[2]=z;if(x>bb.mx[0])bb.mx[0]=x;if(y>bb.mx[1])bb.mx[1]=y;if(z>bb.mx[2])bb.mx[2]=z;bb.n++;};
     const matInfo=new Map(),rTri=new Int32Array(3);
     for(let t=0;t<g.nTri;t++){
@@ -22691,8 +22803,9 @@ async function convert(opt){
       // chiroq atlas (vehiclelights128) bilan, TXD da atlas yo'q, lekin niqobda asl tekstura bor (sayt chiroqlarni tuzatganda yozadi) --
       // chiroq o'zining asl teksturasi bilan (ikkinchi UV to'plami) yonadi, tekis rang emas
       if(mk&&UV2&&/^vehiclelights(128)?$/.test(tex)&&mt.mask){const am=getTex(tex);if(!(am&&am.rgba)){const mm=String(mt.mask).toLowerCase(),mt2=getTex(mm);if(mt2&&mt2.rgba){tex=mm;useU2=true;}}}
-      const isCutout=!isNeon&&!mk&&!bunkerGlass&&hasCutoutTex(tex)&&((mc[3]!=null?mc[3]:255)>=220||(!isWinFrame&&!/glass|stekl|okn|wind/i.test(tex+' '+(m.name||''))));
-      let lkey=isNeon?'|N':bunkerGlass?'|G':isCutout?'|D':'';
+      const xMir=!isNeon&&!isWheel&&!mk&&!bunkerGlass&&mirF?mirF[t]:0,xDash=!isNeon&&!isWheel&&!mk&&!bunkerGlass&&!xMir&&dashF?dashF[t]:0;
+      const isCutout=!isNeon&&!mk&&!bunkerGlass&&!xMir&&!xDash&&hasCutoutTex(tex)&&((mc[3]!=null?mc[3]:255)>=220||(!isWinFrame&&!/glass|stekl|okn|wind/i.test(tex+' '+(m.name||''))));
+      let lkey=isNeon?'|N':bunkerGlass?'|G':xMir?'|R':xDash?'|H':isCutout?'|D':'';
       if(mk){ // chiroq: tomon -- uchburchak markazi (rang kodi xato bo'lsa ham), markazdagisi -- rang bo'yicha; ID -- GTA 5 jadvali
         const cx=(WP[a*3]+WP[b*3]+WP[c*3])/3,cy=(WP[a*3+1]+WP[b*3+1]+WP[c*3+1])/3;
         const side=cx<-0.02?'l':cx>0.02?'r':(mk.side||'l'),front=cy>=midY;
@@ -22705,15 +22818,15 @@ async function convert(opt){
         const tgt=lightTarget(role,side,front),slot=role==='fog'?'fog_'+side:tgt;lkey=tgt+'|'+role+'|'+slot;}
       const mkey=mi+'|'+lkey;
       let mi_=matInfo.get(mkey);
-      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=isNeon?'light':bunkerGlass?'glass':isCutout?'decal':mk2.kind,lid=0,role='',slot='',emiss=0;
+      if(!mi_){const mk2=mk||matKind(mt,isWheel);let bone=targetBone,kind=isNeon?'light':bunkerGlass?'glass':xMir?'mirror':xDash?'dash':isCutout?'decal':mk2.kind,lid=0,role='',slot='',emiss=0;
         if(isNeon){role='neon';emiss=(mt.amb!=null&&mt.amb>=10)?12.0:7.5;}
         else if(mk){const [tgt,r,sl]=lkey.split('|');role=r;slot=sl;lid=LIGHT_ID[tgt]||0;emiss=6.5;
           // chiroq o'z SA detalida (suyagida) qoladi -- boshqa detallar bilan bitta chiroq suyagiga yig'ilmaydi.
           // Yonishi vertex alfa ID bilan (lid), yorug'lik manbasi -- chiroq suyagi joyida (lightPts dan)
           }
-        const tint=(kind==='paint'||kind==='light')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
+        const tint=(kind==='paint'||kind==='light'||kind==='mirror')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
         // Teksturali kuzov qoplamasi (livery, mcls_tex) va to'q plastiklar haqiqiy xrom emas — 235 spec qora rangni ko'zgu-kulrang qilib qo'yadi
-        const shiny=kind==='spec'&&(/chrom|hrom|krom|mirror|zerkal|alloy|nickel/i.test(tex)||(!tex&&!!mt.fx&&Math.min(mc[0],mc[1],mc[2])>=110));
+        const shiny=kind==='mirror'||kind==='spec'&&(/chrom|hrom|krom|mirror|zerkal|alloy|nickel/i.test(tex)||(!tex&&!!mt.fx&&Math.min(mc[0],mc[1],mc[2])>=110));
         const gloss=kind==='spec'&&!!mt.fx;
         const wFx=isWheel&&!!mt.fx;
         const alRaw=kind==='glass'?(bunkerGlass?100:(mc[3]!=null?mc[3]:255)):255;   // qora (bunker) oyna -- ochroq tonirovka (orqa oyna qorayib ketmasin)
@@ -22751,6 +22864,8 @@ async function convert(opt){
   {const byP=new Map();for(const m of SA.meshes){if(m.part.startsWith('@')||m.part==='chassis'||!D.byName[m.part])continue;if(!byP.has(m.part))byP.set(m.part,[]);byP.get(m.part).push(m);}
    for(const [pt,L] of byP){const re=(SA_PART.find(x=>x[1]===pt)||[])[0];const cand=L.filter(m=>re&&re.test(m.name||'')&&!/_dummy$/i.test(m.name||''));
     const pool=cand.length?cand:L;let best=pool[0];for(const m of pool)if(m.g.nTri>best.g.nTri)best=m;mainOfPart.set(pt,best);}}
+  const P30=(()=>{try{return p30Scan(SA,getTex,midY);}catch(e){return{MIRF:new Map(),DASHF:new Map(),DASH_C:null,dashN:0,mirN:0,info:['p30: '+(e&&e.message||e)]};}})();
+  if(!PS.dash&&P30.DASHF.size){P30.DASHF.clear();P30.dashN=0;P30.DASH_C=null;}
   for(const m of SA.meshes){if(m.part.startsWith('@'))continue;
     const tb=(m.part==='chassis'||!D.byName[m.part])?partBone(m):(mainOfPart.get(m.part)===m?m.part:partBone(m,m.part));
     addMesh(m,tb,false,null);}
@@ -22855,11 +22970,31 @@ async function convert(opt){
       nbs.forEach(b=>{D.bones.push(b);if(!(b.name in D.byName))D.byName[b.name]=b;D.byTag[b.tag]=b;});D.nb=nb;D.bp=BP;
       const nKid=PI.filter(x=>x).length;
       rep.info.push('Alohida qismlar: '+K+' ta SA detali o‘z suyagida'+(nKid?' ('+nKid+' tasi eshik / kapot / bagaj / bamper ichida — o‘sha qism bilan birga harakatlanadi)':'')+': '+list.slice(0,14).join(', ')+(K>14?' …':'')+' — skelet '+nb0+' → '+nb+' suyak');}}
+  if(P30.dashN)rep.info.push('Spidometr / panel: '+P30.dashN+' ta uchburchak GTA 5 panel yorug‘ligi (vehicle_dash_emissive) bilan — dvigatel yonganda yonadi');
+  else if(PS.dash)rep.info.push('Spidometr / panel: rul oldida shkala belgilari topilmadi — panel oddiy qoldi');
+  if(P30.mirN)rep.info.push('Yon ko‘zgu: '+P30.mirN+' ta ko‘zgu yuzasi aks ettiruvchi (haqiqiy ko‘zgudek) qilindi');
+  for(const x of P30.info)rep.info.push(x);
   // --- yangi suyak joylari ---
   const NW=new Array(D.nb),fixed={};
   const setF=(name,p)=>{if(D.byName[name]&&p)fixed[name]=p;};
   for(const b of D.bones)if(b._part)fixed[b.name]=b._c;
   for(const b in SA.dummies)if(D.byName[b])setF(b,SA.pos(SA.dummies[b]));
+  // eshik lo'lasi: GTA 5 eshikni suyak joyidagi tik o'q atrofida ochadi. Ayrim SA modellarda (masalan Lacetti) eshik dummy'si
+  // eshikning old chetidan 5-45 sm orqada -- ochilganda eshikning old qismi qanot (krilo) ichiga kirib ketadi.
+  // Shunda lo'la eshik geometriyasining old pastki chetiga (tashqi yuzasi yoniga) ko'chiriladi. Odatdagi (dummy old chetda) modellar o'zgarmaydi.
+  {const TFp=G.DFF._t.TF.pt,moved=[];
+   for(const dn of['door_dside_f','door_pside_f','door_dside_r','door_pside_r']){
+     const dp=fixed[dn];if(!dp||!SA.dummies[dn])continue;
+     const Q=[];let z0=1e9,z1=-1e9;
+     for(const m of SA.meshes){if(m.part!==dn)continue;const g=m.g,ps=g.pos;for(let i=0;i<g.nV;i++){const q=TFp([ps[i*3],ps[i*3+1],ps[i*3+2]],m.T);if(!q.every(Number.isFinite))continue;Q.push(q);if(q[2]<z0)z0=q[2];if(q[2]>z1)z1=q[2];}}
+     if(Q.length<20)continue;
+     const zc=z0+0.55*(z1-z0);let yF=-1e9,yR=1e9,sx=0;for(const q of Q){if(q[2]>zc)continue;if(q[1]>yF)yF=q[1];if(q[1]<yR)yR=q[1];sx+=q[0];}
+     let xo=0;for(const q of Q)if(q[2]<=zc&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
+     const len=yF-yR,dy=dp[1]-yF,dx=Math.abs(dp[0])-xo,sg=dp[0]<0?-1:1;
+     if(!(len>=0.6&&len<=1.9&&dy<-0.05&&dy>-0.45&&dp[1]>(yF+yR)/2&&dx>-0.15&&dx<0.25&&sx*sg>0))continue;
+     fixed[dn]=[dx>0.03?sg*xo:dp[0],yF-0.005,dp[2]];moved.push(dn+' (+'+Math.round(-dy*100)+' sm oldga)');}
+   if(moved.length)rep.info.push('Eshik lo‘lasi eshikning old chetiga ko‘chirildi — SA dummy orqada edi, ochilganda eshik qanotga kirib ketardi: '+moved.join(', '));}
+  if(P30.DASH_C){setF('dials',P30.DASH_C);setF('dashglow',P30.DASH_C);}
   for(const b in SA.wheelD)setF(b,SA.pos(SA.wheelD[b]));
   // yetishmagan g'ildiraklar -- simmetriya
   const mir=p=>[-p[0],p[1],p[2]];
@@ -22944,6 +23079,7 @@ async function convert(opt){
   const W_=()=>addT('itv_white',solidTex([255,255,255]),20),SPEC=()=>addT('itv_spec',solidTex([96,96,96]),23),NRM=()=>addT('itv_nrm',solidTex([128,128,255]),22),BLK=()=>addT('itv_black',solidTex([0,0,0]),20);
   const missing=new Set();
   const texFor=(gr)=>{
+    if(gr.kind==='mirror')return addT('itv_mirror',solidTex([26,28,31]),20);
     const glA=gr.kind==='glass'?glassAlphaOut(gr.alpha):255;
     if(gr.tex){const t=getTex(gr.tex);
       if(t&&t.rgba){if(!gr.tint&&glA>=255)return addT(gr.tex,t,20);
@@ -23015,7 +23151,7 @@ async function convert(opt){
         if(ty!==0){if(old){const np=old-src.pp+pp;rb.wp(o,np);if(gr.kind==='light'&&h===HEMISS&&ty===1)rb.wf(np,gr.emiss||6.5);}continue;}
         const oldName=old?rb.str(rb.ptr(old+0x28)):'';
         let nm=null;
-        if(h===HD)nm=diff;else if(!old)nm=null;else if(!(gr.shiny&&h===HS)&&!(gr.role==='neon'&&h===HDIRT)&&keepShared(oldName))nm=oldName;
+        if(h===HD)nm=diff;else if(!old)nm=null;else if(gr.kind==='dash')nm=h===HS?solidN([40,40,40],23):auxTex(gr,h,oldName);else if(!(gr.shiny&&h===HS)&&!(gr.role==='neon'&&h===HDIRT)&&keepShared(oldName))nm=oldName;
         else nm=auxTex(gr,h,oldName);
         rb.wp(o,nm?texRef(nm):0);
       }
@@ -23766,7 +23902,7 @@ function dlclistAdd(bytes,name){
   const res=new Uint8Array(bom+body.length);res.set(u.subarray(0,bom));res.set(body,bom);
   return{bytes:res,added:true,count:items.length+1,line:dlclistLine(name)};
 }
-G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf}};
+G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan}};
 })(GV);
 
 /* Ichki GTA V shablon (felon o‘rni): skelet, fizika, kolliziya, shaderlar. Ko‘rinadigan geometriya va teksturalar YO‘Q (nol qilingan). */
