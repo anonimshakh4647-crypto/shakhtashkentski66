@@ -1787,6 +1787,7 @@ document.addEventListener('keydown', e => {
 /* ---- Server configuration ---- */
 let discoveredApi = '';
 let discoveryDone = false;
+let discoveryPromise = null;
 
 function isLocalHostPage(){
   return location.protocol === 'file:' ||
@@ -1794,13 +1795,20 @@ function isLocalHostPage(){
     location.hostname === '127.0.0.1';
 }
 
+function isLoopbackApi(url){
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(url || '').trim());
+}
+
 function defaultApiUrl(){
+  const remoteFallback = (discoveredApi || DEFAULT_API || '').trim().replace(/\/+$/, '');
   try{
-    const saved = (localStorage.getItem(LS_API) || '').trim();
-    if(saved) return saved.replace(/\/+$/, '');
+    const saved = (localStorage.getItem(LS_API) || '').trim().replace(/\/+$/, '');
+    if(saved){
+      if(!isLocalHostPage() && isLoopbackApi(saved) && remoteFallback) return remoteFallback;
+      return saved;
+    }
   }catch(e){}
-  if(discoveredApi) return discoveredApi.replace(/\/+$/, '');
-  if(DEFAULT_API) return DEFAULT_API.replace(/\/+$/, '');
+  if(remoteFallback) return remoteFallback;
   if((location.protocol === 'http:' || location.protocol === 'https:') &&
      (location.hostname === 'localhost' || location.hostname === '127.0.0.1')){
     return location.origin.replace(/\/+$/, '');
@@ -1808,22 +1816,47 @@ function defaultApiUrl(){
   return 'http://localhost:8787';
 }
 
-async function discoverRemoteApi(force){
-  if(isLocalHostPage()) return false;
-  if(discoveryDone && !force) return !!discoveredApi;
-  discoveryDone = true;
-  try{
-    const r = await fetch('./media-api.json?_=' + Date.now(), { cache: 'no-store' });
-    if(!r.ok) return false;
-    const j = await r.json();
-    const api = String((j && j.api) || '').trim().replace(/\/+$/, '');
-    if(/^https?:\/\//i.test(api)){
-      discoveredApi = api;
-      syncCfgInputs();
-      return true;
+function discoverRemoteApi(force){
+  if(isLocalHostPage()) return Promise.resolve(false);
+  if(discoveryPromise && !force) return discoveryPromise;
+  if(discoveryDone && !force) return Promise.resolve(!!discoveredApi);
+  discoveryPromise = (async () => {
+    try{
+      const r = await fetch('./media-api.json?_=' + Date.now(), { cache: 'no-store' });
+      if(!r.ok) return false;
+      const j = await r.json();
+      const api = String((j && j.api) || '').trim().replace(/\/+$/, '');
+      if(/^https?:\/\//i.test(api)){
+        discoveredApi = api;
+        syncCfgInputs();
+        return true;
+      }
+    }catch(e){}
+    finally{
+      discoveryDone = true;
+      discoveryPromise = null;
     }
-  }catch(e){}
-  return false;
+    return false;
+  })();
+  return discoveryPromise;
+}
+
+async function ensureApiReady(){
+  if(!isLocalHostPage() && (!discoveryDone || discoveryPromise)){
+    await discoverRemoteApi(false);
+  }
+  return getCfg();
+}
+
+function formatFetchErr(err, cfg){
+  const msg = String((err && err.message) || err || '');
+  if(/Failed to fetch|NetworkError|Load failed|AbortError/i.test(msg)){
+    if(isLocalHostPage()){
+      return `Backend serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring yoki Server sozlamalarini tekshiring.`;
+    }
+    return `Ommaviy server hozircha o‘chiq yoki ulanib bo‘lmadi (${cfg.url}). Administrator serverni yoqishi bilan avtomatik ishlaydi.`;
+  }
+  return msg || 'Noma’lum tarmoq xatosi';
 }
 function getCfg(){
   let type = 'itshakh', key = '';
@@ -1865,13 +1898,11 @@ function setSrvStatus(state, text){
 }
 
 async function checkHealth(silent){
-  if(!isLocalHostPage() && !discoveryDone){
-    await discoverRemoteApi(false);
-  }
+  await discoverRemoteApi(false);
   let cfg = getCfg();
   setSrvStatus('wait', 'Server tekshirilmoqda: ' + cfg.url + ' …');
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const tm = setTimeout(() => ctrl && ctrl.abort(), 5000);
+  const tm = setTimeout(() => ctrl && ctrl.abort(), 10000);
   try{
     const endpoint = cfg.type === 'cobalt' ? (cfg.url + '/') : (cfg.url + '/api/health');
     const r = await fetch(endpoint, { headers: cfg.type === 'cobalt' ? {'Accept':'application/json'} : {}, signal: ctrl ? ctrl.signal : undefined });
@@ -1896,9 +1927,11 @@ async function checkHealth(silent){
     clearTimeout(tm);
     if(!isLocalHostPage()){
       const prevUrl = cfg.url;
-      const found = await discoverRemoteApi(true);
-      if(found && discoveredApi && discoveredApi !== prevUrl){
+      await discoverRemoteApi(true);
+      const fallbackUrl = (discoveredApi || DEFAULT_API || '').trim().replace(/\/+$/, '');
+      if(fallbackUrl && fallbackUrl !== prevUrl){
         try{ localStorage.removeItem(LS_API); }catch(_e){}
+        syncCfgInputs();
         return checkHealth(silent);
       }
     }
@@ -2008,7 +2041,7 @@ async function analyzeUrl(){
   const raw = g('dl-url').value.trim();
   if(!raw){ showErr('Avval video yoki qo‘shiq havolasini kiriting.'); g('dl-url').focus(); return; }
   showErr('');
-  const cfg = getCfg();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     renderPreview({
       title: 'Havola yuklashga tayyor (Cobalt API)',
@@ -2046,10 +2079,7 @@ async function analyzeUrl(){
     renderPreview(j);
     setSrvStatus('ok', `Server ulangan (${cfg.url})`);
   }catch(e){
-    const msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
-      ? `Backend serverga ulanib bo‘lmadi (${cfg.url}). Kompyuteringizda start-downloader.bat ni ishga tushiring yoki Server sozlamalaridan onlayn URL kiriting.`
-      : e.message;
-    showErr(msg);
+    showErr(formatFetchErr(e, cfg));
   }finally{
     btn.disabled = false;
     btn.innerHTML = prevTxt;
@@ -2169,7 +2199,7 @@ async function startDownload(opt){
   const url = String(opt.url || g('dl-url').value || '').trim();
   if(!url){ showErr('Avval havolani kiriting.'); g('dl-url').focus(); return; }
   showErr('');
-  const cfg = getCfg();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     return startCobaltDownload({ ...opt, url });
   }
@@ -2255,12 +2285,9 @@ async function startDownload(opt){
     };
     poll();
   }catch(e){
-    const msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
-      ? `Backend serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring yoki Server sozlamalarini tekshiring.`
-      : e.message;
     g('dl-job-bar').style.width = '0';
     g('dl-job-stage').textContent = 'Ulanish xatosi';
-    g('dl-job-err').textContent = '⚠ ' + msg;
+    g('dl-job-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('dl-job-err').hidden = false;
   }
 }
@@ -2542,7 +2569,7 @@ async function scanChannel(){
   const raw = expandChannelInput(g('dl-ch-url').value);
   if(!raw){ showChErr('Avval YouTube kanal (@handle yoki havola) yoki pleylist kiriting.'); g('dl-ch-url').focus(); return; }
   showChErr('');
-  const cfg = getCfg();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     showChErr('Kanaldan ommaviy yuklash uchun Server sozlamalarida "IT SHAKH Server (yt-dlp + FFmpeg)" tanlangan bo‘lishi kerak.');
     return;
@@ -2575,10 +2602,7 @@ async function scanChannel(){
     renderChannelItems(null);
     showToast(`✓ ${j.count} ta qo‘shiq/video topildi`);
   }catch(e){
-    const msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
-      ? `Backend serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`
-      : e.message;
-    showChErr(msg);
+    showChErr(formatFetchErr(e, cfg));
   }finally{
     btn.disabled = false;
     btn.innerHTML = prev;
@@ -2587,7 +2611,7 @@ async function scanChannel(){
 
 async function startBatchDownload(instantFromUrl){
   showChErr('');
-  const cfg = getCfg();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     showChErr('Ommaviy yuklash faqat IT SHAKH Server (yt-dlp + FFmpeg) bilan ishlaydi.');
     return;
@@ -2744,13 +2768,10 @@ async function startBatchDownload(instantFromUrl){
     };
     pollBatch();
   }catch(e){
-    const msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
-      ? `Backend serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`
-      : e.message;
     g('dl-batch-stop').hidden = true;
     g('dl-batch-bar').style.width = '0';
     g('dl-batch-stage').textContent = 'Ulanish xatosi';
-    g('dl-batch-err').textContent = '⚠ ' + msg;
+    g('dl-batch-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('dl-batch-err').hidden = false;
   }
 }
@@ -2902,7 +2923,7 @@ g('dl-hist-clear').addEventListener('click', () => {
 });
 
 /* Shared bridge for Video Montage Studio */
-window.ITSHAKH_SHARED = { getCfg, authHeaders, withKeyQuery, setSection, openFileInCutter, showToast, checkHealth, fmtBytes, fmtDur };
+window.ITSHAKH_SHARED = { getCfg, ensureApiReady, formatFetchErr, isLocalHostPage, authHeaders, withKeyQuery, setSection, openFileInCutter, showToast, checkHealth, fmtBytes, fmtDur };
 
 /* Initial route & subtle background ping */
 syncCfgInputs();
@@ -2957,11 +2978,11 @@ function showVmErr(msg){
 }
 
 /* ---- Server Upload (XHR for real upload progress bar) ---- */
-function uploadAssetFile(file, label){
-  const { getCfg, authHeaders } = sh();
-  const cfg = getCfg();
+async function uploadAssetFile(file, label){
+  const { ensureApiReady, isLocalHostPage, authHeaders } = sh();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
-    return Promise.reject(new Error('Video Montaj faqat IT SHAKH FFmpeg backend serveri bilan ishlaydi.'));
+    throw new Error('Video Montaj faqat IT SHAKH FFmpeg backend serveri bilan ishlaydi.');
   }
   return new Promise((resolve, reject) => {
     const card = g('vm-up-card'), bar = g('vm-up-bar'), pct = g('vm-up-pct'), txt = g('vm-up-txt');
@@ -2991,13 +3012,21 @@ function uploadAssetFile(file, label){
       try{ j = JSON.parse(xhr.responseText || '{}'); }catch(e){}
       if(xhr.status >= 200 && xhr.status < 300 && j.ok){
         resolve(j);
+      } else if(xhr.status === 413){
+        reject(new Error('Fayl hajmi ommaviy Cloudflare limiti (100 MB) dan katta. Kichikroq video yuklang yoki lokal serverdan foydalaning.'));
       } else {
         reject(new Error(j.error || ('Yuklash xatosi (HTTP ' + xhr.status + ')')));
       }
     };
     xhr.onerror = () => {
       card.hidden = true;
-      reject(new Error(`Serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`));
+      if(!isLocalHostPage() && file.size > 95 * 1024 * 1024){
+        reject(new Error(`Fayl 100 MB dan katta (Cloudflare ommaviy tunnel limiti) yoki server (${cfg.url}) o‘chiq.`));
+      } else {
+        reject(new Error(isLocalHostPage()
+          ? `Serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`
+          : `Ommaviy server hozircha o‘chiq yoki ulanib bo‘lmadi (${cfg.url}).`));
+      }
     };
     xhr.send(file);
   });
@@ -3509,8 +3538,8 @@ g('vm-send-ac').addEventListener('click', () => {
 async function startExport(){
   if(!V.clips.length){ showVmErr('Avval video yuklang.'); return; }
   showVmErr('');
-  const { getCfg, authHeaders, withKeyQuery, fmtBytes, showToast } = sh();
-  const cfg = getCfg();
+  const { ensureApiReady, formatFetchErr, authHeaders, withKeyQuery, fmtBytes, showToast } = sh();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     showVmErr('Video Montaj uchun Server sozlamalarida "IT SHAKH Server (yt-dlp + FFmpeg)" tanlangan bo‘lishi kerak.');
     return;
@@ -3648,7 +3677,7 @@ async function startExport(){
     g('vm-job-cancel').hidden = true;
     g('vm-job-bar').style.width = '0';
     g('vm-job-stage').textContent = 'Ulanish xatosi';
-    g('vm-job-err').textContent = '⚠ ' + e.message;
+    g('vm-job-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('vm-job-err').hidden = false;
   }
 }
@@ -3705,11 +3734,11 @@ window.ITSHAKH_VM = {
   },
   onEnter(){},
   async importFromDownload(jobId){
-    const { getCfg, authHeaders, setSection, showToast } = sh();
+    const { ensureApiReady, authHeaders, setSection, showToast } = sh();
     setSection('vm', true);
     showToast('⏳ Video Montaj ga o‘tkazilmoqda…');
     try{
-      const cfg = getCfg();
+      const cfg = await ensureApiReady();
       const r = await fetch(cfg.url + '/api/video/import', {
         method: 'POST',
         headers: authHeaders(cfg, true),
@@ -3779,11 +3808,11 @@ function clearSource(){
 }
 
 /* ---- Upload local audio/video or Audio Cutter buffer ---- */
-function uploadVocalBlob(blob, filename){
-  const { getCfg, authHeaders, fmtBytes } = sh();
-  const cfg = getCfg();
+async function uploadVocalBlob(blob, filename){
+  const { ensureApiReady, isLocalHostPage, authHeaders, fmtBytes } = sh();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
-    return Promise.reject(new Error('Minus qilish uchun IT SHAKH Server (Demucs AI + FFmpeg) kerak.'));
+    throw new Error('Minus qilish uchun IT SHAKH Server (Demucs AI + FFmpeg) kerak.');
   }
   return new Promise((resolve, reject) => {
     const card = g('vr-up-card'), bar = g('vr-up-bar'), pct = g('vr-up-pct'), txt = g('vr-up-txt');
@@ -3817,13 +3846,21 @@ function uploadVocalBlob(blob, filename){
         g('vr-url').value = '';
         setSourcePill('🎵 ' + j.filename, `${fmtSec(j.duration)} · ${fmtBytes(j.size)} · ${(j.acodec || 'audio').toUpperCase()}`);
         resolve(j);
+      } else if(xhr.status === 413){
+        reject(new Error('Fayl hajmi ommaviy Cloudflare limiti (100 MB) dan katta.'));
       } else {
         reject(new Error(j.error || ('Yuklash xatosi (HTTP ' + xhr.status + ')')));
       }
     };
     xhr.onerror = () => {
       card.hidden = true;
-      reject(new Error(`Serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`));
+      if(!isLocalHostPage() && blob.size > 95 * 1024 * 1024){
+        reject(new Error(`Fayl 100 MB dan katta (Cloudflare limiti) yoki server (${cfg.url}) o‘chiq.`));
+      } else {
+        reject(new Error(isLocalHostPage()
+          ? `Serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`
+          : `Ommaviy server hozircha o‘chiq yoki ulanib bo‘lmadi (${cfg.url}).`));
+      }
     };
     xhr.send(blob);
   });
@@ -4048,8 +4085,8 @@ document.querySelectorAll('#vr-mix-modes [data-vmix]').forEach(b => {
 /* ---- Start Separation Job ---- */
 async function startSeparation(){
   showVrErr('');
-  const { getCfg, authHeaders, withKeyQuery, fmtBytes, showToast } = sh();
-  const cfg = getCfg();
+  const { ensureApiReady, formatFetchErr, authHeaders, withKeyQuery, fmtBytes, showToast } = sh();
+  const cfg = await ensureApiReady();
   if(cfg.type === 'cobalt'){
     showVrErr('Minus qilish uchun Server sozlamalarida "IT SHAKH Server" tanlangan bo‘lishi kerak.');
     return;
@@ -4202,9 +4239,7 @@ async function startSeparation(){
     g('vr-job-cancel').hidden = true;
     g('vr-job-bar').style.width = '0';
     g('vr-job-stage').textContent = 'Ulanish xatosi';
-    g('vr-job-err').textContent = '⚠ ' + (/Failed to fetch|NetworkError|Load failed/i.test(e.message)
-      ? `Backend serverga ulanib bo‘lmadi (${cfg.url}). start-downloader.bat ni ishga tushiring.`
-      : e.message);
+    g('vr-job-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('vr-job-err').hidden = false;
   }
 }
