@@ -23341,6 +23341,10 @@ async function convert(opt){
   for(const b in SA.dummies)if(D.byName[b])setF(b,SA.pos(SA.dummies[b]));
   // p36: yuqoriga ochiladigan eshiklar (SA tahrir eshik uslubi: d_xx ota freym) -- menteshe = dummy joyi, o'q = d_xx ning Z o'qi
   const P36D=p36Doors(SA,D);for(const dn in P36D)fixed[dn]=P36D[dn].H.slice();
+  // p37: har yuqoriga ochiladigan eshik uchun og'ma ota suyak (itsh_dpiv_*) -- eshik suyagidan oldin
+  let P37V={};{const L=Object.keys(P36D).map(dn=>({door:dn,name:'itsh_dpiv_'+dn.slice(5)}));
+   if(L.length){try{P37V=p37InsertPivots(rb,heap,D,L);for(const dn in P37V)fixed[P37V[dn].name]=P36D[dn].H.slice();}
+     catch(e){rep.warn.push('Yuqoriga ochiladigan eshiklar: '+e.message+' — eshiklar oddiy (yon tomonga) ochiladi');for(const dn of Object.keys(P36D))delete P36D[dn];}}}
   // eshik lo'lasi: GTA 5 eshikni suyak joyidagi tik o'q atrofida ochadi. Ayrim SA modellarda (masalan Lacetti) eshik dummy'si
   // eshikning old chetidan 5-45 sm orqada -- ochilganda eshikning old qismi qanot (krilo) ichiga kirib ketadi.
   // Shunda lo'la eshik geometriyasining old pastki chetiga (tashqi yuzasi yoniga) ko'chiriladi. Odatdagi (dummy old chetda) modellar o'zgarmaydi.
@@ -23428,16 +23432,19 @@ async function convert(opt){
     else rep.warn.push('Rul burchagi hisoblanmadi');}
   // p36: yuqoriga ochiladigan eshik -- GTA 5 eshik suyagini o'z lokal Z o'qi atrofida ochadi (chap: 0..-71°, o'ng: 0..+71° -- SA bilan bir xil ishora).
   // Suyakning boshlang'ich burilishi SA d_xx freymi bilan bir xil qilinadi: Z o'qi = SA eshik o'qi; yopiq holat (teri bog'lash matritsasi) o'zgarmaydi.
-  {const rot=new Set(),done=[];
-   for(const dn of Object.keys(P36D)){const b=D.byName[dn];if(!b){delete P36D[dn];continue;}const P=b.par>=0?D.bones[b.par]:null,WR=P36D[dn].WR;
+  // p37: og'ma o'q -- ota suyakda (itsh_dpiv_*); eshik suyagining o'z burilishi nol (GTA 5 uni ochishda baribir nolga qaytaradi)
+  {const rot=new Set(),done=[],I3=[[1,0,0],[0,1,0],[0,0,1]];
+   for(const dn of Object.keys(P36D)){const pv=P37V[dn],b=D.byName[dn];if(!pv||!b){delete P36D[dn];continue;}const P=pv.par>=0?D.bones[pv.par]:null,WR=P36D[dn].WR;
      const Rl=P?r3mul(WR,r3t(P.WR)):WR,q=quatFromRows(Rl),chk=quatRows(q);let err=0;for(let i=0;i<3;i++)for(let k=0;k<3;k++)err=Math.max(err,Math.abs(chk[i][k]-Rl[i][k]));
-     if(err>1e-4){rep.warn.push(dn+': eshik o‘qi hisoblanmadi — oddiy eshik qoldi');delete P36D[dn];continue;}
-     for(let k=0;k<4;k++)rb.wf(b.a+k*4,q[k]);b.q=q;b.R=chk;b.WR=P?r3mul(b.R,P.WR):b.R;
-     const RT=r3t(b.WR),tr=D.tr+b.i*64,ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++){rb.wf(tr+i*16+k*4,b.R[i][k]);rb.wf(ti+i*16+k*4,RT[i][k]);}
-     rot.add(b.i);done.push(dn);}
+     if(err>1e-4)q[0]=q[1]=q[2]=0,q[3]=1;   // (bo'lmaydi: WR ortonormal) -- himoya
+     const R0=err>1e-4?I3:chk;for(let k=0;k<4;k++)rb.wf(pv.a+k*4,q[k]);pv.q=q;pv.R=R0;pv.WR=P?r3mul(pv.R,P.WR):pv.R;
+     {const RT=r3t(pv.WR),tr=D.tr+pv.i*64,ti=D.tinv+pv.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++){rb.wf(tr+i*16+k*4,pv.R[i][k]);rb.wf(ti+i*16+k*4,RT[i][k]);}}
+     // eshik suyagi: lokal burilish nol
+     const q0=[0,0,0,1];for(let k=0;k<4;k++)rb.wf(b.a+k*4,q0[k]);b.q=q0;b.R=I3;{const tr=D.tr+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++)rb.wf(tr+i*16+k*4,i===k?1:0);}
+     if(err>1e-4){rep.warn.push(dn+': eshik o‘qi hisoblanmadi — oddiy eshik qoldi');delete P36D[dn];}else done.push(dn);rot.add(pv.i);}
    // shablon bolalari (dastak, eshik chirog'i): dunyo burilishi yangi ota bilan; SA qism suyaklari (_part) -- pastdagi umumiy sikl
    for(const b of D.bones){if(b._part||b.par<0||!rot.has(b.par))continue;const P=D.bones[b.par];b.WR=r3mul(b.R,P.WR);const RT=r3t(b.WR),ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++)rb.wf(ti+i*16+k*4,RT[i][k]);rot.add(b.i);}
-   if(done.length)rep.info.push('Eshiklar yuqoriga ochiladi (SA dagi kabi): '+done.map(n=>n+' — o‘q '+P36D[n].u.map(v=>v.toFixed(2)).join(', ')).join('; '));}
+   if(done.length)rep.info.push('Eshiklar yuqoriga ochiladi (SA dagi kabi): '+done.map(n=>n+' — o‘q '+P36D[n].u.map(v=>v.toFixed(2)).join(', ')).join('; ')+' — og‘ma o‘q alohida ota suyakda (itsh_dpiv_*), eshik suyagi uning ichida');}
   // skelet: mahalliy joy, teskari bog'lash (tinv) va mahalliy (tr) matritsalar
   for(const b of D.bones){
     const P=b.par>=0?D.bones[b.par]:null;
@@ -23725,7 +23732,7 @@ async function convert(opt){
   const yft=rsc7(ver,sf,gf2,body);const sysSize2=sysSz;
   const stat={meshes:mg.length,verts:mg.reduce((s,q)=>s+q.vc,0),tris:mg.reduce((s,q)=>s+q.ic/3,0),shaders:SH.length,textures:texList.length,used:heap.used,free:heap.total,
     wheelTris:wheelGr.reduce((s,g)=>s+g.nt,0),srcVerts:SA.meshes.reduce((s,m)=>s+m.g.nV,0),gfxPages:GP?GP.pages.length:0,steer:!!steer,collision:{fitted:wrapStat.n,total:wrapStat.t},wheelPos:Object.fromEntries(['wheel_lf','wheel_rf','wheel_lr','wheel_rr'].map(n=>[n,D.byName[n]?NW[D.byName[n].i]:null])),parts:Object.keys(partBB).sort(),lights:Object.keys(lightPts).filter(k=>lightPts[k].n).sort(),lightIds:Object.fromEntries(Object.entries(lightUse).map(([k,v])=>[k,v])),tailAs,wheelR,wheelHW,S,wheelGeoms:wBB?1:0,camber:(()=>{const av=L=>{const a=L.map(n=>P36W[n]).filter(Boolean);return a.length?a.reduce((s,x)=>s+x.cam,0)/a.length*180/Math.PI:0;},f=av(['wheel_lf','wheel_rf']),r=av(['wheel_lr','wheel_rr']);return(Math.abs(f)>=0.05||Math.abs(r)>=0.05)?{front:+f.toFixed(2),rear:+r.toFixed(2)}:null;})(),doorsUp:Object.keys(P36D)};
-  if(stat.camber)rep.info.push('Razval (camber): old '+stat.camber.front+'°, orqa '+stat.camber.rear+'° — g‘ildirak modeli razvalsiz (o‘z o‘qida tebranmasdan aylanadi), razvalni GTA 5 o‘zi beradi: Add-On (dlc.rpf) ichidagi handling.meta (fCamberFront / fCamberRear). «felon o‘rniga» ZIP usulida g‘ildiraklar tik turadi.');
+  if(stat.camber)rep.info.push('Razval (camber): old '+stat.camber.front+'°, orqa '+stat.camber.rear+'° — g‘ildirak modeli razvalsiz (o‘z o‘qida tebranmasdan aylanadi), razvalni GTA 5 o‘zi beradi: Add-On (dlc.rpf) ichidagi handling.meta (fCamberFront '+(stat.camber.front*Math.PI/180).toFixed(3)+' / fCamberRear '+(stat.camber.rear*Math.PI/180).toFixed(3)+', radian). «felon o‘rniga» ZIP usulida g‘ildiraklar tik turadi.');
   rep.info.push('Geometriya: '+stat.meshes+' bo‘lak, '+stat.verts+' vertex, '+stat.tris+' uchburchak; '+SH.length+' shader; '+texList.length+' tekstura');
   if(SA.skipped.length)rep.info.push('Tashlab ketildi: '+SA.skipped.slice(0,10).join(', ')+(SA.skipped.length>10?'…':''));
   return{yft,ytd:ytd.bytes,report:rep,stat,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
@@ -23754,8 +23761,9 @@ function p36Doors(SA,D){const X=G.DFF._t,out={};
     out[dn]={H:X.fWorld(f).p.slice(),u:z,WR:[x,y,z],fr:f.par.name||''};}
   return out;}
 const p36Rodr=(v,u,a)=>{const c=Math.cos(a),sn=Math.sin(a),k=v3x(u,v),d=v3d(u,v)*(1-c);return[v[0]*c+k[0]*sn+u[0]*d,v[1]*c+k[1]*sn+u[1]*d,v[2]*c+k[2]*sn+u[2]*d];};
-/* handling.meta: asl o'yindagi FELON qiymatlari (fizika o'zgarmaydi) + CCarHandlingData razvali. GTA wiki: fCamberFront/Rear = gradus / 22.5, manfiy = manfiy razval */
-function p36Handling(hn,cam){const f=v=>(+v).toFixed(6),cf=Math.max(-1,Math.min(1,(+cam.front||0)/22.5)),cr=Math.max(-1,Math.min(1,(+cam.rear||0)/22.5));
+/* handling.meta: asl o'yindagi FELON qiymatlari (fizika o'zgarmaydi) + CCarHandlingData razvali. fCamberFront/Rear -- RADIAN, manfiy = manfiy razval
+ * (p37: o'yinda tekshirildi -- «gradus/22.5» bilan yozilgan -0.40 qiymati ~23° razval berdi, ya'ni o'yin uni radian deb oladi) */
+function p36Handling(hn,cam){const f=v=>(+v).toFixed(6),cf=Math.max(-0.45,Math.min(0.45,(+cam.front||0)*Math.PI/180)),cr=Math.max(-0.45,Math.min(0.45,(+cam.rear||0)*Math.PI/180));
   const V=(t,v)=>'      <'+t+' value="'+f(v)+'" />\n',I=(t,v)=>'      <'+t+' value="'+v+'" />\n',XYZ=(t,a)=>'      <'+t+' x="'+f(a[0])+'" y="'+f(a[1])+'" z="'+f(a[2])+'" />\n';
   return'<CHandlingDataMgr>\n  <HandlingData>\n    <Item type="CHandlingData">\n      <handlingName>'+hn+'</handlingName>\n'+
     V('fMass',1800)+V('fInitialDragCoeff',6.8)+V('fPercentSubmerged',85)+XYZ('vecCentreOfMassOffset',[0,0,0])+XYZ('vecInertiaMultiplier',[1,1.6,1.6])+
@@ -23772,6 +23780,57 @@ function p36Handling(hn,cam){const f=v=>(+v).toFixed(6),cf=Math.max(-1,Math.min(
       'fEngineResistance',0,'fMaxDriveBiasTransfer',-1,'fJumpForceScale',1,'fIncreasedRammingForceScale',1].reduce((a,x,i,L)=>i%2?a:a+'          <'+x+' value="'+f(L[i+1])+'" />\n','')+
     '          <strAdvancedFlags>0</strAdvancedFlags>\n          <AdvancedData />\n        </Item>\n        <Item type="NULL" />\n        <Item type="NULL" />\n      </SubHandlingData>\n'+
     '    </Item>\n  </HandlingData>\n</CHandlingDataMgr>\n';}
+/* p37: eshik suyagi OLDIGA og'ma ota suyak (pivot) qo'yish. GTA 5 eshikni ochganda eshik suyagining lokal burilishini nolga qaytarib, faqat
+ * lokal Z atrofida buradi (o'yinda ko'rildi: suyakning o'zi burilgan eshik ochilganda yonboshlab yotib qoldi). Shuning uchun -- SA dagi d_xx
+ * freymi kabi -- og'ma o'q alohida ota suyakda, eshik suyagi uning ichida burilishsiz. Skelet tartibi (ota < bola) saqlanadi: pivot eshikdan
+ * oldin turadi, qolgan suyaklar bittaga suriladi (suyak massivi, ota indekslari, juftlar, teg jadvali, tr/tinv, fragment matritsalari). */
+function p37InsertPivots(rb,heap,D,list){
+  const K=list.length;if(!K)return{};
+  const sk=D.skel,nb0=D.nb,nb=nb0+K,ft=rb.ptr(D.frag+0xA8);
+  if(ft&&rb.u8(ft+0x10)!==nb0)throw new Error('fragment suyak matritsalari soni mos emas');
+  if(nb>128)throw new Error('skelet 128 suyakdan oshadi');
+  const ins=new Map();for(const x of list){const d=D.byName[x.door];if(!d)throw new Error(x.door+' suyagi yo‘q');ins.set(d.i,x);}
+  const order=[];for(let i=0;i<nb0;i++){if(ins.has(i))order.push({piv:ins.get(i)});order.push({old:i});}
+  const map=new Int32Array(nb0),pivIdx=new Map();order.forEach((o,j)=>{if(o.piv)pivIdx.set(o.piv.door,j);else map[o.old]=j;});
+  const oldPar=i=>rb.i16(D.bones[i].a+0x32),par=new Int32Array(nb);
+  order.forEach((o,j)=>{if(o.piv){const p=oldPar(D.byName[o.piv.door].i);par[j]=p>=0?map[p]:-1;}else{const p=oldPar(o.old);par[j]=ins.has(o.old)?pivIdx.get(ins.get(o.old).door):(p>=0?map[p]:-1);}});
+  for(let j=0;j<nb;j++)if(par[j]>=j)throw new Error('skelet tartibi buzildi');
+  const usedT=new Set(D.bones.map(b=>b.tag)),tagOf=str=>{let h=0;for(const ch of str.toUpperCase()){h=((h<<4)+ch.charCodeAt(0))>>>0;const x=(h&0xF0000000)>>>0;if(x)h=(h^(x>>>24))>>>0;h=(h&~x)>>>0;}return h%0xFE8F+0x170;},KNOWN_T=p32KnownTags(tagOf);
+  // suyak tuzilmalari
+  const ob=D.bp-16,BK=heap.alloc(16+nb*0x50,16);rb.zero(BK,16+nb*0x50);rb.bytes(BK,16).set(rb.bytes(ob,16));rb.w32(BK,nb);const BP=BK+16;
+  const I3=[[1,0,0],[0,1,0],[0,0,1]],nbs=new Array(nb);
+  order.forEach((o,j)=>{const a=BP+j*0x50;
+    if(o.old!=null){const b=D.bones[o.old];rb.bytes(a,0x50).set(rb.bytes(b.a,0x50));rb.w16(a+0x32,par[j]&0xFFFF);rb.w16(a+0x42,j);rb.w16(a+0x46,j);nbs[j]=b;}
+    else{const nm=o.piv.name,d=D.byName[o.piv.door];let tag=tagOf(nm);while(usedT.has(tag)||KNOWN_T.has(tag))tag=tag>=0xFFF0?0x170:tag+1;usedT.add(tag);
+      rb.wf(a+12,1);rb.wf(a+0x20,1);rb.wf(a+0x24,1);rb.wf(a+0x28,1);rb.wf(a+0x2C,1);rb.w16(a+0x32,par[j]&0xFFFF);
+      const sl=al(nm.length+1,16),sp=heap.alloc(sl,16);rb.zero(sp,sl);for(let k=0;k<nm.length;k++)rb.w8(sp+k,nm.charCodeAt(k)&127);rb.wp(a+0x38,sp);
+      rb.w16(a+0x40,0x1000);rb.w16(a+0x42,j);rb.w16(a+0x44,tag);rb.w16(a+0x46,j);
+      const P=D.bones[oldPar(d.i)]||D.bones[0];nbs[j]={i:j,a,name:nm,tag,par:par[j],q:[0,0,0,1],p:[0,0,0],R:I3,WR:P.WR,W:d.W.slice(),_pivot:o.piv.door};}});
+  // aka-uka zanjirlari (har ota uchun bolalar indeks tartibida)
+  {const last=new Map();for(let j=0;j<nb;j++)rb.w16(BP+j*0x50+0x30,0xFFFF);for(let j=0;j<nb;j++){const p=par[j];if(last.has(p))rb.w16(BP+last.get(p)*0x50+0x30,j);last.set(p,j);}}
+  // tr / tinv
+  const TR=heap.alloc(nb*64,16),TI=heap.alloc(nb*64,16);
+  order.forEach((o,j)=>{if(o.old!=null){rb.bytes(TR+j*64,64).set(rb.bytes(D.tr+o.old*64,64));rb.bytes(TI+j*64,64).set(rb.bytes(D.tinv+o.old*64,64));}
+    else{rb.zero(TR+j*64,64);rb.zero(TI+j*64,64);for(let r=0;r<3;r++){rb.wf(TR+j*64+r*16+r*4,1);rb.wf(TI+j*64+r*16+r*4,1);}}});
+  // ota indekslari, (bola, ota) juftlari
+  const PA=heap.alloc(al(nb*2,16),16);rb.zero(PA,al(nb*2,16));for(let j=0;j<nb;j++)rb.w16(PA+j*2,par[j]&0xFFFF);
+  const pairs=[];for(let j=0;j<nb;j++)if(par[j]>=0)pairs.push([j,par[j]]);while(pairs.length%4)pairs.push(pairs[pairs.length-1].slice());
+  const NC=heap.alloc(al(pairs.length*4,16),16);rb.zero(NC,al(pairs.length*4,16));pairs.forEach((q,k)=>{rb.w16(NC+k*4,q[0]);rb.w16(NC+k*4+2,q[1]);});
+  // teg jadvali (qaytadan)
+  const cap=rb.u16(sk+0x18);if(cap){const BU=heap.alloc(al(cap*8,16),16),EN=heap.alloc(nb*16,16);rb.zero(BU,al(cap*8,16));rb.zero(EN,nb*16);
+    for(let j=0;j<nb;j++){const tag=rb.u16(BP+j*0x50+0x44),e=EN+j*16,bk=BU+(tag%cap)*8;rb.w32(e,tag);rb.w32(e+4,j);rb.wp(e+8,rb.ptr(bk));rb.wp(bk,e);}
+    rb.wp(sk+0x10,BU);}
+  rb.wp(sk+0x20,BP);rb.wp(sk+0x28,TI);rb.wp(sk+0x30,TR);rb.wp(sk+0x38,PA);rb.wp(sk+0x40,NC);rb.w16(sk+0x60,pairs.length*2);rb.w16(sk+0x1A,nb);rb.w16(sk+0x5E,nb);
+  if(ft){const na=heap.alloc(0x20+nb*48,16);rb.zero(na,0x20+nb*48);rb.bytes(na,0x20).set(rb.bytes(ft,0x20));
+    order.forEach((o,j)=>{const src=o.old!=null?o.old:D.byName[o.piv.door].i;rb.bytes(na+0x20+j*48,48).set(rb.bytes(ft+0x20+src*48,48));});
+    rb.w8(na+0x10,nb);rb.w8(na+0x11,nb);rb.wp(D.frag+0xA8,na);}
+  if(rb.u32(D.frag+0xC4)===nb0)rb.w32(D.frag+0xC4,nb);
+  // JS holati
+  for(let j=0;j<nb;j++){const b=nbs[j];b.i=j;b.a=BP+j*0x50;b.par=par[j];}
+  D.bones=nbs;D.nb=nb;D.bp=BP;D.tr=TR;D.tinv=TI;
+  const out={};for(const b of nbs)if(b._pivot){if(!(b.name in D.byName))D.byName[b.name]=b;D.byTag[b.tag]=b;out[b._pivot]=b;}
+  return out;
+}
 /* ---------- p34: eshik ochilish yo'li kuzov / qo'shni qismlar kolliziyasiga TEGMASLIGI kerak ----------
  * GTA 5 da eshik ochilayotganda uning kolliziyasi kuzov (chassis) kolliziyasining oddiy (metal) poligonlariga yoki kapot / boshqa
  * eshik / g'ildirak kolliziyasiga tegsa -- fizika eshikni zarb bilan itaradi va u yulinib, uchib ketadi. Asl GTA 5 mashinalarida
@@ -24428,7 +24487,7 @@ function dlclistAdd(bytes,name){
   const res=new Uint8Array(bom+body.length);res.set(u.subarray(0,bom));res.set(body,bom);
   return{bytes:res,added:true,count:items.length+1,line:dlclistLine(name)};
 }
-G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix,p36Wheels,p36Doors,p36Handling,p34Sweep}};
+G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix,p36Wheels,p36Doors,p36Handling,p34Sweep,p37InsertPivots}};
 })(GV);
 
 /* Ichki GTA V shablon (felon o‘rni): skelet, fizika, kolliziya, shaderlar. Ko‘rinadigan geometriya va teksturalar YO‘Q (nol qilingan). */
