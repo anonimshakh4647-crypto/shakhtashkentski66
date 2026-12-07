@@ -1469,6 +1469,69 @@ function colMeshData(model, minSize) {
     return { verts, faces, nF: faces.length / 3, nV: verts.length / 3, skipped, over, min: mn, max: mx };
 }
 
+/* COL qutilari ESHIK / DARVOZA teshigini YOPMASLIGI uchun (o'yinda uyga kirib bo'lmasligi xatosi):
+ * avval «qutilar» rejimida bitta to'r katagiga tushgan uchburchaklarning qutilari BIRLASHTIRILARDI -- devor ustidagi butun uzunlikdagi
+ * qopqoq (darvoza ustidan ham o'tadi) yon devor yuzasi bilan birlashib, darvoza / eshik teshigini butunlay yopib qo'yardi.
+ * Endi: o'qqa parallel to'g'ri to'rtburchak yuzalar (devor, plita, zina, quti tomonlari) -- har biri o'zining ANIQ yupqa qutisi;
+ * qolgan (qiya / egri) uchburchaklar -- mesh yuzasi sifatida yoki mayda bo'laklarga bo'linib, har bo'lak o'z qutisi. Hech bir quti bo'sh joyni qoplamaydi. */
+const COL_TH = 0.03;
+function colSplitRects(model, minSize) {
+    const E = 2e-4, rects = new Map(), rest = [], r3 = x => Math.round(x * 1000);
+    for (const m of model.meshes) {
+        const P = m.pos; let a0 = [Infinity, Infinity, Infinity], a1 = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { const v = P[i + k]; if (v < a0[k]) a0[k] = v; if (v > a1[k]) a1[k] = v; }
+        if (!isFinite(a0[0]) || Math.hypot(a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]) < minSize) continue;
+        for (let t = 0; t < m.idx.length / 3; t++) {
+            const v = [0, 1, 2].map(k => { const i = m.idx[t * 3 + k] * 3; return [P[i], P[i + 1], P[i + 2]]; });
+            let ax = -1; for (let k = 0; k < 3; k++) if (Math.abs(v[0][k] - v[1][k]) < E && Math.abs(v[0][k] - v[2][k]) < E) { ax = k; break; }
+            if (ax >= 0) {
+                const u = (ax + 1) % 3, w = (ax + 2) % 3, umin = Math.min(v[0][u], v[1][u], v[2][u]), umax = Math.max(v[0][u], v[1][u], v[2][u]), wmin = Math.min(v[0][w], v[1][w], v[2][w]), wmax = Math.max(v[0][w], v[1][w], v[2][w]);
+                if (umax - umin > E && wmax - wmin > E) {
+                    const cn = v.map(p => { const cu = Math.abs(p[u] - umin) < E ? 0 : Math.abs(p[u] - umax) < E ? 1 : -1, cw = Math.abs(p[w] - wmin) < E ? 0 : Math.abs(p[w] - wmax) < E ? 1 : -1; return cu < 0 || cw < 0 ? -1 : cu + 2 * cw; });
+                    if (cn[0] >= 0 && cn[1] >= 0 && cn[2] >= 0 && cn[0] !== cn[1] && cn[1] !== cn[2] && cn[0] !== cn[2]) {   // to'g'ri burchakli: to'rtburchakning yarmi
+                        const pl = (v[0][ax] + v[1][ax] + v[2][ax]) / 3, key = ax + '|' + r3(pl) + '|' + r3(umin) + ',' + r3(umax) + ',' + r3(wmin) + ',' + r3(wmax);
+                        let R = rects.get(key); if (!R) rects.set(key, R = { ax, pl, u, w, umin, umax, wmin, wmax, miss: 0, tris: [] });
+                        R.miss |= 1 << (6 - cn[0] - cn[1] - cn[2]); R.tris.push(v); continue;
+                    }
+                }
+            }
+            rest.push(v);
+        }
+    }
+    const boxes = [];
+    for (const R of rects.values()) {
+        if ((R.miss & 9) === 9 || (R.miss & 6) === 6) { const mn = [0, 0, 0], mx = [0, 0, 0]; mn[R.ax] = R.pl - COL_TH; mx[R.ax] = R.pl + COL_TH; mn[R.u] = R.umin; mx[R.u] = R.umax; mn[R.w] = R.wmin; mx[R.w] = R.wmax; boxes.push({ min: mn, max: mx }); }
+        else for (const v of R.tris) rest.push(v);   // juftsiz yarmi -- uchburchak bo'lib qoladi
+    }
+    return { boxes, rest };
+}
+/* qiya uchburchaklar -> eng uzun qirrasi ≤ s bo'lguncha bo'linadi, har bo'lak -- o'z qutisi (bo'sh joyni qoplamaydi) */
+function colTriBoxes(rest, s, cap) {
+    const out = [], st = rest.slice();
+    while (st.length) {
+        const v = st.pop(), e = [0, 1, 2].map(k => { const a = v[k], b = v[(k + 1) % 3]; return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); });
+        const k = e[0] >= e[1] && e[0] >= e[2] ? 0 : e[1] >= e[2] ? 1 : 2;
+        if (e[k] > s) { const a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]; st.push([a, m, c], [m, b, c]); continue; }
+        const mn = [0, 1, 2].map(q => Math.min(v[0][q], v[1][q], v[2][q])), mx = [0, 1, 2].map(q => Math.max(v[0][q], v[1][q], v[2][q]));
+        for (let q = 0; q < 3; q++) if (mx[q] - mn[q] < 2 * COL_TH) { const c = (mn[q] + mx[q]) / 2; mn[q] = c - COL_TH; mx[q] = c + COL_TH; }
+        out.push({ min: mn, max: mx }); if (out.length > cap) return null;
+    }
+    return out;
+}
+/* qolgan uchburchaklar -> COL mesh (vertex 1/128 m) */
+function colFacesOf(rest) {
+    const verts = [], faces = [], map = new Map(); let over = false;
+    const vid = p => { const q = p.map(x => Math.round(x * 128)); if (q.some(x => x > 32767 || x < -32768)) over = true; const key = q.join(','); let id = map.get(key); if (id === undefined) { id = verts.length / 3; map.set(key, id); verts.push(q[0], q[1], q[2]); } return id; };
+    for (const v of rest) { const a = vid(v[0]), b = vid(v[1]), c = vid(v[2]); if (a === b || b === c || a === c) continue;
+        const A = verts.slice(a * 3, a * 3 + 3), B = verts.slice(b * 3, b * 3 + 3), C = verts.slice(c * 3, c * 3 + 3), ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+        if (!(uy * vz - uz * vy) && !(uz * vx - ux * vz) && !(ux * vy - uy * vx)) continue; faces.push(a, b, c); }
+    return { verts, faces, nF: faces.length / 3, nV: verts.length / 3, over };
+}
+function colBoxesAll(model, minSize) {
+    const sr = colSplitRects(model, minSize); let s = 0.6, tb = null;
+    for (let k = 0; k < 8 && !tb; k++, s *= 1.6) tb = colTriBoxes(sr.rest, s, 60000 - sr.boxes.length);
+    return sr.boxes.concat(tb || []);
+}
 /* COL3 (GTA SA). o: { name, id, mode: auto|mesh|boxes|box, minSize, maxTris, surface } */
 function exportCol(model, o) {
     o = Object.assign({ name: model.name, id: 0, mode: 'auto', minSize: 0.5, maxTris: 30000, surface: 0 }, o || {});
@@ -1501,21 +1564,26 @@ function exportCol(model, o) {
     if (mode === 'auto') {
         let ms = Math.max(0.1, o.minSize); md = null;
         for (let k = 0; k < 6; k++, ms *= 2) { const t = colMeshData(model, ms); if (t.nF > 0 && t.nF <= o.maxTris && t.nV < 65535) { md = t; info = 'mesh (mayda detal < ' + ms.toFixed(2) + ' m tashlandi)'; break; } }
-        if (md) mode = 'mesh'; else { mode = 'boxes'; info = 'mesh juda og\'ir bo\'ldi — har obyekt qutisi'; }
+        if (md) mode = 'mesh'; else mode = 'hybrid';
     } else if (mode === 'mesh') { md = colMeshData(model, o.minSize); info = 'mesh'; }
     if (mode === 'mesh' && md && (md.over || md.nF > 65535 || md.nV > 65535 || !md.nF)) { // COL mesh formati sig'dira olmasa — qutilar bilan (xato bermaydi)
-        info = md.over ? 'model ±255 m dan katta — qutilar qoplamasi' : !md.nF ? 'mayda detallar — qutilar qoplamasi' : 'mesh juda og\'ir — qutilar qoplamasi'; mode = 'boxes'; md = null;
+        info = md.over ? 'model ±255 m dan katta — qutilar qoplamasi' : !md.nF ? 'mayda detallar — qutilar qoplamasi' : 'mesh juda og\'ir — qutilar qoplamasi'; mode = md.over ? 'boxes' : 'hybrid'; md = null;
     }
-    if (mode === 'mesh') { /* tayyor */ }
-    else if (mode === 'boxes') { boxes = meshBoxes(Math.max(0, o.minSize)); if (!boxes.length) boxes = [{ min: model.bb.min.slice(), max: model.bb.max.slice() }]; info = info || ('har obyekt qutisi, ' + boxes.length + ' ta'); }
+    if (mode === 'hybrid') { // devor / plita -- aniq qutilar, qiya / egri yuzalar -- mesh
+        const sr = colSplitRects(model, Math.max(0, o.minSize)), fm = colFacesOf(sr.rest);
+        if (!fm.over && fm.nF <= o.maxTris && fm.nV < 65535 && sr.boxes.length <= 60000 && (sr.boxes.length || fm.nF)) { boxes = sr.boxes; md = fm.nF ? fm : null; info = (info ? info + '; ' : '') + 'aniq qutilar ' + sr.boxes.length + ' ta + mesh ' + fm.nF + ' uchburchak'; }
+        else { mode = 'boxes'; info = info || 'mesh juda og\'ir bo\'ldi'; }
+    }
+    if (mode === 'mesh' || mode === 'hybrid') { /* tayyor */ }
+    else if (mode === 'boxes') { boxes = colBoxesAll(model, Math.max(0, o.minSize)); if (!boxes.length) boxes = [{ min: model.bb.min.slice(), max: model.bb.max.slice() }]; info = (info ? info + ' — ' : '') + 'aniq qutilar, ' + boxes.length + ' ta (eshik / darvoza teshiklari ochiq)'; }
     else { boxes = [{ min: model.bb.min.slice(), max: model.bb.max.slice() }]; info = 'bitta quti'; }
     if (boxes.length > 65535) boxes.length = 65535;
     // bounds
     let mn, mx;
-    if (mode === 'mesh') { mn = [0, 1, 2].map(k => Infinity); mx = [0, 1, 2].map(k => -Infinity); for (let i = 0; i < md.verts.length; i += 3) for (let k = 0; k < 3; k++) { const v = md.verts[i + k] / 128; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; } }
+    if (md) { mn = [0, 1, 2].map(k => Infinity); mx = [0, 1, 2].map(k => -Infinity); for (let i = 0; i < md.verts.length; i += 3) for (let k = 0; k < 3; k++) { const v = md.verts[i + k] / 128; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; } for (const b of boxes) for (let k = 0; k < 3; k++) { if (b.min[k] < mn[k]) mn[k] = b.min[k]; if (b.max[k] > mx[k]) mx[k] = b.max[k]; } }
     else { mn = [Infinity, Infinity, Infinity]; mx = [-Infinity, -Infinity, -Infinity]; for (const b of boxes) for (let k = 0; k < 3; k++) { if (b.min[k] < mn[k]) mn[k] = b.min[k]; if (b.max[k] > mx[k]) mx[k] = b.max[k]; } }
     const ctr = [0, 1, 2].map(k => (mn[k] + mx[k]) / 2), rad = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2;
-    const nB = boxes.length, nV = mode === 'mesh' ? md.nV : 0, nF = mode === 'mesh' ? md.nF : 0;
+    const nB = boxes.length, nV = md ? md.nV : 0, nF = md ? md.nF : 0;
     const HDR = 120, offBoxes = HDR, offVerts = offBoxes + nB * 28, vBytes = nV * 6, offFaces = offVerts + vBytes + ((4 - (vBytes % 4)) % 4), total = offFaces + nF * 8;
     const buf = new ArrayBuffer(total), dv = new DataView(buf), u8 = new Uint8Array(buf);
     u8.set(TE.encode('COL3'), 0); dv.setUint32(4, total - 8, true);
@@ -1528,7 +1596,7 @@ function exportCol(model, o) {
     dv.setUint32(96, offVerts - 4, true); dv.setUint32(100, offFaces - 4, true); dv.setUint32(104, 0, true); // vertex, yuza, tekislik(ishlatilmaydi)
     dv.setUint32(108, 0, true); dv.setUint32(112, 0, true); dv.setUint32(116, 0, true); // soya mesh yo'q
     p = offBoxes; for (const b of boxes) { for (const v of [...b.min, ...b.max]) { dv.setFloat32(p, v, true); p += 4; } dv.setUint8(p, surface); dv.setUint8(p + 1, 0); dv.setUint8(p + 2, 0); dv.setUint8(p + 3, 0); p += 4; }
-    if (mode === 'mesh') {
+    if (md) {
         p = offVerts; for (let i = 0; i < md.verts.length; i++) { dv.setInt16(p, md.verts[i], true); p += 2; }
         p = offFaces; for (let t = 0; t < nF; t++) { dv.setUint16(p, md.faces[t * 3], true); dv.setUint16(p + 2, md.faces[t * 3 + 1], true); dv.setUint16(p + 4, md.faces[t * 3 + 2], true); dv.setUint8(p + 6, surface); dv.setUint8(p + 7, 0); p += 8; }
     }
@@ -3973,7 +4041,7 @@ function renderExport() {
     { const a = el('div', 'acts'); a.style.margin = '2px 0 8px'; box.appendChild(a); const mb = btn(a, '📍 Xaritadan joy tanlash (3D)', () => openMap(), 'pri'); mb.style.flex = '1 1 100%'; mb.style.height = '36px'; }
     box.appendChild(el('div', 'note', 'Joyni o‘yindagi koordinatadan oling yoki sayt’dagi <b>3D model</b> sahifasi xaritasidan tanlang. Uy markazi shu X, Y ga qo‘yiladi; Z — yer balandligi (pol shu balandlikda turadi).'));
     box.appendChild(el('div', 'h', 'Sifat'));
-    const r3 = rowOf(box); field(r3, 'TXD maks. o‘lcham', E, 'txMax', { type: 'sel', num: true, opts: [[128, '128'], [256, '256'], [512, '512'], [1024, '1024']] }); field(r3, 'Kollizyani (COL)', E, 'col', { type: 'sel', opts: [['auto', 'Avto (mesh)'], ['mesh', 'Mesh'], ['boxes', 'Qutilar'], ['box', 'Bitta quti']] });
+    const r3 = rowOf(box); field(r3, 'TXD maks. o‘lcham', E, 'txMax', { type: 'sel', num: true, opts: [[128, '128'], [256, '256'], [512, '512'], [1024, '1024']] }); field(r3, 'Kollizyani (COL)', E, 'col', { type: 'sel', opts: [['auto', 'Avto (mesh)'], ['mesh', 'Mesh'], ['boxes', 'Qutilar'], ['box', 'Bitta quti (ichiga kirib bo‘lmaydi)']] });
     const r4 = rowOf(box, 'one'); field(r4, 'Oynali bo‘lsa — IDE bayrog‘i 4 (shaffof)', E, 'glassFlag', { type: 'chk' });
     box.appendChild(el('div', 'h', 'Model'));
     const st = el('div', 'stat'); st.id = 'expStats'; box.appendChild(st); renderExportStats();
