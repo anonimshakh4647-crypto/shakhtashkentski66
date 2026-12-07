@@ -23102,7 +23102,7 @@ async function convert(opt){
     return{beltAt,halfX:bx>0.3?bx+0.03:1e9,sheet};
   }
   const glassAlphaOut=a=>Math.min(155,Math.max(96,Math.round(a*0.88)));
-  function addMesh(m,targetBone,isWheel,xf,rotN){
+  function addMesh(m,targetBone,isWheel,xf,rotN,nmode){
     const g=m.g,nV=g.nV,P=g.pos,N=g.nrm,UV=g.uvs&&g.uvs[0],UV2=g.uvs&&g.uvs[1],mats=g.materials||[];
     // normal yo'q bo'lsa -- hisoblash
     let NN=N;if(!NN){NN=new Float32Array(nV*3);for(let t=0;t<g.nTri;t++){const a=g.tris[t*4],b=g.tris[t*4+1],c=g.tris[t*4+2];const A=[P[a*3],P[a*3+1],P[a*3+2]],B=[P[b*3],P[b*3+1],P[b*3+2]],C=[P[c*3],P[c*3+1],P[c*3+2]];const n=v3x(v3s(B,A),v3s(C,A));for(const i of[a,b,c]){NN[i*3]+=n[0];NN[i*3+1]+=n[1];NN[i*3+2]+=n[2];}}}
@@ -23127,6 +23127,7 @@ async function convert(opt){
       const mc=mt.color||[255,255,255,255];
       let tex=(mt.textured&&mt.tex)?mt.tex.toLowerCase():'',useU2=false;
       const isNeon=/^itwh_l[rdbt]_/i.test(tex);
+      if(nmode&&(nmode==='skip')===isNeon)continue;   // p36: g'ildirak neoni asosiy drawable da (g'ildirak drawable ida GTA 5 uni yoqmaydi)
       let mk=null,bunkerGlass=false;
       if(!isNeon&&!isWheel){
         mk=matKind(mt,false);
@@ -23182,7 +23183,7 @@ async function convert(opt){
         (lightTri[mi_.light]||(lightTri[mi_.light]=[])).push((A[0]+B[0]+C[0])/3,(A[1]+B[1]+C[1])/3,(A[2]+B[2]+C[2])/3,ar+1e-9,ar*fy*fy);}
       gr.T.need(3);gr.T.a[gr.T.n++]=rTri[0];gr.T.a[gr.T.n++]=rTri[1];gr.T.a[gr.T.n++]=rTri[2];
       gr.nt++;
-      if(!isWheel){const pb=partBB[bone]||(partBB[bone]=new BB());for(const v of[a,b,c]){bbAdd(bodyBB,v);bbAdd(pb,v);}
+      if(!isWheel&&nmode!=='only'){const pb=partBB[bone]||(partBB[bone]=new BB());for(const v of[a,b,c]){bbAdd(bodyBB,v);bbAdd(pb,v);}
         const pp=partParent.get(bone);if(pp){const pb2=partBB[pp]||(partBB[pp]=new BB());for(const v of[a,b,c])bbAdd(pb2,v);}}
     }
   }
@@ -23207,24 +23208,42 @@ async function convert(opt){
     const tb=(m.part==='chassis'||!D.byName[m.part])?partBone(m):m.part;
     addMesh(m,tb,false,null);}
   // g'ildirak (wheel_lf suyagi fazosida): dummy markazidan, o'ng tomondagi bo'lsa 180° burib chap qilamiz
+  // p36: razval (SA tahrir «Azerbayjan stance») va g'ildirak neoni
+  const P36W=p36Wheels(SA),P36N=wheelCand.some(m=>(m.g.materials||[]).some(mt=>mt&&mt.textured&&/^itwh_l[rdbt]_/i.test(mt.tex||'')));
   let wheelR=0,wheelHW=0;
   if(wList.length){
-    const wd=SA.wheelD[wList[0].part.slice(1)],c=wd?SA.pos(wd):[0,0,0];
+    const wd=SA.wheelD[wList[0].part.slice(1)],cw0=wd?SA.pos(wd):[0,0,0];
+    // p36: razvalli g'ildirak -- geometriya dummy ning o'z (razvalsiz) fazosida olinadi: GTA 5 uni X o'qi atrofida tebranmasdan aylantiradi, razval -- handling.meta da
+    const TU=wd&&P36W[wList[0].part.slice(1)]?G.DFF._t.TF.inv(G.DFF._t.fWorld(wd)):null;
+    const wSrc=TU?wList.map(m=>Object.assign({},m,{T:G.DFF._t.TF.mul(m.T,TU)})):wList,c=TU?[0,0,0]:cw0;
     // disk (tashqi) yuzasi qaysi tomonda: SA standarti +X; aniqlash -- tafsilot (vertex) ko'p tomoni
     // tormoz diski / supporti (nomi bo'yicha) va shina (tashqi 15% radius) hisobga olinmaydi: ular ichki tomonda zich bo'lib,
     // vertex soni bo'yicha g'ildirakni teskari qilib qo'yardi (disk tashqariga, gardish ichkariga qarab qolardi)
     const BRK=/rotor|brake|disc|disk|caliper|calip|tormoz|kolodk|supp/i,WQ=[];let wR=0;
-    for(const m of wList){const g=m.g,P=g.pos,nv=g.nV,Q=new Float64Array(nv*3),br=new Uint8Array(nv),us=new Uint8Array(nv);
+    for(const m of wSrc){const g=m.g,P=g.pos,nv=g.nV,Q=new Float64Array(nv*3),br=new Uint8Array(nv),us=new Uint8Array(nv);
       for(let i=0;i<nv;i++){const q=v3s(G.DFF._t.TF.pt([P[i*3],P[i*3+1],P[i*3+2]],m.T),c);Q[i*3]=q[0];Q[i*3+1]=q[1];Q[i*3+2]=q[2];const rr=Math.hypot(q[1],q[2]);if(rr>wR)wR=rr;}
       for(let t=0;t<g.nTri;t++){const mt=(g.materials||[])[g.tris[t*4+3]]||{},isB=BRK.test((mt.tex||'')+' '+(m.name||''));for(let j=0;j<3;j++){const v=g.tris[t*4+j];if(isB)br[v]=1;else us[v]=1;}}
       WQ.push({Q,br,us,nv});}
     let nP=0,nN=0;for(const w of WQ)for(let i=0;i<w.nv;i++){if(!w.us[i]||Math.hypot(w.Q[i*3+1],w.Q[i*3+2])>0.85*wR)continue;const x=w.Q[i*3];if(x>0.005)nP++;else if(x<-0.005)nN++;}
     const right=nN>nP*1.25?false:true; // tashqi yuzasi +X da -> 180° burib chap g'ildirak qilamiz
     const xf=right?(p=>{const q=v3s(p,c);return[-q[0],-q[1],q[2]];}):(p=>v3s(p,c));
-    for(const m of wList)addMesh(m,'wheel_lf',true,xf,right);
+    for(const m of wSrc)addMesh(m,'wheel_lf',true,xf,right,P36N?'skip':null);
     const wb=new BB();for(const[k,g]of groups)if(g.wheel)for(let i=0;i<g.nv;i++)wb.add(gP(g,i));
     if(wb.n){wheelR=Math.max(wb.mx[2],-wb.mn[2],wb.mx[1],-wb.mn[1]);wheelHW=Math.max(0.05,(wb.mx[0]-wb.mn[0])/2);}
   }else rep.warn.push('SA modelda g‘ildirak topilmadi — g‘ildiraklar ko‘rinmaydi');
+  // p36: g'ildirak neoni -- asosiy drawable da, har g'ildirak suyagiga (wheel_lf/rf/lr/rr) bittadan: g'ildirak bilan aylanadi / buriladi, vehicle_lightsemissive
+  // (ID siz) bilan doim yonadi. G'ildirak drawable idagi neon GTA 5 da yonmas edi (o'yinda tekshirildi).
+  if(P36N&&wList.length){const X=G.DFF._t,TF=X.TF,I9=[1,0,0,0,1,0,0,0,1],posOf=w=>SA.wheelD[w]?SA.pos(SA.wheelD[w]):null,mirW={wheel_lf:'wheel_rf',wheel_rf:'wheel_lf',wheel_lr:'wheel_rr',wheel_rr:'wheel_lr'};let nW=0;
+    for(const w of['wheel_lf','wheel_rf','wheel_lr','wheel_rr']){let cw=posOf(w);if(!cw){const o=posOf(mirW[w]);if(o)cw=[-o[0],o[1],o[2]];}if(!cw||!D.byName[w])continue;
+      let src=wheelCand.filter(m=>m.part==='@'+w),sb=w;if(!src.length){src=wList;sb=wList[0].part.slice(1);}
+      const sd=SA.wheelD[sb],cs=sd?SA.pos(sd):cw;
+      // manba g'ildirak dummy fazosi (razvalsiz; SA o'yini dummy ning o'z burilishini hisobga olmaydi). SA chap g'ildiraklarni o'yinda Z atrofida 180° buradi
+      // (CAutomobile::PreRender: SetRotate(spin,0,PI+steer)) -- neon ham shunday: chap g'ildirakda 180°
+      let U=sd?TF.inv(X.fWorld(sd)):{r:I9.slice(),p:[-cs[0],-cs[1],-cs[2]]};
+      if(cw[0]<0)U=TF.mul(U,{r:[-1,0,0,0,-1,0,0,0,1],p:[0,0,0]});
+      U=TF.mul(U,{r:I9.slice(),p:cw.slice()});
+      for(const m of src)addMesh(Object.assign({},m,{T:TF.mul(m.T,U)}),w,false,null,false,'only');nW++;}
+    if(nW)rep.info.push('G‘ildirak neoni: '+nW+' ta g‘ildirakda — asosiy modelda, g‘ildirak suyagida (aylanadi, doim yonadi)');}
   if(!bodyBB.n)throw new Error('SA modelda kuzov geometriyasi yo‘q');
 
   // --- joy yetadimi? avval SYS bo'sh joyi (va <=127 sahifa ichida kengaytirish), sig'masagina GFX ---
@@ -23320,12 +23339,14 @@ async function convert(opt){
   const setF=(name,p)=>{if(D.byName[name]&&p)fixed[name]=p;};
   for(const b of D.bones)if(b._part)fixed[b.name]=b._c;
   for(const b in SA.dummies)if(D.byName[b])setF(b,SA.pos(SA.dummies[b]));
+  // p36: yuqoriga ochiladigan eshiklar (SA tahrir eshik uslubi: d_xx ota freym) -- menteshe = dummy joyi, o'q = d_xx ning Z o'qi
+  const P36D=p36Doors(SA,D);for(const dn in P36D)fixed[dn]=P36D[dn].H.slice();
   // eshik lo'lasi: GTA 5 eshikni suyak joyidagi tik o'q atrofida ochadi. Ayrim SA modellarda (masalan Lacetti) eshik dummy'si
   // eshikning old chetidan 5-45 sm orqada -- ochilganda eshikning old qismi qanot (krilo) ichiga kirib ketadi.
   // Shunda lo'la eshik geometriyasining old pastki chetiga (tashqi yuzasi yoniga) ko'chiriladi. Odatdagi (dummy old chetda) modellar o'zgarmaydi.
   {const TFp=G.DFF._t.TF.pt,moved=[];
    for(const dn of['door_dside_f','door_pside_f','door_dside_r','door_pside_r']){
-     const dp=fixed[dn];if(!dp||!SA.dummies[dn])continue;
+     const dp=fixed[dn];if(!dp||!SA.dummies[dn]||P36D[dn])continue;
      const Q=[];let z0=1e9,z1=-1e9;
      for(const m of SA.meshes){if(m.part!==dn)continue;const g=m.g,ps=g.pos;for(let i=0;i<g.nV;i++){const q=TFp([ps[i*3],ps[i*3+1],ps[i*3+2]],m.T);if(!q.every(Number.isFinite))continue;Q.push(q);if(q[2]<z0)z0=q[2];if(q[2]>z1)z1=q[2];}}
      if(Q.length<20)continue;
@@ -23405,6 +23426,18 @@ async function convert(opt){
     if(err<1e-4){for(let k=0;k<4;k++)rb.wf(b.a+k*4,q[k]);b.q=q;b.R=chk;b.WR=P?r3mul(b.R,P.WR):b.R;
       const RT=r3t(b.WR),tr=D.tr+b.i*64,ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++){rb.wf(tr+i*16+k*4,b.R[i][k]);rb.wf(ti+i*16+k*4,RT[i][k]);}}
     else rep.warn.push('Rul burchagi hisoblanmadi');}
+  // p36: yuqoriga ochiladigan eshik -- GTA 5 eshik suyagini o'z lokal Z o'qi atrofida ochadi (chap: 0..-71°, o'ng: 0..+71° -- SA bilan bir xil ishora).
+  // Suyakning boshlang'ich burilishi SA d_xx freymi bilan bir xil qilinadi: Z o'qi = SA eshik o'qi; yopiq holat (teri bog'lash matritsasi) o'zgarmaydi.
+  {const rot=new Set(),done=[];
+   for(const dn of Object.keys(P36D)){const b=D.byName[dn];if(!b){delete P36D[dn];continue;}const P=b.par>=0?D.bones[b.par]:null,WR=P36D[dn].WR;
+     const Rl=P?r3mul(WR,r3t(P.WR)):WR,q=quatFromRows(Rl),chk=quatRows(q);let err=0;for(let i=0;i<3;i++)for(let k=0;k<3;k++)err=Math.max(err,Math.abs(chk[i][k]-Rl[i][k]));
+     if(err>1e-4){rep.warn.push(dn+': eshik o‘qi hisoblanmadi — oddiy eshik qoldi');delete P36D[dn];continue;}
+     for(let k=0;k<4;k++)rb.wf(b.a+k*4,q[k]);b.q=q;b.R=chk;b.WR=P?r3mul(b.R,P.WR):b.R;
+     const RT=r3t(b.WR),tr=D.tr+b.i*64,ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++){rb.wf(tr+i*16+k*4,b.R[i][k]);rb.wf(ti+i*16+k*4,RT[i][k]);}
+     rot.add(b.i);done.push(dn);}
+   // shablon bolalari (dastak, eshik chirog'i): dunyo burilishi yangi ota bilan; SA qism suyaklari (_part) -- pastdagi umumiy sikl
+   for(const b of D.bones){if(b._part||b.par<0||!rot.has(b.par))continue;const P=D.bones[b.par];b.WR=r3mul(b.R,P.WR);const RT=r3t(b.WR),ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++)rb.wf(ti+i*16+k*4,RT[i][k]);rot.add(b.i);}
+   if(done.length)rep.info.push('Eshiklar yuqoriga ochiladi (SA dagi kabi): '+done.map(n=>n+' — o‘q '+P36D[n].u.map(v=>v.toFixed(2)).join(', ')).join('; '));}
   // skelet: mahalliy joy, teskari bog'lash (tinv) va mahalliy (tr) matritsalar
   for(const b of D.bones){
     const P=b.par>=0?D.bones[b.par]:null;
@@ -23603,7 +23636,7 @@ async function convert(opt){
   const tagBone=t=>D.byTag[t]||null;
   const MOVRE=/^(bonnet|boot|door_|bumper_|windscreen)/,isMovablePart=b=>MOVRE.test(b||'')||MOVRE.test(partParent.get(b)||'');
   const mainG=[...groups.values()].filter(g=>!g.wheel&&g.nt);
-  const bodyG=mainG.filter(g=>!isMovablePart(g.bone)&&g.kind!=='glass');
+  const bodyG=mainG.filter(g=>!isMovablePart(g.bone)&&g.kind!=='glass'&&!/^wheel_[lr][fr]$/.test(g.bone));   // p36: g'ildirak neoni kuzov kolliziyasiga kirmaydi
   let bSoup=null;const pSoup=new Map(),wrapStat={n:0,t:0};
   const bodySoup=()=>bSoup||(bSoup=soupOf(bodyG.length?bodyG:mainG));
   const partSoup=n=>{if(!pSoup.has(n)){const L=mainG.filter(g=>g.bone===n||partParent.get(g.bone)===n);pSoup.set(n,L.length?soupOf(L):null);}return pSoup.get(n);};
@@ -23657,7 +23690,8 @@ async function convert(opt){
       }
     }
     // p34: eshiklar ochilganda kuzov / kapot / boshqa eshikka tegmasin (tegsa o'yin eshikni yulib uchiradi)
-    try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6));
+    try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6),n=>P36D[n]?P36D[n].u:null);
+      if(P34.dvoid&&P34.dvoid.length)rep.info.push('Yuqoriga ochiladigan eshiklar: qo‘shni eshik kolliziyasining ochilish yo‘lidagi poligonlari «VOID» qilindi ('+P34.dvoid.join('; ')+') — eshik-eshik to‘qnashib, yulinib ketmasin');
       if(P34.voids||P34.thin.length||P34.trim.length||P34.adj.length)rep.info.push('Eshik kolliziyasi: ochilish yo‘lidagi '+P34.voids+' ta kuzov poligoni «VOID» qilindi'+(P34.trim.length?'; old / orqa eshik orasida tirqish ('+P34.trim.join(', ')+')':'')+(P34.thin.length?'; yupqalashtirildi: '+P34.thin.join(', '):'')+(P34.adj.length?'; qisqartirildi: '+P34.adj.join(', '):'')+' — eshiklar ochilganda tegib, uchib ketmaydi');
       if(P34.left.length)rep.warn.push('Eshik ochilganda hali ham tegishi mumkin: '+P34.left.join('; '));}
     catch(e){rep.warn.push('Eshik kolliziyasi tekshiruvi: '+e.message);}
@@ -23690,12 +23724,54 @@ async function convert(opt){
   const body=await deflateRaw(data);
   const yft=rsc7(ver,sf,gf2,body);const sysSize2=sysSz;
   const stat={meshes:mg.length,verts:mg.reduce((s,q)=>s+q.vc,0),tris:mg.reduce((s,q)=>s+q.ic/3,0),shaders:SH.length,textures:texList.length,used:heap.used,free:heap.total,
-    wheelTris:wheelGr.reduce((s,g)=>s+g.nt,0),srcVerts:SA.meshes.reduce((s,m)=>s+m.g.nV,0),gfxPages:GP?GP.pages.length:0,steer:!!steer,collision:{fitted:wrapStat.n,total:wrapStat.t},wheelPos:Object.fromEntries(['wheel_lf','wheel_rf','wheel_lr','wheel_rr'].map(n=>[n,D.byName[n]?NW[D.byName[n].i]:null])),parts:Object.keys(partBB).sort(),lights:Object.keys(lightPts).filter(k=>lightPts[k].n).sort(),lightIds:Object.fromEntries(Object.entries(lightUse).map(([k,v])=>[k,v])),tailAs,wheelR,wheelHW,S,wheelGeoms:wBB?1:0};
+    wheelTris:wheelGr.reduce((s,g)=>s+g.nt,0),srcVerts:SA.meshes.reduce((s,m)=>s+m.g.nV,0),gfxPages:GP?GP.pages.length:0,steer:!!steer,collision:{fitted:wrapStat.n,total:wrapStat.t},wheelPos:Object.fromEntries(['wheel_lf','wheel_rf','wheel_lr','wheel_rr'].map(n=>[n,D.byName[n]?NW[D.byName[n].i]:null])),parts:Object.keys(partBB).sort(),lights:Object.keys(lightPts).filter(k=>lightPts[k].n).sort(),lightIds:Object.fromEntries(Object.entries(lightUse).map(([k,v])=>[k,v])),tailAs,wheelR,wheelHW,S,wheelGeoms:wBB?1:0,camber:(()=>{const av=L=>{const a=L.map(n=>P36W[n]).filter(Boolean);return a.length?a.reduce((s,x)=>s+x.cam,0)/a.length*180/Math.PI:0;},f=av(['wheel_lf','wheel_rf']),r=av(['wheel_lr','wheel_rr']);return(Math.abs(f)>=0.05||Math.abs(r)>=0.05)?{front:+f.toFixed(2),rear:+r.toFixed(2)}:null;})(),doorsUp:Object.keys(P36D)};
+  if(stat.camber)rep.info.push('Razval (camber): old '+stat.camber.front+'°, orqa '+stat.camber.rear+'° — g‘ildirak modeli razvalsiz (o‘z o‘qida tebranmasdan aylanadi), razvalni GTA 5 o‘zi beradi: Add-On (dlc.rpf) ichidagi handling.meta (fCamberFront / fCamberRear). «felon o‘rniga» ZIP usulida g‘ildiraklar tik turadi.');
   rep.info.push('Geometriya: '+stat.meshes+' bo‘lak, '+stat.verts+' vertex, '+stat.tris+' uchburchak; '+SH.length+' shader; '+texList.length+' tekstura');
   if(SA.skipped.length)rep.info.push('Tashlab ketildi: '+SA.skipped.slice(0,10).join(', ')+(SA.skipped.length>10?'…':''));
   return{yft,ytd:ytd.bytes,report:rep,stat,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
   }catch(e){if(e&&e._heapFull&&!useGfx&&(opt._retry||0)<3)return convert(Object.assign({},opt,{scan:SA,_extraSys:(opt._extraSys||0)+Math.max(1<<20,e.need||0),_retry:(opt._retry||0)+1}));throw e;}
 }
+/* ---------- p36: SA tahrir «Azerbayjan stance» razvali, yuqoriga ochiladigan eshiklar, g'ildirak neoni ----------
+ * SA o'yini har kadrda g'ildirak dummy sining O'Z burilishini qayta yozadi (X atrofida aylanish + Z atrofida burilish), eshik dummy sini esa
+ * o'z Z o'qi atrofida buradi. Shuning uchun SA tahrir razvalni g'ildirak dummy sining OTA freymiga (itaz_cam_xx), eshik o'qini esa eshik
+ * dummy sining OTA freymiga (d_xx) yozadi -- konvertor ham aynan shu ota freymlarni o'qiydi. */
+function p36Rows(r){return[[r[0],r[1],r[2]],[r[3],r[4],r[5]],[r[6],r[7],r[8]]];}
+function p36Ortho(R){let e=0;for(let i=0;i<3;i++)for(let j=0;j<3;j++){const d=R[i][0]*R[j][0]+R[i][1]*R[j][1]+R[i][2]*R[j][2];e=Math.max(e,Math.abs(d-(i===j?1:0)));}return e;}
+/* g'ildirak razvali: {wheel_xx:{cam}} (radian; manfiy = tepasi ichkariga) -- faqat ota freym Y o'qi atrofida 0.5..25° og'gan bo'lsa */
+function p36Wheels(SA){const X=G.DFF._t,out={};
+  for(const b in SA.wheelD){const f=SA.wheelD[b];if(!f||!f.par)continue;const R=p36Rows(X.fWorld(f.par).r);if(p36Ortho(R)>1e-3)continue;
+    const c=SA.pos(f),s=c[0]<0?-1:1,z=R[2];if(Math.abs(z[1])>0.05||z[2]<0.9||Math.abs(R[0][1])>0.05)continue;
+    const cam=Math.asin(Math.max(-1,Math.min(1,z[0]*s)));if(Math.abs(cam)<0.5*Math.PI/180||Math.abs(cam)>25*Math.PI/180)continue;
+    out[b]={cam};}
+  return out;}
+/* yuqoriga ochiladigan eshiklar: {door_xx:{H (menteshe = dummy joyi), u (o'q = ota freymning Z o'qi), WR (suyak o'qlari, qatorlar)}} -- o'q +Z dan 10° dan ko'p og'gan bo'lsa */
+function p36Doors(SA,D){const X=G.DFF._t,out={};
+  for(const dn of['door_dside_f','door_pside_f','door_dside_r','door_pside_r']){let f=SA.dummies[dn];if(!f||!D.byName[dn])continue;
+    if(!/_dummy$/i.test(f.name||'')&&f.par&&/_dummy$/i.test(f.par.name||''))f=f.par;
+    if(!f.par)continue;const R=p36Rows(X.fWorld(f.par).r);if(p36Ortho(R)>1e-3)continue;
+    const z=v3n(R[2]);if(z[2]>Math.cos(10*Math.PI/180))continue;   // o'q ~ +Z: oddiy eshik (teskari -Z -- orqa menteshali «suicide» -- ham uslubli)
+    const x0=R[0],d=v3d(x0,z),x=v3n([x0[0]-d*z[0],x0[1]-d*z[1],x0[2]-d*z[2]]),y=v3x(z,x);
+    out[dn]={H:X.fWorld(f).p.slice(),u:z,WR:[x,y,z],fr:f.par.name||''};}
+  return out;}
+const p36Rodr=(v,u,a)=>{const c=Math.cos(a),sn=Math.sin(a),k=v3x(u,v),d=v3d(u,v)*(1-c);return[v[0]*c+k[0]*sn+u[0]*d,v[1]*c+k[1]*sn+u[1]*d,v[2]*c+k[2]*sn+u[2]*d];};
+/* handling.meta: asl o'yindagi FELON qiymatlari (fizika o'zgarmaydi) + CCarHandlingData razvali. GTA wiki: fCamberFront/Rear = gradus / 22.5, manfiy = manfiy razval */
+function p36Handling(hn,cam){const f=v=>(+v).toFixed(6),cf=Math.max(-1,Math.min(1,(+cam.front||0)/22.5)),cr=Math.max(-1,Math.min(1,(+cam.rear||0)/22.5));
+  const V=(t,v)=>'      <'+t+' value="'+f(v)+'" />\n',I=(t,v)=>'      <'+t+' value="'+v+'" />\n',XYZ=(t,a)=>'      <'+t+' x="'+f(a[0])+'" y="'+f(a[1])+'" z="'+f(a[2])+'" />\n';
+  return'<CHandlingDataMgr>\n  <HandlingData>\n    <Item type="CHandlingData">\n      <handlingName>'+hn+'</handlingName>\n'+
+    V('fMass',1800)+V('fInitialDragCoeff',6.8)+V('fPercentSubmerged',85)+XYZ('vecCentreOfMassOffset',[0,0,0])+XYZ('vecInertiaMultiplier',[1,1.6,1.6])+
+    V('fDriveBiasFront',0)+I('nInitialDriveGears',6)+V('fInitialDriveForce',0.24)+V('fDriveInertia',1)+V('fClutchChangeRateScaleUpShift',2)+V('fClutchChangeRateScaleDownShift',2)+V('fInitialDriveMaxFlatVel',145)+
+    V('fBrakeForce',0.9)+V('fBrakeBiasFront',0.425)+V('fHandBrakeForce',0.6)+V('fSteeringLock',38)+
+    V('fTractionCurveMax',2.55)+V('fTractionCurveMin',2.35)+V('fTractionCurveLateral',22)+V('fTractionSpringDeltaMax',0.15)+V('fLowSpeedTractionLossMult',1)+V('fCamberStiffnesss',0)+V('fTractionBiasFront',0.485)+V('fTractionLossMult',1)+
+    V('fSuspensionForce',2.6)+V('fSuspensionCompDamp',1.4)+V('fSuspensionReboundDamp',3.2)+V('fSuspensionUpperLimit',0.1)+V('fSuspensionLowerLimit',-0.1)+V('fSuspensionRaise',0)+V('fSuspensionBiasFront',0.5)+
+    V('fAntiRollBarForce',1.2)+V('fAntiRollBarBiasFront',0.53)+V('fRollCentreHeightFront',0.39)+V('fRollCentreHeightRear',0.4)+
+    V('fCollisionDamageMult',0.7)+V('fWeaponDamageMult',1)+V('fDeformationDamageMult',0.7)+V('fEngineDamageMult',1.5)+V('fPetrolTankVolume',65)+V('fOilVolume',5)+
+    V('fSeatOffsetDistX',0)+V('fSeatOffsetDistY',0)+V('fSeatOffsetDistZ',0)+I('nMonetaryValue',35000)+
+    '      <strModelFlags>440010</strModelFlags>\n      <strHandlingFlags>0</strHandlingFlags>\n      <strDamageFlags>20</strDamageFlags>\n      <AIHandling>AVERAGE</AIHandling>\n'+
+    '      <SubHandlingData>\n        <Item type="CCarHandlingData">\n'+
+    ['fBackEndPopUpCarImpulseMult',0.1,'fBackEndPopUpBuildingImpulseMult',0.03,'fBackEndPopUpMaxDeltaSpeed',0.6,'fToeFront',0,'fToeRear',0,'fCamberFront',cf,'fCamberRear',cr,'fCastor',0,
+      'fEngineResistance',0,'fMaxDriveBiasTransfer',-1,'fJumpForceScale',1,'fIncreasedRammingForceScale',1].reduce((a,x,i,L)=>i%2?a:a+'          <'+x+' value="'+f(L[i+1])+'" />\n','')+
+    '          <strAdvancedFlags>0</strAdvancedFlags>\n          <AdvancedData />\n        </Item>\n        <Item type="NULL" />\n        <Item type="NULL" />\n      </SubHandlingData>\n'+
+    '    </Item>\n  </HandlingData>\n</CHandlingDataMgr>\n';}
 /* ---------- p34: eshik ochilish yo'li kuzov / qo'shni qismlar kolliziyasiga TEGMASLIGI kerak ----------
  * GTA 5 da eshik ochilayotganda uning kolliziyasi kuzov (chassis) kolliziyasining oddiy (metal) poligonlariga yoki kapot / boshqa
  * eshik / g'ildirak kolliziyasiga tegsa -- fizika eshikni zarb bilan itaradi va u yulinib, uchib ketadi. Asl GTA 5 mashinalarida
@@ -23716,21 +23792,30 @@ function p34TriTri(A,B){for(let k=0;k<3;k++){if(p34SegTri(A[k],A[(k+1)%3],B))ret
 function p34Inside(p,TR){let n=0;const far=[p[0]+13.1,p[1]+7.3,p[2]+3.7];for(const t of TR)if(p34SegTri(p,far,t))n++;return n%2===1;}
 const P34_ANG=[0,6,12,18,24,30,36,42,48,54,60,66,72];
 /* eshik uchburchaklari ochilish burchaklarida (ilgak H atrofida, dunyo Z o'qi; eshik tashqariga ochiladi) */
-function p34Sweep(V,F,H){let cy=0,cx=0;for(const p of V){cy+=p[1]/V.length;cx+=p[0]/V.length;}const s=Math.sign(cx)||1,e=Math.sign(cy-H[1])||-1;
+function p34Sweep(V,F,H,u){let cy=0,cx=0;for(const p of V){cy+=p[1]/V.length;cx+=p[0]/V.length;}const s=Math.sign(cx)||1,e=Math.sign(cy-H[1])||-1;
+  if(u)return P34_ANG.map(ang=>{const a=s*ang*Math.PI/180;   // p36: og'ma o'q (yuqoriga ochiladigan eshik): chap -ang, o'ng +ang (GTA 5 bo'g'in chegaralari)
+    const R=V.map(p=>{const r=p36Rodr([p[0]-H[0],p[1]-H[1],p[2]-H[2]],u,a);return[H[0]+r[0],H[1]+r[1],H[2]+r[2]];});return F.map(f=>f.ix.map(i=>R[i]));});
   return P34_ANG.map(ang=>{const a=(-s*e)*ang*Math.PI/180,ca=Math.cos(a),sa=Math.sin(a);
     const R=V.map(p=>{const x=p[0]-H[0],y=p[1]-H[1];return[H[0]+x*ca-y*sa,H[1]+x*sa+y*ca,p[2]];});return F.map(f=>f.ix.map(i=>R[i]));});}
 function p34HitTris(sw,TR){for(const DT of sw)for(const T of TR){let hit=false;for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)return true;}return false;}
 function p34HitDisc(sw,D){for(const DT of sw)for(const T of DT){const P=[T[0],T[1],T[2],[(T[0][0]+T[1][0]+T[2][0])/3,(T[0][1]+T[1][1]+T[2][1])/3,(T[0][2]+T[1][2]+T[2][2])/3]];
   for(const p of P)if(Math.abs(p[0]-D.c[0])<D.hw&&Math.hypot(p[1]-D.c[1],p[2]-D.c[2])<D.r)return true;}return false;}
-function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal){
-  const out={thin:[],trim:[],adj:[],voids:0,left:[]},G={},discs=[];
+function p36VoidHit(rb,heap,go,sw){const b=go.b;let mc=rb.u8(b+0x120),mp=rb.ptr(b+0xF0);const ip=rb.ptr(b+0x118);if(!mp||!ip)return 0;
+  let vi=-1;for(let k=0;k<mc;k++)if(rb.u8(mp+k*8)===P34_VOID){vi=k;break;}
+  if(vi<0){if(mc>=255)return 0;const na=heap.alloc(al((mc+1)*8,16),16);for(let k=0;k<mc*8;k++)rb.w8(na+k,rb.u8(mp+k));const v=[P34_VOID,0,0x0c,0,0,0,0,0];for(let k=0;k<8;k++)rb.w8(na+mc*8+k,v[k]);rb.wp(b+0xF0,na);rb.w8(b+0x120,mc+1);vi=mc;mp=na;}
+  let n=0;for(const f of go.F){if(rb.u8(mp+rb.u8(ip+f.k)*8)===P34_VOID)continue;const T=f.ix.map(i=>go.V[i]);let hit=false;
+    for(const DT of sw){for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)break;}if(hit){rb.w8(ip+f.k,vi);n++;}}
+  return n;}
+function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal,axisOf){
+  const axOf=n=>axisOf?axisOf(n):null,p36VP=new Set();
+  const out={thin:[],trim:[],adj:[],voids:0,left:[],dvoid:[]},G={},discs=[];
   names.forEach((n,i)=>{const b=kidBound[i];if(!b)return;const ty=rb.u8(b+0x10);
     if(ty===4)G[n]=Object.assign(p34Geo(rb,b,newT[i]),{b,i});
     else if(ty===12&&/^wheel_/.test(n))discs.push({n,c:newT[i].slice(),r:rb.f32(b+0x14),hw:rb.f32(b+0x2C)});});
   const doors=Object.keys(G).filter(n=>/^door_[dp]side_[fr]$/.test(n)&&hingeOf(n)&&(!isReal||isReal(n)));   // SA da yo'q (2 eshikli mashinaning orqa) eshiklari ochilmaydi
   const others=n=>Object.keys(G).filter(o=>o!==n&&o!=='chassis'&&o!=='chassis_lowlod');
   const trisOf=g=>g.F.map(f=>f.ix.map(i=>g.V[i]));
-  const hitList=n=>{const g=G[n],sw=p34Sweep(g.V,g.F,hingeOf(n)),L=[];for(const o of others(n))if(p34HitTris(sw,trisOf(G[o])))L.push(o);
+  const hitList=n=>{const g=G[n],sw=p34Sweep(g.V,g.F,hingeOf(n),axOf(n)),L=[];for(const o of others(n))if(!p36VP.has(n+'|'+o)&&p34HitTris(sw,trisOf(G[o])))L.push(o);
     for(const d of discs)if(p34HitDisc(sw,d))L.push(d.n);return L;};
   const commit=(n,V1)=>{const g=G[n];let idx=0;clampGeomBound(rb,g.b,newT[g.i],()=>V1[idx++]);g.V=p34Geo(rb,g.b,newT[g.i]).V;};
   const outerOf=g=>{let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1;return{s,o:s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0]))};};
@@ -23744,7 +23829,10 @@ function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal){
     commit(F,fF.V.map(p=>{const d=Math.max(0,s<0?p[0]-o:o-p[0]);return[p[0],Math.max(p[1],yb+0.006+d),p[2]];}));
     out.trim.push(sd==='dside'?'chap':'o‘ng');}
   // 1) qo'shni qismlarga tegsa -- eshik ichki tomondan yupqalashtiriladi (tashqi yuza joyida), kerak bo'lsa ichki orqa / old qirrasi qirqiladi
-  for(const n of doors){let L=hitList(n);if(!L.length)continue;const g=G[n],T=newT[g.i],H=hingeOf(n);
+  for(const n of doors){let L=hitList(n);
+    if(axOf(n)&&L.some(o=>/^door_/.test(o))){const sw=p34Sweep(G[n].V,G[n].F,hingeOf(n),axOf(n));   // p36: yuqoriga ochiladigan eshik -> qo'shni eshik poligonlari VOID
+      for(const o of L.filter(o=>/^door_/.test(o))){const k=p36VoidHit(rb,heap,G[o],sw);if(k)out.dvoid.push(o+' ← '+n+': '+k+' poligon');p36VP.add(n+'|'+o);}L=hitList(n);}
+    if(!L.length)continue;const g=G[n],T=newT[g.i],H=hingeOf(n);
     let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1;
     const outer=s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0])),t0=Math.abs(Math.max(...g.V.map(p=>p[0]))-Math.min(...g.V.map(p=>p[0])));
     const V0=g.V.map(p=>p.slice());let t=t0,best={L,V:V0,t:t0};
@@ -23761,7 +23849,7 @@ function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal){
       commit(n,V1);L=hitList(n);out.adj.push(n+' — '+d.n+' arkasidan');}
     // kapot / bamper / bagaj: ularning eshik ochilish hududidagi chekka vertexlari eshikning ichki tekisligidan ichkariga olinadi
     for(const o of L.filter(o=>G[o]&&/^(bonnet|bumper_[fr]|boot)$/.test(o))){
-      const sw=p34Sweep(g.V,g.F,H),mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(const DT of sw)for(const T2 of DT)for(const p of T2)for(let k=0;k<3;k++){if(p[k]<mn[k])mn[k]=p[k];if(p[k]>mx[k])mx[k]=p[k];}
+      const sw=p34Sweep(g.V,g.F,H,axOf(n)),mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(const DT of sw)for(const T2 of DT)for(const p of T2)for(let k=0;k<3;k++){if(p[k]<mn[k])mn[k]=p[k];if(p[k]>mx[k])mx[k]=p[k];}
       const inner=Math.min(Math.min(...g.V.map(p=>Math.abs(p[0]))),s<0?-mx[0]:mn[0])-0.02;if(inner<0.2)continue;
       const go=G[o],V1=go.V.map(p=>{if(Math.sign(p[0])!==s||Math.abs(p[0])<=inner||p[1]<mn[1]-0.02||p[1]>mx[1]+0.02||p[2]<mn[2]-0.02||p[2]>mx[2]+0.02)return p;return[s*inner,p[1],p[2]];});
       commit(o,V1);out.adj.push(o+' ('+n+' yo‘lidan)');}
@@ -23774,7 +23862,7 @@ function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal){
     if(mp&&ip){let vi=-1;for(let k=0;k<mc;k++)if(rb.u8(mp+k*8)===P34_VOID){vi=k;break;}
       if(vi<0&&mc<255){const na=heap.alloc(al((mc+1)*8,16),16);for(let k=0;k<mc*8;k++)rb.w8(na+k,rb.u8(mp+k));
         const v=[P34_VOID,0,0x0c,0,0,0,0,0];for(let k=0;k<8;k++)rb.w8(na+mc*8+k,v[k]);rb.wp(b+0xF0,na);rb.w8(b+0x120,mc+1);vi=mc;}
-      if(vi>=0){const mp2=rb.ptr(b+0xF0),sws=doors.map(n=>p34Sweep(G[n].V,G[n].F,hingeOf(n)));
+      if(vi>=0){const mp2=rb.ptr(b+0xF0),sws=doors.map(n=>p34Sweep(G[n].V,G[n].F,hingeOf(n),axOf(n)));
         for(const f of C.F){if(rb.u8(mp2+rb.u8(ip+f.k)*8)===P34_VOID)continue;const T=f.ix.map(i=>C.V[i]);
           let hit=false;for(const sw of sws){for(const DT of sw){for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)break;}if(hit)break;}
           if(hit){rb.w8(ip+f.k,vi);out.voids++;}}}}}
@@ -24258,6 +24346,9 @@ function addonMetaCustom(o,name,gameName){
     handling=crlf(head+'<CHandlingDataMgr>\r\n  <HandlingData>\r\n    '+item.trim()+'\r\n  </HandlingData>\r\n</CHandlingDataMgr>\r\n');
   }
 
+  // p36: SA razvali -- GTA 5 da faqat handling.meta (CCarHandlingData) orqali. Asos -- FELON (fizika o'zgarmaydi), nomi o'ziga xos (asl handling ustidan yozilmaydi)
+  if(!handling&&o.camber&&(Math.abs(+o.camber.front||0)>=0.05||Math.abs(+o.camber.rear||0)>=0.05)&&(xmlGetTagVal(vehicles,'handlingId')||'FELON').toUpperCase()==='FELON'){
+    const hn=('IT'+name.toUpperCase().replace(/[^A-Z0-9_]/g,'')).slice(0,14);handling=crlf(head+p36Handling(hn,o.camber));vehicles=xmlSetTag(vehicles,'handlingId',hn);}
   if(o.carcolsMeta&&String(o.carcolsMeta).trim()){
     let raw=String(o.carcolsMeta).replace(/^\uFEFF/,'').replace(/^\s*<\?xml[^>]*\?>\s*/i,'').trim();
     if(!/<CVehicleModelInfoVarGlobal\b/i.test(raw))raw='<CVehicleModelInfoVarGlobal>\r\n'+raw+'\r\n</CVehicleModelInfoVarGlobal>';
@@ -24337,7 +24428,7 @@ function dlclistAdd(bytes,name){
   const res=new Uint8Array(bom+body.length);res.set(u.subarray(0,bom));res.set(body,bom);
   return{bytes:res,added:true,count:items.length+1,line:dlclistLine(name)};
 }
-G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix}};
+G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix,p36Wheels,p36Doors,p36Handling,p34Sweep}};
 })(GV);
 
 /* Ichki GTA V shablon (felon o‘rni): skelet, fizika, kolliziya, shaderlar. Ko‘rinadigan geometriya va teksturalar YO‘Q (nol qilingan). */
@@ -34077,7 +34168,7 @@ async function v5Run(){
 async function v5MakeAddon(n){ // yig'ish + o'z o'quvchimiz bilan tekshiruv (arxiv ochiladi, ichidagi fayllar aynan bir xil)
   const V=S.v5,R=V.res,bm=V.donor>=0?'':(V.name||'felon');
   if(V._ad&&V._ad.n===n&&V._ad.bm===bm&&V._ad.res===R)return V._ad.A;
-  const A=await G.SA2V.buildAddon({name:n,baseModel:bm,yft:R.yft,ytd:R.ytd});
+  const A=await G.SA2V.buildAddon({name:n,baseModel:bm,yft:R.yft,ytd:R.ytd,camber:R.stat&&R.stat.camber});
   const L=await G.readRpf(G.memSrc(A.rpf),'',0),get=async p=>{const it=L.find(x=>x.path===p);return it?await it.get():null;};
   const same=(a,b)=>!!a&&a.length===b.length&&a.every((v,k)=>v===b[k]);
   const vp='x64/vehicles.rpf/';
@@ -34121,8 +34212,8 @@ async function v5Rpf(){
   try{
     const A=await v5MakeAddon(n);
     save('dlc.rpf',A.rpf,'application/octet-stream');
-    V.rpfInfo='<b>✓ dlc.rpf tayyor</b> ('+(A.rpf.length/1048576).toFixed(1)+' MB) — qayta o‘qib tekshirildi: 7 ta fayl to‘g‘ri.<br>'+
-      'Ichida: <code>content.xml</code>, <code>setup2.xml</code>, <code>common/data/vehicles.meta</code>, <code>carvariations.meta</code>, <code>x64/vehicles.rpf</code> → <code>'+esc5(n)+'.yft</code>, <code>'+esc5(n)+'_hi.yft</code>, <code>'+esc5(n)+'.ytd</code><br>'+
+    V.rpfInfo='<b>✓ dlc.rpf tayyor</b> ('+(A.rpf.length/1048576).toFixed(1)+' MB) — qayta o‘qib tekshirildi: '+(A.files.length-1+A.vehFiles.length)+' ta fayl to‘g‘ri.<br>'+
+      'Ichida: <code>content.xml</code>, <code>setup2.xml</code>, <code>common/data/vehicles.meta</code>, <code>carvariations.meta</code>, '+(A.xml&&A.xml.handling&&R.stat&&R.stat.camber?'<code>handling.meta</code> (razval: old '+R.stat.camber.front+'°, orqa '+R.stat.camber.rear+'°), ':'')+'<code>x64/vehicles.rpf</code> → <code>'+esc5(n)+'.yft</code>, <code>'+esc5(n)+'_hi.yft</code>, <code>'+esc5(n)+'.ytd</code><br>'+
       'Qo‘yiladigan joy: <code>GTA V\\mods\\update\\x64\\dlcpacks\\'+esc5(n)+'\\dlc.rpf</code><br>'+
       'dlclist.xml qatori: <code>'+esc5(A.dlclist)+'</code> · Spawn nomi: <b>'+esc5(n)+'</b>';
     log('SA→GTA5: dlc.rpf ('+n+', '+(A.rpf.length/1048576).toFixed(1)+' MB)');toast('✓ dlc.rpf tayyor: dlcpacks/'+n+'/dlc.rpf');
@@ -34174,8 +34265,8 @@ async function v5View(){
     const y=await G.openResource(R.ytd);const list=G.readTextureDict(y.rr,y.root);
     for(const x of list)if(x&&x.name&&x.data&&!G.poolGet(x.name))G.poolAdd({name:x.name,w:x.width,h:x.height,rgba:null,src:{fmt:x.fmt,data:x.data},fmtName:x.fmtName,levels:x.levels,origin:V.outName+'.ytd (natija)'});
     // ko'rish uchun: o'yin wheel_lf g'ildiragini qolgan uchtasiga o'zi nusxalaydi -- 3D da ham shunday ko'rsatamiz
-    const w=m.parts.find(q=>q.name==='wheel_lf'&&q.lod==='high'),WP=R.stat.wheelPos||{};
-    if(w)for(const n of['wheel_rf','wheel_lr','wheel_rr']){const p=WP[n];if(!p||m.parts.some(q=>q.name===n&&q.lod==='high'&&q.meshes&&q.meshes.length))continue;const r=n[6]==='r'?-1:1;
+    const w=m.parts.find(q=>q.name==='wheel_lf'&&q.lod==='high'&&q.source==='child'),WP=R.stat.wheelPos||{};
+    if(w)for(const n of['wheel_rf','wheel_lr','wheel_rr']){const p=WP[n];if(!p||m.parts.some(q=>q.name===n&&q.lod==='high'&&q.source==='child'&&q.meshes&&q.meshes.length))continue;const r=n[6]==='r'?-1:1;
       m.parts.push({key:'high:'+n+':v5',name:n,lod:'high',matrix:[r,0,0,0,0,r,0,0,0,0,1,0,p[0],p[1],p[2],1],meshes:w.meshes,source:'child',tag:0});}
     const st=G.modelStats(m,'high'),file=V.outName+'.yft (GTA 5 natija)';
     const ex=S.items.findIndex(x=>x.file===file);const rec={file,ext:'yft',kind:'yft',size:R.yft.length,model:m,summary:m.parts.filter(q=>q.lod==='high').length+' qism · '+st.tris+' poligon',v5out:true};
