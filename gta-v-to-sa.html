@@ -23240,9 +23240,13 @@ async function convert(opt){
       // manba g'ildirak dummy fazosi (razvalsiz; SA o'yini dummy ning o'z burilishini hisobga olmaydi). SA chap g'ildiraklarni o'yinda Z atrofida 180° buradi
       // (CAutomobile::PreRender: SetRotate(spin,0,PI+steer)) -- neon ham shunday: chap g'ildirakda 180°
       let U=sd?TF.inv(X.fWorld(sd)):{r:I9.slice(),p:[-cs[0],-cs[1],-cs[2]]};
-      if(cw[0]<0)U=TF.mul(U,{r:[-1,0,0,0,-1,0,0,0,1],p:[0,0,0]});
+      // p38: chap g'ildirakda -- SA o'yini kabi 180°; o'ngda ham 180°: GTA 5 o'ng g'ildirak suyagini Z atrofida 180° burib chizadi (o'yinda: o'ng neon ichkariga tushgan edi)
+      U=TF.mul(U,{r:[-1,0,0,0,-1,0,0,0,1],p:[0,0,0]});
       U=TF.mul(U,{r:I9.slice(),p:cw.slice()});
-      for(const m of src)addMesh(Object.assign({},m,{T:TF.mul(m.T,U)}),w,false,null,false,'only');nW++;}
+      for(const m of src){addMesh(Object.assign({},m,{T:TF.mul(m.T,U)}),w,false,null,false,'only');
+        if(cw[0]>0){const g=m.g,T2=new g.tris.constructor(g.tris.length);for(let t=0;t<g.nTri;t++){T2[t*4]=g.tris[t*4];T2[t*4+1]=g.tris[t*4+2];T2[t*4+2]=g.tris[t*4+1];T2[t*4+3]=g.tris[t*4+3];}
+          addMesh(Object.assign({},m,{T:TF.mul(m.T,U),g:Object.assign({},g,{tris:T2,nrm:null})}),w,false,null,false,'only');}}   // o'ngda ikki tomonlama (ko'zgu bilan chizilsa ham ko'rinsin)
+      nW++;}
     if(nW)rep.info.push('G‘ildirak neoni: '+nW+' ta g‘ildirakda — asosiy modelda, g‘ildirak suyagida (aylanadi, doim yonadi)');}
   if(!bodyBB.n)throw new Error('SA modelda kuzov geometriyasi yo‘q');
 
@@ -23341,10 +23345,9 @@ async function convert(opt){
   for(const b in SA.dummies)if(D.byName[b])setF(b,SA.pos(SA.dummies[b]));
   // p36: yuqoriga ochiladigan eshiklar (SA tahrir eshik uslubi: d_xx ota freym) -- menteshe = dummy joyi, o'q = d_xx ning Z o'qi
   const P36D=p36Doors(SA,D);for(const dn in P36D)fixed[dn]=P36D[dn].H.slice();
-  // p37: har yuqoriga ochiladigan eshik uchun og'ma ota suyak (itsh_dpiv_*) -- eshik suyagidan oldin
-  let P37V={};{const L=Object.keys(P36D).map(dn=>({door:dn,name:'itsh_dpiv_'+dn.slice(5)}));
-   if(L.length){try{P37V=p37InsertPivots(rb,heap,D,L);for(const dn in P37V)fixed[P37V[dn].name]=P36D[dn].H.slice();}
-     catch(e){rep.warn.push('Yuqoriga ochiladigan eshiklar: '+e.message+' — eshiklar oddiy (yon tomonga) ochiladi');for(const dn of Object.keys(P36D))delete P36D[dn];}}}
+  // p38: GTA 5 eshikni faqat mashinaning X / Y / Z o'qi atrofida ochadi (suyak burilishi o'yinda hisobga olinmadi -- p36, p37 sinovlari).
+  // SA og'ma o'qli harakatiga eng yaqin X/Y/Z harakat tanlanadi; eshik suyagi burilishsiz (shablondagidek), menteshe -- SA dummy joyi.
+  const P38A={};for(const dn of Object.keys(P36D)){let r=null;try{r=p38Approx(SA,dn,P36D[dn]);}catch(e){}if(r)P38A[dn]=r;else delete P36D[dn];}
   // eshik lo'lasi: GTA 5 eshikni suyak joyidagi tik o'q atrofida ochadi. Ayrim SA modellarda (masalan Lacetti) eshik dummy'si
   // eshikning old chetidan 5-45 sm orqada -- ochilganda eshikning old qismi qanot (krilo) ichiga kirib ketadi.
   // Shunda lo'la eshik geometriyasining old pastki chetiga (tashqi yuzasi yoniga) ko'chiriladi. Odatdagi (dummy old chetda) modellar o'zgarmaydi.
@@ -23432,19 +23435,13 @@ async function convert(opt){
     else rep.warn.push('Rul burchagi hisoblanmadi');}
   // p36: yuqoriga ochiladigan eshik -- GTA 5 eshik suyagini o'z lokal Z o'qi atrofida ochadi (chap: 0..-71°, o'ng: 0..+71° -- SA bilan bir xil ishora).
   // Suyakning boshlang'ich burilishi SA d_xx freymi bilan bir xil qilinadi: Z o'qi = SA eshik o'qi; yopiq holat (teri bog'lash matritsasi) o'zgarmaydi.
-  // p37: og'ma o'q -- ota suyakda (itsh_dpiv_*); eshik suyagining o'z burilishi nol (GTA 5 uni ochishda baribir nolga qaytaradi)
-  {const rot=new Set(),done=[],I3=[[1,0,0],[0,1,0],[0,0,1]];
-   for(const dn of Object.keys(P36D)){const pv=P37V[dn],b=D.byName[dn];if(!pv||!b){delete P36D[dn];continue;}const P=pv.par>=0?D.bones[pv.par]:null,WR=P36D[dn].WR;
-     const Rl=P?r3mul(WR,r3t(P.WR)):WR,q=quatFromRows(Rl),chk=quatRows(q);let err=0;for(let i=0;i<3;i++)for(let k=0;k<3;k++)err=Math.max(err,Math.abs(chk[i][k]-Rl[i][k]));
-     if(err>1e-4)q[0]=q[1]=q[2]=0,q[3]=1;   // (bo'lmaydi: WR ortonormal) -- himoya
-     const R0=err>1e-4?I3:chk;for(let k=0;k<4;k++)rb.wf(pv.a+k*4,q[k]);pv.q=q;pv.R=R0;pv.WR=P?r3mul(pv.R,P.WR):pv.R;
-     {const RT=r3t(pv.WR),tr=D.tr+pv.i*64,ti=D.tinv+pv.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++){rb.wf(tr+i*16+k*4,pv.R[i][k]);rb.wf(ti+i*16+k*4,RT[i][k]);}}
-     // eshik suyagi: lokal burilish nol
-     const q0=[0,0,0,1];for(let k=0;k<4;k++)rb.wf(b.a+k*4,q0[k]);b.q=q0;b.R=I3;{const tr=D.tr+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++)rb.wf(tr+i*16+k*4,i===k?1:0);}
-     if(err>1e-4){rep.warn.push(dn+': eshik o‘qi hisoblanmadi — oddiy eshik qoldi');delete P36D[dn];}else done.push(dn);rot.add(pv.i);}
-   // shablon bolalari (dastak, eshik chirog'i): dunyo burilishi yangi ota bilan; SA qism suyaklari (_part) -- pastdagi umumiy sikl
-   for(const b of D.bones){if(b._part||b.par<0||!rot.has(b.par))continue;const P=D.bones[b.par];b.WR=r3mul(b.R,P.WR);const RT=r3t(b.WR),ti=D.tinv+b.i*64;for(let i=0;i<3;i++)for(let k=0;k<3;k++)rb.wf(ti+i*16+k*4,RT[i][k]);rot.add(b.i);}
-   if(done.length)rep.info.push('Eshiklar yuqoriga ochiladi (SA dagi kabi): '+done.map(n=>n+' — o‘q '+P36D[n].u.map(v=>v.toFixed(2)).join(', ')).join('; ')+' — og‘ma o‘q alohida ota suyakda (itsh_dpiv_*), eshik suyagi uning ichida');}
+  // p38: eshik bo'g'in chegarasi -- tanlangan o'q (X/Y/Z) bo'yicha [min(0,φ), max(0,φ)], qolgan o'qlar 0 (o'yin shu o'q atrofida ochadi)
+  {const J=rb.ptr(D.drw+0x90),JP=J?rb.ptr(J+0x10):0,JN=J?rb.u32(J+0x30):0,done=[];
+   for(const dn of Object.keys(P38A)){const b=D.byName[dn],A=P38A[dn];let a=0;for(let i=0;i<JN&&b;i++)if(rb.u16(JP+i*0xC0+8)===b.tag){a=JP+i*0xC0;break;}
+     if(!a){rep.warn.push(dn+': bo‘g‘in chegarasi topilmadi — eshik oddiy ochiladi');delete P38A[dn];delete P36D[dn];continue;}
+     for(let k=0;k<3;k++){rb.wf(a+0x5C+k*4,k===A.k?Math.min(0,A.ang):0);rb.wf(a+0x68+k*4,k===A.k?Math.max(0,A.ang):0);}
+     done.push(dn+' — '+'XYZ'[A.k]+' o‘qi, '+(A.ang>0?'+':'−')+A.deg+'°'+(A.err>0.02?' (SA dagi og‘ma o‘qqa eng yaqini, farq ~'+Math.round(A.err*100)+' sm)':' (SA bilan bir xil)'));}
+   if(done.length)rep.info.push('Eshiklar yuqoriga ochiladi: '+done.join('; ')+'. GTA 5 eshikni faqat mashinaning X/Y/Z o‘qi atrofida ocha oladi — og‘ma o‘qli uslublar (dihedral, butterfly, swan) eng yaqin harakatga keltirildi.');}
   // skelet: mahalliy joy, teskari bog'lash (tinv) va mahalliy (tr) matritsalar
   for(const b of D.bones){
     const P=b.par>=0?D.bones[b.par]:null;
@@ -23697,7 +23694,7 @@ async function convert(opt){
       }
     }
     // p34: eshiklar ochilganda kuzov / kapot / boshqa eshikka tegmasin (tegsa o'yin eshikni yulib uchiradi)
-    try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6),n=>P36D[n]?P36D[n].u:null);
+    try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6),n=>P38A[n]?{ax:P38A[n].ax,deg:P38A[n].deg}:null);
       if(P34.dvoid&&P34.dvoid.length)rep.info.push('Yuqoriga ochiladigan eshiklar: qo‘shni eshik kolliziyasining ochilish yo‘lidagi poligonlari «VOID» qilindi ('+P34.dvoid.join('; ')+') — eshik-eshik to‘qnashib, yulinib ketmasin');
       if(P34.voids||P34.thin.length||P34.trim.length||P34.adj.length)rep.info.push('Eshik kolliziyasi: ochilish yo‘lidagi '+P34.voids+' ta kuzov poligoni «VOID» qilindi'+(P34.trim.length?'; old / orqa eshik orasida tirqish ('+P34.trim.join(', ')+')':'')+(P34.thin.length?'; yupqalashtirildi: '+P34.thin.join(', '):'')+(P34.adj.length?'; qisqartirildi: '+P34.adj.join(', '):'')+' — eshiklar ochilganda tegib, uchib ketmaydi');
       if(P34.left.length)rep.warn.push('Eshik ochilganda hali ham tegishi mumkin: '+P34.left.join('; '));}
@@ -23831,6 +23828,19 @@ function p37InsertPivots(rb,heap,D,list){
   const out={};for(const b of nbs)if(b._pivot){if(!(b.name in D.byName))D.byName[b.name]=b;D.byTag[b.tag]=b;out[b._pivot]=b;}
   return out;
 }
+/* p38: SA og'ma o'qli eshik harakatiga eng yaqin GTA 5 harakati -- mashinaning X / Y / Z o'qlaridan biri atrofida, φ burchakka.
+ * Baho: yarim va to'liq ochiqda eshik nuqtalari orasidagi o'rtacha masofa + to'liq ochiqdagi balandlik (markaz z) farqi
+ * (eshik SA dagidek yuqoriga ko'tarilsin). To'g'ri o'qli uslublarda xato 0. */
+function p38Approx(SA,dn,d){const X=G.DFF._t,V=[];
+  for(const m of SA.meshes){if(m.part!==dn)continue;const P=m.g.pos,st=Math.max(1,Math.floor(m.g.nV/400));for(let i=0;i<m.g.nV;i+=st)V.push(X.TF.pt([P[i*3],P[i*3+1],P[i*3+2]],m.T));}
+  if(V.length<3)return null;const H=d.H,u=d.u,sa=(/dside/.test(dn)?-1:1)*72*Math.PI/180,E=[[1,0,0],[0,1,0],[0,0,1]],FR=[0.5,1];
+  const rel=V.map(p=>[p[0]-H[0],p[1]-H[1],p[2]-H[2]]),tgt=FR.map(t=>rel.map(r=>p36Rodr(r,u,sa*t))),cz=A=>A.reduce((s2,q)=>s2+q[2],0)/A.length,tz=cz(tgt[1]);
+  let B=null;
+  for(let k=0;k<3;k++)for(let deg=-100;deg<=100;deg+=2){if(Math.abs(deg)<20)continue;const a=deg*Math.PI/180;let e=0,last=null;
+    FR.forEach((t,fi)=>{let s2=0;const R=rel.map(r=>p36Rodr(r,E[k],a*t));R.forEach((r,i)=>{const q=tgt[fi][i];s2+=Math.hypot(r[0]-q[0],r[1]-q[1],r[2]-q[2]);});e+=s2/R.length;last=R;});
+    e/=FR.length;const dz=Math.abs(cz(last)-tz),sc=e+dz;if(!B||sc<B.sc-1e-9)B={k,deg,e,dz,sc};}
+  const ax=[0,0,0];ax[B.k]=B.deg<0?-1:1;
+  return{k:B.k,ang:B.deg*Math.PI/180,deg:Math.abs(B.deg),ax,err:B.e};}
 /* ---------- p34: eshik ochilish yo'li kuzov / qo'shni qismlar kolliziyasiga TEGMASLIGI kerak ----------
  * GTA 5 da eshik ochilayotganda uning kolliziyasi kuzov (chassis) kolliziyasining oddiy (metal) poligonlariga yoki kapot / boshqa
  * eshik / g'ildirak kolliziyasiga tegsa -- fizika eshikni zarb bilan itaradi va u yulinib, uchib ketadi. Asl GTA 5 mashinalarida
@@ -23852,8 +23862,9 @@ function p34Inside(p,TR){let n=0;const far=[p[0]+13.1,p[1]+7.3,p[2]+3.7];for(con
 const P34_ANG=[0,6,12,18,24,30,36,42,48,54,60,66,72];
 /* eshik uchburchaklari ochilish burchaklarida (ilgak H atrofida, dunyo Z o'qi; eshik tashqariga ochiladi) */
 function p34Sweep(V,F,H,u){let cy=0,cx=0;for(const p of V){cy+=p[1]/V.length;cx+=p[0]/V.length;}const s=Math.sign(cx)||1,e=Math.sign(cy-H[1])||-1;
-  if(u)return P34_ANG.map(ang=>{const a=s*ang*Math.PI/180;   // p36: og'ma o'q (yuqoriga ochiladigan eshik): chap -ang, o'ng +ang (GTA 5 bo'g'in chegaralari)
-    const R=V.map(p=>{const r=p36Rodr([p[0]-H[0],p[1]-H[1],p[2]-H[2]],u,a);return[H[0]+r[0],H[1]+r[1],H[2]+r[2]];});return F.map(f=>f.ix.map(i=>R[i]));});
+  if(u){const ax=u.ax||u,A=u.ax?(u.deg||72):72,sg=u.ax?1:s;   // p38: {ax: ishorali o'q, deg} -- o'yindagi o'q va burchak
+    return P34_ANG.map(ang=>{const a=sg*ang*(A/72)*Math.PI/180;
+    const R=V.map(p=>{const r=p36Rodr([p[0]-H[0],p[1]-H[1],p[2]-H[2]],ax,a);return[H[0]+r[0],H[1]+r[1],H[2]+r[2]];});return F.map(f=>f.ix.map(i=>R[i]));});}
   return P34_ANG.map(ang=>{const a=(-s*e)*ang*Math.PI/180,ca=Math.cos(a),sa=Math.sin(a);
     const R=V.map(p=>{const x=p[0]-H[0],y=p[1]-H[1];return[H[0]+x*ca-y*sa,H[1]+x*sa+y*ca,p[2]];});return F.map(f=>f.ix.map(i=>R[i]));});}
 function p34HitTris(sw,TR){for(const DT of sw)for(const T of TR){let hit=false;for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)return true;}return false;}
@@ -24487,7 +24498,7 @@ function dlclistAdd(bytes,name){
   const res=new Uint8Array(bom+body.length);res.set(u.subarray(0,bom));res.set(body,bom);
   return{bytes:res,added:true,count:items.length+1,line:dlclistLine(name)};
 }
-G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix,p36Wheels,p36Doors,p36Handling,p34Sweep,p37InsertPivots}};
+G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix,p36Wheels,p36Doors,p36Handling,p34Sweep,p37InsertPivots,p38Approx}};
 })(GV);
 
 /* Ichki GTA V shablon (felon o‘rni): skelet, fizika, kolliziya, shaderlar. Ko‘rinadigan geometriya va teksturalar YO‘Q (nol qilingan). */
@@ -34327,6 +34338,8 @@ async function v5View(){
     const w=m.parts.find(q=>q.name==='wheel_lf'&&q.lod==='high'&&q.source==='child'),WP=R.stat.wheelPos||{};
     if(w)for(const n of['wheel_rf','wheel_lr','wheel_rr']){const p=WP[n];if(!p||m.parts.some(q=>q.name===n&&q.lod==='high'&&q.source==='child'&&q.meshes&&q.meshes.length))continue;const r=n[6]==='r'?-1:1;
       m.parts.push({key:'high:'+n+':v5',name:n,lod:'high',matrix:[r,0,0,0,0,r,0,0,0,0,1,0,p[0],p[1],p[2],1],meshes:w.meshes,source:'child',tag:0});}
+    // o'yin o'ng g'ildirak suyagini Z atrofida 180° burib chizadi -- asosiy modeldagi o'ng g'ildirak neoni ham shunday ko'rsatiladi
+    for(const q of m.parts){if(q.source!=='main'||!/^wheel_r[fr]$/.test(q.name))continue;const p=WP[q.name];if(!p)continue;q.matrix=[-1,0,0,0,0,-1,0,0,0,0,1,0,2*p[0],2*p[1],0,1];}
     const st=G.modelStats(m,'high'),file=V.outName+'.yft (GTA 5 natija)';
     const ex=S.items.findIndex(x=>x.file===file);const rec={file,ext:'yft',kind:'yft',size:R.yft.length,model:m,summary:m.parts.filter(q=>q.lod==='high').length+' qism · '+st.tris+' poligon',v5out:true};
     if(ex>=0)S.items[ex]=rec;else S.items.push(rec);
