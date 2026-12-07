@@ -23328,11 +23328,16 @@ async function convert(opt){
      for(const m of SA.meshes){if(m.part!==dn)continue;const g=m.g,ps=g.pos;for(let i=0;i<g.nV;i++){const q=TFp([ps[i*3],ps[i*3+1],ps[i*3+2]],m.T);if(!q.every(Number.isFinite))continue;Q.push(q);if(q[2]<z0)z0=q[2];if(q[2]>z1)z1=q[2];}}
      if(Q.length<20)continue;
      const zc=z0+0.55*(z1-z0);let yF=-1e9,yR=1e9,sx=0;for(const q of Q){if(q[2]>zc)continue;if(q[1]>yF)yF=q[1];if(q[1]<yR)yR=q[1];sx+=q[0];}
-     let xo=0;for(const q of Q)if(q[2]<=zc&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
+     let xo=0;const zx=z0+0.45*(z1-z0);for(const q of Q)if(q[2]<=zx&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
+     if(!xo)for(const q of Q)if(q[2]<=zc&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));   // p34: oyna / ko'zgu tashqariga chiqib turadi -- eshikning pastki qismi
      const len=yF-yR,dy=dp[1]-yF,dx=Math.abs(dp[0])-xo,sg=dp[0]<0?-1:1;
-     if(!(len>=0.6&&len<=1.9&&dy<-0.05&&dy>-0.45&&dp[1]>(yF+yR)/2&&dx>-0.15&&dx<0.25&&sx*sg>0))continue;
-     fixed[dn]=[dx>0.03?sg*xo:dp[0],yF-0.005,dp[2]];moved.push(dn+' (+'+Math.round(-dy*100)+' sm oldga)');}
-   if(moved.length)rep.info.push('Eshik lo‘lasi eshikning old chetiga ko‘chirildi — SA dummy orqada edi, ochilganda eshik qanotga kirib ketardi: '+moved.join(', '));}
+     // p34: lo'la eshik old chetidan OLDINDA (3-45 sm) yoki tashqi yuzadan ICHKARIDA bo'lsa ham -- ochilganda eshikning old-tashqi
+     // burchagi oldga (qanotga / old eshikka) urilib, GTA 5 fizikasi eshikni yulib yuboradi
+     {const ax=Q.map(q=>Math.abs(q[0])).sort((a,b)=>a-b),pq=k=>ax[Math.floor(k*(ax.length-1))];if(pq(0.95)-pq(0.05)>0.55*(yF-yR))continue;}   // eshik ochiq holatda modellangan -- tegilmaydi
+     if(!(len>=0.6&&len<=1.9&&dy>-0.5*len&&dy<0.45&&dp[1]>(yF+yR)/2&&dx>-0.35&&dx<0.25&&sx*sg>0))continue;
+     const mvY=dy<-0.05||dy>0.03,mvX=Math.abs(dx)>0.03;if(!mvY&&!mvX)continue;
+     fixed[dn]=[mvX?sg*xo:dp[0],mvY?yF-0.005:dp[1],dp[2]];moved.push(dn+' ('+(mvY?(dy<0?'+'+Math.round(-dy*100)+' sm oldga':Math.round(dy*100)+' sm orqaga'):'')+(mvX?(mvY?', ':'')+Math.round(Math.abs(dx)*100)+' sm '+(dx<0?'tashqariga':'ichkariga'):'')+')');}
+   if(moved.length)rep.info.push('Eshik lo‘lasi eshikning old-tashqi chetiga ko‘chirildi — ochilganda eshik qanotga / old eshikka urilmasin: '+moved.join(', '));}
   if(P30.DASH_C){setF('dials',P30.DASH_C);setF('dashglow',P30.DASH_C);}
   for(const b in SA.wheelD)setF(b,SA.pos(SA.wheelD[b]));
   // yetishmagan g'ildiraklar -- simmetriya
@@ -23649,6 +23654,11 @@ async function convert(opt){
         });
       }
     }
+    // p34: eshiklar ochilganda kuzov / kapot / boshqa eshikka tegmasin (tegsa o'yin eshikni yulib uchiradi)
+    try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6));
+      if(P34.voids||P34.thin.length||P34.trim.length||P34.adj.length)rep.info.push('Eshik kolliziyasi: ochilish yo‘lidagi '+P34.voids+' ta kuzov poligoni «VOID» qilindi'+(P34.trim.length?'; old / orqa eshik orasida tirqish ('+P34.trim.join(', ')+')':'')+(P34.thin.length?'; yupqalashtirildi: '+P34.thin.join(', '):'')+(P34.adj.length?'; qisqartirildi: '+P34.adj.join(', '):'')+' — eshiklar ochilganda tegib, uchib ketmaydi');
+      if(P34.left.length)rep.warn.push('Eshik ochilganda hali ham tegishi mumkin: '+P34.left.join('; '));}
+    catch(e){rep.warn.push('Eshik kolliziyasi tekshiruvi: '+e.message);}
     if(D.link){const n=rb.u32(D.link+0x10);for(let i=0;i<Math.min(n,compN);i++)rb.wv3(D.link+0x20+i*64+48,newT[i]);}
     // bolalar AABB, composite chegaralari, BVH
     const all=new BB(),cbb=[];
@@ -23683,6 +23693,90 @@ async function convert(opt){
   if(SA.skipped.length)rep.info.push('Tashlab ketildi: '+SA.skipped.slice(0,10).join(', ')+(SA.skipped.length>10?'…':''));
   return{yft,ytd:ytd.bytes,report:rep,stat,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
   }catch(e){if(e&&e._heapFull&&!useGfx&&(opt._retry||0)<3)return convert(Object.assign({},opt,{scan:SA,_extraSys:(opt._extraSys||0)+Math.max(1<<20,e.need||0),_retry:(opt._retry||0)+1}));throw e;}
+}
+/* ---------- p34: eshik ochilish yo'li kuzov / qo'shni qismlar kolliziyasiga TEGMASLIGI kerak ----------
+ * GTA 5 da eshik ochilayotganda uning kolliziyasi kuzov (chassis) kolliziyasining oddiy (metal) poligonlariga yoki kapot / boshqa
+ * eshik / g'ildirak kolliziyasiga tegsa -- fizika eshikni zarb bilan itaradi va u yulinib, uchib ketadi. Asl GTA 5 mashinalarida
+ * eshik yo'lidagi kuzov poligonlari «PHYS_CAR_VOID» (142) materialida va eshik kolliziyasi yupqa. Shablon (felon) shunday;
+ * lekin SA mashinasi o'lchamiga moslangandan keyin eshik qalinlashib / kattalashib, bu shart buzilardi.
+ * Bu yerda: 1) eshik qo'shni qismlarga (kapot, bamper, bagaj, boshqa eshik, g'ildirak) tegsa -- eshik kolliziyasi ichki tomondan
+ * yupqalashtiriladi (tashqi yuzasi o'zgarmaydi); 2) eshik 0..72° ochilish yo'lidagi kuzov poligonlari VOID qilinadi. */
+const P34_VOID=142;
+function p34Geo(rb,b,T){const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),vp=rb.ptr(b+0xB0),nv=rb.u32(b+0xD0),V=[];
+  for(let i=0;i<nv;i++)V.push([0,1,2].map(k=>c[k]+rb.i16(vp+i*6+k*2)*q[k]+T[k]));
+  const pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4),F=[];
+  for(let k=0;k<np;k++){const p=pp+k*16;if((rb.u8(p)&7)!==0)continue;const ia=rb.u16(p+4)&0x7FFF,ib=rb.u16(p+6)&0x7FFF,ic=rb.u16(p+8)&0x7FFF;if(ia>=nv||ib>=nv||ic>=nv)continue;F.push({k,ix:[ia,ib,ic]});}
+  return{V,F};}
+const p34Sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],p34Cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],p34Dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function p34SegTri(a,b,T){const e1=p34Sub(T[1],T[0]),e2=p34Sub(T[2],T[0]),d=p34Sub(b,a),p=p34Cr(d,e2),det=p34Dot(e1,p);if(Math.abs(det)<1e-12)return false;
+  const s=p34Sub(a,T[0]),u=p34Dot(s,p)/det;if(u<0||u>1)return false;const q=p34Cr(s,e1),v=p34Dot(d,q)/det;if(v<0||u+v>1)return false;const t=p34Dot(e2,q)/det;return t>=0&&t<=1;}
+function p34TriTri(A,B){for(let k=0;k<3;k++){if(p34SegTri(A[k],A[(k+1)%3],B))return true;if(p34SegTri(B[k],B[(k+1)%3],A))return true;}return false;}
+function p34Inside(p,TR){let n=0;const far=[p[0]+13.1,p[1]+7.3,p[2]+3.7];for(const t of TR)if(p34SegTri(p,far,t))n++;return n%2===1;}
+const P34_ANG=[0,6,12,18,24,30,36,42,48,54,60,66,72];
+/* eshik uchburchaklari ochilish burchaklarida (ilgak H atrofida, dunyo Z o'qi; eshik tashqariga ochiladi) */
+function p34Sweep(V,F,H){let cy=0,cx=0;for(const p of V){cy+=p[1]/V.length;cx+=p[0]/V.length;}const s=Math.sign(cx)||1,e=Math.sign(cy-H[1])||-1;
+  return P34_ANG.map(ang=>{const a=(-s*e)*ang*Math.PI/180,ca=Math.cos(a),sa=Math.sin(a);
+    const R=V.map(p=>{const x=p[0]-H[0],y=p[1]-H[1];return[H[0]+x*ca-y*sa,H[1]+x*sa+y*ca,p[2]];});return F.map(f=>f.ix.map(i=>R[i]));});}
+function p34HitTris(sw,TR){for(const DT of sw)for(const T of TR){let hit=false;for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)return true;}return false;}
+function p34HitDisc(sw,D){for(const DT of sw)for(const T of DT){const P=[T[0],T[1],T[2],[(T[0][0]+T[1][0]+T[2][0])/3,(T[0][1]+T[1][1]+T[2][1])/3,(T[0][2]+T[1][2]+T[2][2])/3]];
+  for(const p of P)if(Math.abs(p[0]-D.c[0])<D.hw&&Math.hypot(p[1]-D.c[1],p[2]-D.c[2])<D.r)return true;}return false;}
+function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal){
+  const out={thin:[],trim:[],adj:[],voids:0,left:[]},G={},discs=[];
+  names.forEach((n,i)=>{const b=kidBound[i];if(!b)return;const ty=rb.u8(b+0x10);
+    if(ty===4)G[n]=Object.assign(p34Geo(rb,b,newT[i]),{b,i});
+    else if(ty===12&&/^wheel_/.test(n))discs.push({n,c:newT[i].slice(),r:rb.f32(b+0x14),hw:rb.f32(b+0x2C)});});
+  const doors=Object.keys(G).filter(n=>/^door_[dp]side_[fr]$/.test(n)&&hingeOf(n)&&(!isReal||isReal(n)));   // SA da yo'q (2 eshikli mashinaning orqa) eshiklari ochilmaydi
+  const others=n=>Object.keys(G).filter(o=>o!==n&&o!=='chassis'&&o!=='chassis_lowlod');
+  const trisOf=g=>g.F.map(f=>f.ix.map(i=>g.V[i]));
+  const hitList=n=>{const g=G[n],sw=p34Sweep(g.V,g.F,hingeOf(n)),L=[];for(const o of others(n))if(p34HitTris(sw,trisOf(G[o])))L.push(o);
+    for(const d of discs)if(p34HitDisc(sw,d))L.push(d.n);return L;};
+  const commit=(n,V1)=>{const g=G[n];let idx=0;clampGeomBound(rb,g.b,newT[g.i],()=>V1[idx++]);g.V=p34Geo(rb,g.b,newT[g.i]).V;};
+  const outerOf=g=>{let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1;return{s,o:s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0]))};};
+  // 0) old va orqa eshik orasida tirqish: orqa eshik old qirrasi to'g'ri, old eshikning orqa qirrasi ichki tomonga qiya (haqiqiy eshikdek) --
+  //    old eshik ochilganda uning ichki-orqa burchagi orqaga suriladi, orqa eshikka tegmasligi uchun
+  for(const sd of ['dside','pside']){const F='door_'+sd+'_f',R='door_'+sd+'_r';if(!G[F]||!G[R]||!hingeOf(F)||!hingeOf(R)||(!doors.includes(F)&&!doors.includes(R)))continue;
+    const fF=G[F],fR=G[R],yF=Math.min(...fF.V.map(p=>p[1])),yR=Math.max(...fR.V.map(p=>p[1]));if(yF-yR>0.25)continue;
+    if(!hitList(F).includes(R)&&!(doors.includes(R)&&hitList(R).includes(F)))continue;
+    const yb=(yF+yR)/2,{s,o}=outerOf(fF);
+    commit(R,fR.V.map(p=>[p[0],Math.min(p[1],yb-0.006),p[2]]));
+    commit(F,fF.V.map(p=>{const d=Math.max(0,s<0?p[0]-o:o-p[0]);return[p[0],Math.max(p[1],yb+0.006+d),p[2]];}));
+    out.trim.push(sd==='dside'?'chap':'o‘ng');}
+  // 1) qo'shni qismlarga tegsa -- eshik ichki tomondan yupqalashtiriladi (tashqi yuza joyida), kerak bo'lsa ichki orqa / old qirrasi qirqiladi
+  for(const n of doors){let L=hitList(n);if(!L.length)continue;const g=G[n],T=newT[g.i],H=hingeOf(n);
+    let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1;
+    const outer=s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0])),t0=Math.abs(Math.max(...g.V.map(p=>p[0]))-Math.min(...g.V.map(p=>p[0])));
+    const V0=g.V.map(p=>p.slice());let t=t0,best={L,V:V0,t:t0};
+    for(let it=0;it<12&&L.length&&t>0.07;it++){t=Math.max(0.07,t*0.85);const lim=outer-s*t;
+      g.V=V0.map(p=>[s<0?Math.min(p[0],lim):Math.max(p[0],lim),p[1],p[2]]);L=hitList(n);if(L.length<=best.L.length)best={L,V:g.V.map(p=>p.slice()),t};}
+    if(L.length){ // ilgakdan uzoq (bo'sh) uchini 1 sm qadamda qisqartirish
+      let cy=0;for(const p of V0)cy+=p[1]/V0.length;const e=Math.sign(cy-H[1])||-1,base=best.V;let far=e<0?Math.min(...base.map(p=>p[1])):Math.max(...base.map(p=>p[1]));
+      for(let k=1;k<=10&&L.length;k++){const lim=far-e*0.01*k;g.V=base.map(p=>[p[0],e<0?Math.max(p[1],lim):Math.min(p[1],lim),p[2]]);L=hitList(n);if(L.length<best.L.length||!L.length)best={L,V:g.V.map(q=>q.slice()),t:best.t,trim:0.01*k};}}
+    commit(n,best.V);L=hitList(n);   // shrunk vertexlar ham shuncha suriladi; kvantlashdan keyingi aniq joylar
+    // g'ildirak: disk markazi eshikdan tashqarida (oldida / orqasida) bo'lsa -- eshikning arka ichidagi uchi diskdan chetga (y bo'ylab) qisqartiriladi
+    for(const d of discs){if(!L.includes(d.n))continue;const y0=Math.min(...g.V.map(p=>p[1])),y1=Math.max(...g.V.map(p=>p[1]));if(d.c[1]>y0&&d.c[1]<y1)continue;
+      const dir=d.c[1]>=y1?-1:1,R=d.r+0.02;const V1=g.V.map(p=>{if(Math.abs(p[0]-d.c[0])>=d.hw+0.02)return p;const dz=p[2]-d.c[2];if(Math.abs(dz)>=R)return p;const lim=d.c[1]+dir*Math.sqrt(R*R-dz*dz);
+        return dir<0?[p[0],Math.min(p[1],lim),p[2]]:[p[0],Math.max(p[1],lim),p[2]];});
+      commit(n,V1);L=hitList(n);out.adj.push(n+' — '+d.n+' arkasidan');}
+    // kapot / bamper / bagaj: ularning eshik ochilish hududidagi chekka vertexlari eshikning ichki tekisligidan ichkariga olinadi
+    for(const o of L.filter(o=>G[o]&&/^(bonnet|bumper_[fr]|boot)$/.test(o))){
+      const sw=p34Sweep(g.V,g.F,H),mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(const DT of sw)for(const T2 of DT)for(const p of T2)for(let k=0;k<3;k++){if(p[k]<mn[k])mn[k]=p[k];if(p[k]>mx[k])mx[k]=p[k];}
+      const inner=Math.min(Math.min(...g.V.map(p=>Math.abs(p[0]))),s<0?-mx[0]:mn[0])-0.02;if(inner<0.2)continue;
+      const go=G[o],V1=go.V.map(p=>{if(Math.sign(p[0])!==s||Math.abs(p[0])<=inner||p[1]<mn[1]-0.02||p[1]>mx[1]+0.02||p[2]<mn[2]-0.02||p[2]>mx[2]+0.02)return p;return[s*inner,p[1],p[2]];});
+      commit(o,V1);out.adj.push(o+' ('+n+' yo‘lidan)');}
+    L=hitList(n);
+    out.thin.push(n+' '+Math.round(t0*100)+'→'+Math.round(best.t*100)+' sm'+(best.trim?' (uchi '+Math.round(best.trim*100)+' sm qisqardi)':''));
+    if(L.length)out.left.push(n+': '+L.join(', '));}
+  // 2) kuzov: eshiklar yo'lidagi poligonlar -- PHYS_CAR_VOID
+  const C=G.chassis;
+  if(C&&doors.length){const b=C.b,mc=rb.u8(b+0x120),mp=rb.ptr(b+0xF0),ip=rb.ptr(b+0x118);
+    if(mp&&ip){let vi=-1;for(let k=0;k<mc;k++)if(rb.u8(mp+k*8)===P34_VOID){vi=k;break;}
+      if(vi<0&&mc<255){const na=heap.alloc(al((mc+1)*8,16),16);for(let k=0;k<mc*8;k++)rb.w8(na+k,rb.u8(mp+k));
+        const v=[P34_VOID,0,0x0c,0,0,0,0,0];for(let k=0;k<8;k++)rb.w8(na+mc*8+k,v[k]);rb.wp(b+0xF0,na);rb.w8(b+0x120,mc+1);vi=mc;}
+      if(vi>=0){const mp2=rb.ptr(b+0xF0),sws=doors.map(n=>p34Sweep(G[n].V,G[n].F,hingeOf(n)));
+        for(const f of C.F){if(rb.u8(mp2+rb.u8(ip+f.k)*8)===P34_VOID)continue;const T=f.ix.map(i=>C.V[i]);
+          let hit=false;for(const sw of sws){for(const DT of sw){for(const g of DT)if(p34TriTri(T,g)){hit=true;break;}if(!hit)hit=T.some(p=>p34Inside(p,DT));if(hit)break;}if(hit)break;}
+          if(hit){rb.w8(ip+f.k,vi);out.voids++;}}}}}
+  return out;
 }
 /* ---------- kolliziya shakllarini o'zgartirish ---------- */
 function boxVD(L){return[(L[1]*L[1]+L[2]*L[2])/12,(L[0]*L[0]+L[2]*L[2])/12,(L[0]*L[0]+L[1]*L[1])/12];}
@@ -24241,7 +24335,7 @@ function dlclistAdd(bytes,name){
   const res=new Uint8Array(bom+body.length);res.set(u.subarray(0,bom));res.set(body,bom);
   return{bytes:res,added:true,count:items.length+1,line:dlclistLine(name)};
 }
-G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan}};
+G.SA2V={convert,saScan,donorScan,buildYtd,texEncode,pageList,encFlags,packPages,storeDeflate,RB,buildRpf,buildAddon,addonXml,addonName,V_NAMES,dlclistAdd,dlclistLine,_t:{scaleGeomBound,scaleDisc,rebuildBvh,quatRows,geomInfo,modelsOf,p30Scan,p34DoorFix}};
 })(GV);
 
 /* Ichki GTA V shablon (felon o‘rni): skelet, fizika, kolliziya, shaderlar. Ko‘rinadigan geometriya va teksturalar YO‘Q (nol qilingan). */
