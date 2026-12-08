@@ -1306,6 +1306,66 @@ function scanDoors(bytes){
 }
 /* opt: {style:'scissor'|'butterfly'|'gullwing'|'suicide'|'swan'|'dihedral'|'rscissor'|'dropdown'|'normal', flip:false, doors:['door_lf',...] (bo'sh = hammasi)}
  * Qaytaradi: {dff, changed, report:[{door,kind,H,u,newFrame,reused,atomics,cloned,status}]} -- o'zgarish bo'lmasa dff = ASL baytlar. */
+/* p43: eshik lo'lasi (SA). O'yin eshikni door_xx_dummy joyidagi tik o'q atrofida buradi. Ayrim modellarda (masalan Lacetti) dummy eshikning
+ * old chetidan 5 sm .. eshik yarim uzunligigacha ORQADA -- ochilganda eshikning old qismi qanot / ustun ichiga kirib ketadi. Shunda dummy eshik
+ * old chetiga (y) ko'chiriladi; x -- dummy tashqi yuzadan tashqarida bo'lsa o'zgarmaydi, ichkarida bo'lsa tashqi yuzaga chiqariladi; z o'zgarmaydi.
+ * O'yin eshik dummy si ichidagi freymlarni yig'ib, atomiclarni to'g'ridan-to'g'ri dummy ga ulaydi (editDoors izohiga qarang) -- shuning uchun
+ * geometriya teskari siljitilib BAKE qilinadi: YOPIQ eshik aynan o'sha joyida. Uslubli (d_xx) eshiklar va dummy si joyida bo'lgan modellar o'zgarmaydi. */
+function doorHingeFix(bytes){
+  const ctx=dffCtx(bytes),{F,A,G,rwv}=ctx,report=[];let changed=false;const kidsOf=f=>F.filter(x=>x.par===f);
+  for(const d of findDoors(ctx)){
+    if(d.styled||!d.bb||!d.wv||d.wv.length<60)continue;const D=d.D;if(!D.par)continue;
+    const Wq=fWorld(D.par);if(rigidErr(Wq.r)>1e-3||rigidErr(D.r)>1e-3)continue;
+    const Q=[];let z0=1e9,z1=-1e9;for(let i=0;i<d.wv.length;i+=3){const q=[d.wv[i],d.wv[i+1],d.wv[i+2]];if(!q.every(Number.isFinite))continue;Q.push(q);if(q[2]<z0)z0=q[2];if(q[2]>z1)z1=q[2];}
+    if(Q.length<20)continue;
+    const zc=z0+0.55*(z1-z0);let yF=-1e9,yR=1e9,sx=0;for(const q of Q){if(q[2]>zc)continue;if(q[1]>yF)yF=q[1];if(q[1]<yR)yR=q[1];sx+=q[0];}
+    let xo=0;const zx=z0+0.45*(z1-z0);for(const q of Q)if(q[2]<=zx&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
+    if(!xo)for(const q of Q)if(q[2]<=zc&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
+    const Pw=fWorld(D).p,len=yF-yR,dy=Pw[1]-yF,sg=Pw[0]<0?-1:1;
+    {const ax=Q.map(q=>Math.abs(q[0])).sort((a,b)=>a-b),pq=k=>ax[Math.floor(k*(ax.length-1))];if(pq(0.95)-pq(0.05)>0.55*len)continue;}   // eshik ochiq holatda modellangan -- tegilmaydi
+    // faqat oddiy eshik nuqsoni: dummy tashqi yuza yonida (10 sm ichkaridan 25 sm tashqarigacha) va eshikning pastki 60% balandligida --
+    // tepada / ichkarida turgan dummy (lambo / gullwing tipidagi maxsus eshikli modellar) tegilmaydi
+    const dx=Math.abs(Pw[0])-xo;
+    if(!(len>=0.6&&len<=1.9&&dy<-0.05&&dy>-0.5*len&&sx*sg>0&&xo>0&&dx>-0.10&&dx<0.25&&Pw[2]<=z0+0.6*(z1-z0)))continue;
+    const Hn=[sg*Math.max(Math.abs(Pw[0]),xo),yF-0.005,Pw[2]];
+    const keepW=F.filter(x=>/^itsh_(?!gw_)/i.test(x.name||'')&&x.par===D).map(x=>[x,fWorld(x)]);   // dvornik/oyna freymlari: dunyodagi joyi saqlanadi
+    const Told=fLocal(D),Tnew={r:D.r.slice(),p:TF.pt(Hn,TF.inv(Wq))},Rel=TF.mul(Told,TF.inv(Tnew));
+    D.p=Tnew.p.slice();D.dirty=true;
+    const baked=[],desc=[];{let lvl=kidsOf(D).filter(C=>!keepW.some(k=>k[0]===C));while(lvl.length){desc.push(...lvl);lvl=lvl.flatMap(f=>kidsOf(f));}}
+    const chainToD=X=>{let t=fLocal(X),a=X.par,n=0;while(a&&a!==D&&n++<64){t=TF.mul(t,fLocal(a));a=a.par;}return t;};
+    for(const X of desc){const ch=chainToD(X);for(const a of A.filter(a=>a.frame===X))baked.push({a,chain:ch});}
+    for(const X of desc){X.r=ID3.slice();X.p=[0,0,0];X.dirty=true;}
+    for(const a of A.filter(a=>a.frame===D))baked.push({a,chain:TF.id()});
+    for(const [x,Wx] of keepW){const L=TF.mul(Wx,TF.inv(fWorld(x.par)));x.r=L.r.slice();x.p=L.p.slice();x.dirty=true;}
+    const keyOf=b=>b.a.geom+'|'+b.chain.r.map(v=>v.toFixed(5)).join(',')+'|'+b.chain.p.map(v=>v.toFixed(5)).join(',');
+    const groups=new Map();for(const b of baked){const k=keyOf(b);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(b);}
+    const done=new Set();let cloned=0;
+    for(const [k,list] of groups){
+      const gi=list[0].a.geom,Bk=TF.mul(list[0].chain,Rel);
+      const outside=A.some(x=>x.geom===gi&&!list.some(b=>b.a===x));
+      let target=gi;
+      if(outside||done.has(gi)){const cp=cloneChunk(G[gi]);G.push(cp);ctx.gl.children.push(cp);target=G.length-1;for(const b of list)b.a.geom=target;cloned++;}
+      bakeGeomChunk(G[target],Bk,rwv);done.add(target);
+    }
+    report.push({door:d.name,from:Pw.slice(),to:Hn.slice(),back:-dy,cloned});changed=true;
+  }
+  if(!changed)return{dff:bytes,changed:false,report};
+  const idx=new Map();F.forEach((f,i)=>idx.set(f,i));
+  const nd0=ctx.fst.data,tail=nd0.slice(4+ctx.nF*56);
+  const nd=new Uint8Array(4+F.length*56+tail.length),ndv=dvOf(nd);ndv.setUint32(0,F.length,true);
+  F.forEach((f,i)=>{
+    const rec=f.rec.slice(),dv=dvOf(rec);
+    if(f.dirty){for(let k=0;k<9;k++)dv.setFloat32(k*4,f.r[k],true);for(let k=0;k<3;k++)dv.setFloat32(36+k*4,f.p[k],true);}
+    dv.setInt32(48,f.par?idx.get(f.par):f.pi,true);dv.setUint32(52,f.flags,true);
+    nd.set(rec,4+i*56);
+  });
+  nd.set(tail,4+F.length*56);ctx.fst.data=nd;
+  ctx.fl.children=[ctx.fst,...F.map(f=>f.ext)];
+  for(const a of A){const fi=idx.get(a.frame);
+    if(fi!==a.fi||a.geom!==a.g0){const d=new Uint8Array(a.st.data);const dv=dvOf(d);dv.setUint32(0,fi,true);dv.setUint32(4,a.geom,true);a.st.data=d;}}
+  if(G.length!==ctx.nG0){const gd=new Uint8Array(ctx.gst.data);dvOf(gd).setUint32(0,G.length,true);ctx.gst.data=gd;}
+  return{dff:serialize(ctx.roots),changed:true,report};
+}
 function editDoors(bytes,opt){
   opt=opt||{};const kind=String(opt.style||'scissor'),flip=!!opt.flip,only=opt.doors&&opt.doors.length?new Set(opt.doors.map(s=>String(s).toLowerCase())):null;
   if(!DOOR_KINDS.includes(kind))throw new Error('Noma\'lum eshik uslubi: '+kind);
@@ -4695,11 +4755,31 @@ function cqApply(bytes,opt){
       for(const o of L){if(o.ai===G2.ai&&o.mi===mi)continue;if(hit(c,o))return true;}return false;});};
   for(const G2 of groups.values()){
     if(G2.kind==='tl'||G2.kind==='tr'){   // burilish: hoshiya / boshqa qism ortida yashiringan uchburchaklar nusxaga olinmaydi
-      const {g,W}=dec.get(G2.ai);let av=[0,0,0];for(const t of G2.tris){const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return[g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]];});
-        const n=v3x([P[1][0]-P[0][0],P[1][1]-P[0][1],P[1][2]-P[0][2]],[P[2][0]-P[0][0],P[2][1]-P[0][1],P[2][2]-P[0][2]]);av[0]+=n[0];av[1]+=n[1];av[2]+=n[2];}
-      let dir=v3n(vm3(av,W.r));let cw=[0,0,0];for(const t of G2.tris)for(let k=0;k<3;k++){const v=g.tris[t*4+k],p=TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);for(let q=0;q<3;q++)cw[q]+=p[q];}
-      cw=cw.map(v=>v/(G2.tris.length*3));if(v3d(dir,[cw[0]-ctr[0],cw[1]-ctr[1],cw[2]-ctr[2]])<0)dir=dir.map(v=>-v);
-      if(Math.hypot(...dir)>0.5){const oc=occluded(G2,dir),keep=G2.tris.filter((t,i)=>!oc[i]);rep.hidden=(rep.hidden||0)+(G2.tris.length-keep.length);if(!keep.length)continue;G2.tris=keep;}}
+      // p43: bitta atomicdagi burilish uchburchaklari mashinaning turli joylarida bo'lishi mumkin (fara ichidagi lampa + qanotdagi yon chiroq + orqa chiroq).
+      //  Hammasiga bitta o'rtacha normal berilganda boshqa tomonga qaragan bo'lak (old lampa / orqa chiroq) "yashiringan" deb tashlanardi -- o'yinda yonmasdi.
+      //  Endi uchburchaklar joyi bo'yicha (markazlar orasi 25 sm gacha -- bitta bo'lak) ajratiladi: uchburchak avvalgidek (umumiy normal bo'ylab) YOKI
+      //  o'z bo'lagining normali bo'ylab ko'rinsa -- olinadi. Bitta bo'lakli guruh (ko'pchilik mashinalar) -- aynan avvalgidek.
+      const {g,W}=dec.get(G2.ai),nT=G2.tris.length,LK=0.25;
+      const dirOf=tris=>{let av=[0,0,0];for(const t of tris){const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return[g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]];});
+          const n=v3x([P[1][0]-P[0][0],P[1][1]-P[0][1],P[1][2]-P[0][2]],[P[2][0]-P[0][0],P[2][1]-P[0][1],P[2][2]-P[0][2]]);av[0]+=n[0];av[1]+=n[1];av[2]+=n[2];}
+        let dir=v3n(vm3(av,W.r));let cw=[0,0,0];for(const t of tris)for(let k=0;k<3;k++){const v=g.tris[t*4+k],p=TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);for(let q=0;q<3;q++)cw[q]+=p[q];}
+        cw=cw.map(v=>v/(tris.length*3));if(v3d(dir,[cw[0]-ctr[0],cw[1]-ctr[1],cw[2]-ctr[2]])<0)dir=dir.map(v=>-v);return{dir,cw};};
+      const G0=dirOf(G2.tris),ocG=Math.hypot(...G0.dir)>0.5?occluded(G2,G0.dir):G2.tris.map(()=>false);
+      const cs=G2.tris.map(t=>{const P=[0,1,2].map(k=>{const v=g.tris[t*4+k];return TF.pt([g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]],W);});return[(P[0][0]+P[1][0]+P[2][0])/3,(P[0][1]+P[1][1]+P[2][1])/3,(P[0][2]+P[1][2]+P[2][2])/3];});
+      const up=G2.tris.map((t,i)=>i),fd=i=>{while(up[i]!==i){up[i]=up[up[i]];i=up[i];}return i;},cell=new Map(),ck=(a,b,c)=>a+','+b+','+c;
+      cs.forEach((c,i)=>{const k=ck(Math.floor(c[0]/LK),Math.floor(c[1]/LK),Math.floor(c[2]/LK));let L=cell.get(k);if(!L){L=[];cell.set(k,L);}L.push(i);});
+      cs.forEach((c,i)=>{const bx=Math.floor(c[0]/LK),by=Math.floor(c[1]/LK),bz=Math.floor(c[2]/LK);
+        for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let e=-1;e<=1;e++){const L=cell.get(ck(bx+a,by+b,bz+e));if(!L)continue;
+          for(const j of L){if(j<=i)continue;const d0=c[0]-cs[j][0],d1=c[1]-cs[j][1],d2=c[2]-cs[j][2];if(d0*d0+d1*d1+d2*d2<=LK*LK){const ri=fd(i),rj=fd(j);if(ri!==rj)up[rj]=ri;}}}});
+      const parts=new Map();for(let i=0;i<nT;i++){const r=fd(i);let L=parts.get(r);if(!L){L=[];parts.set(r,L);}L.push(i);}
+      // bir nechta bo'lak bo'lsa -- salon ichidagi bo'lak (masalan asboblar panelidagi strelka) olinmaydi (chap/o'ng uni x bo'yicha ajratib bo'lmaydi).
+      //  Tashqi bo'lak: yon yuzaga yaqin (|x| >= yarim kenglikning 55%) yoki old / orqa uchida (uzunlikning 18% i ichida).
+      const multi=parts.size>1,hw=(cmx[0]-cmn[0])/2,ln=cmx[1]-cmn[1],ext=c=>Math.abs(c[0]-ctr[0])>=0.55*hw||c[1]>=cmx[1]-0.18*ln||c[1]<=cmn[1]+0.18*ln;
+      const keepSet=new Set();
+      for(const idx of parts.values()){const tris=idx.map(i=>G2.tris[i]),P=multi?dirOf(tris):null;if(multi&&!ext(P.cw))continue;
+        const ocP=multi&&Math.hypot(...P.dir)>0.5?occluded({ai:G2.ai,tris},P.dir):null;
+        idx.forEach((i,j)=>{if(!ocG[i]||(ocP&&!ocP[j]))keepSet.add(G2.tris[i]);});}
+      const keep=G2.tris.filter(t=>keepSet.has(t));rep.hidden=(rep.hidden||0)+(nT-keep.length);if(!keep.length)continue;G2.tris=keep;}
     const a=A[G2.ai],{g,W}=dec.get(G2.ai),vm=new Map(),pos=[],nrm=[],uvs=[],tris=[];
     // nusxa vertexlari (geometriyaning o'z fazosida) + normal (bo'lmasa -- uchburchaklardan)
     const fn=new Map();for(const t of G2.tris){const i=[0,1,2].map(k=>g.tris[t*4+k]),P=i.map(v=>[g.pos[v*3],g.pos[v*3+1],g.pos[v*3+2]]);
@@ -19695,7 +19775,7 @@ function npRenameTex(bytes,ren){if(!ren||!ren.size)return bytes;const roots=pars
   const walk=c=>{if(c.type===T.TEXTURE&&c.children){const s=c.children.find(k=>k.type===T.STRING);if(s&&s.data){const nm=String.fromCharCode(...s.data).replace(/\0.*$/,'').toLowerCase();if(ren.has(nm)){s.data=strChunk(ren.get(nm),s.ver).data;n++;}}}if(c.children)c.children.forEach(walk);};
   roots.forEach(walk);return n?serialize(roots):bytes;}
 
-root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldLiveTex,goldLiveSolve,goldSadxMask,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdStrip,hdBuild,hdDescribe,HD_PRESETS,HD_F,HD_DEF,HD_DRIVE,HD_ABS,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,tyreShapeApply,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply,kpScan,kpBuild,kpApply,kpInfo,kpStrip,kpSplitBoot,kpFit,kpDims,kpSvg,kpScriptBuild,kpEnvelope,kpWav,kpGroove,kpTex,KP_CATS,KP_CATALOG,KP_LAYOUTS,KP_THEMES,KP_AUD,tvBuild,tvApply,tvInfo,tvStrip,tvSvg,tvScriptBuild,tvDefaultVisual,tvGrid,TV_CATS,TV_CATALOG,TV_LAYOUTS,TV_THEMES,RA_CATS,RA_PLACES,RA_SIDES,RA_MATS,RA_LEDS,RA_CATALOG,raScan,raBuild,raApply,raSvg,DV_CATS,DV_ZONES,DV_SYMS,DV_MATS,DV_LEDS,DV_CATALOG,dvScan,dvResolvePts,dvBuild,dvApply,dvSvg,DR_DOORS,DR_ALL_DEF,DR_PC_PRESETS,DR_KEY_OPTS,DR_AND_OPTS,DR_SPEEDS,doorScriptBuild,DN_PACKS,DN_MODES,DN_WHO,DN_BEATS,DN_FACE_OPTS,DN_PC_PRESETS,DN_KEY_OPTS,DN_AND_OPTS,DN_MOVES,danceScriptBuild,BL_SOURCES,BL_TRIGGERS,BL_PATS,BL_BPMS,BL_COLORS,BL_PC_PRESETS,blGroove,beatLightsScriptBuild,CAM_PRESETS,CAM_PC_KEYS,CAM_AND_OPTS,CAM_PC_PRESETS,CAM_FREEZE_MODES,CAM_KEY_OPTS,camScriptBuild,geoRead,geoWrite,geoSubset,geoAppend,geoXform,deComps,deSig,deMatch,dePieceApply,npScan,npModel,npAxes,plateApply,npDefault,npRenameTex,NP_NUM};
+root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,doorHingeFix,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldLiveTex,goldLiveSolve,goldSadxMask,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdStrip,hdBuild,hdDescribe,HD_PRESETS,HD_F,HD_DEF,HD_DRIVE,HD_ABS,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,tyreShapeApply,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply,kpScan,kpBuild,kpApply,kpInfo,kpStrip,kpSplitBoot,kpFit,kpDims,kpSvg,kpScriptBuild,kpEnvelope,kpWav,kpGroove,kpTex,KP_CATS,KP_CATALOG,KP_LAYOUTS,KP_THEMES,KP_AUD,tvBuild,tvApply,tvInfo,tvStrip,tvSvg,tvScriptBuild,tvDefaultVisual,tvGrid,TV_CATS,TV_CATALOG,TV_LAYOUTS,TV_THEMES,RA_CATS,RA_PLACES,RA_SIDES,RA_MATS,RA_LEDS,RA_CATALOG,raScan,raBuild,raApply,raSvg,DV_CATS,DV_ZONES,DV_SYMS,DV_MATS,DV_LEDS,DV_CATALOG,dvScan,dvResolvePts,dvBuild,dvApply,dvSvg,DR_DOORS,DR_ALL_DEF,DR_PC_PRESETS,DR_KEY_OPTS,DR_AND_OPTS,DR_SPEEDS,doorScriptBuild,DN_PACKS,DN_MODES,DN_WHO,DN_BEATS,DN_FACE_OPTS,DN_PC_PRESETS,DN_KEY_OPTS,DN_AND_OPTS,DN_MOVES,danceScriptBuild,BL_SOURCES,BL_TRIGGERS,BL_PATS,BL_BPMS,BL_COLORS,BL_PC_PRESETS,blGroove,beatLightsScriptBuild,CAM_PRESETS,CAM_PC_KEYS,CAM_AND_OPTS,CAM_PC_PRESETS,CAM_FREEZE_MODES,CAM_KEY_OPTS,camScriptBuild,geoRead,geoWrite,geoSubset,geoAppend,geoXform,deComps,deSig,deMatch,dePieceApply,npScan,npModel,npAxes,plateApply,npDefault,npRenameTex,NP_NUM};
 })(GV);
 /* ---- extension: DFF materials with textures list helper, RW 3.6 version constants ---- */
 (function(G){
@@ -25571,6 +25651,10 @@ async function editPipeline(why){
       const pk=LM.pos==='auto'?sc.auto:LM.pos,alt=sc.presets.between||sc.presets.behind;
       if(limo.stats&&limo.stats.stretchedDoors&&limo.stats.stretchedDoors.length)(pk==='rdoor'||pk==='fdoor'||pk==='roof'?info:warn).push('Limuzin: '+limo.stats.stretchedDoors.join(', ')+' eshigi ham cho‘zildi (bitta uzun eshik)'+(pk==='rdoor'||pk==='fdoor'?' — siz shuni tanladingiz.':pk==='roof'?' — tom qiyshaymasligi uchun kesish joyi tom tekis bo‘lgan joydan tanlandi, u eshik ustiga to‘g‘ri keldi.'+(alt?' Eshiklar alohida qolishi kerak bo‘lsa «Qayerdan cho‘zilsin» da «'+alt.lbl.split(' — ')[0]+'» ni tanlang (u yerda tom biroz bukilishi mumkin).':''):' — kesish joyi eshik ustidan o‘tdi. Eshiklar alohida qolishi uchun «Qayerdan cho‘zilsin» da «… eshik asl holida» variantini tanlang (bu modelda bo‘lsa).'));
     }
+    // p43: eshik lo'lasi eshikning old chetidan ancha orqada bo'lsa (masalan Lacetti) -- old chetga; ochilganda eshik qanot ichiga kirmaydi
+    if(!(E.doorsDone&&E.style!=='normal')){try{const hf=G.DFF.doorHingeFix(dff);if(hf.changed){dff=hf.dff;changed=true;
+      info.push('Eshik lo‘lasi tuzatildi: '+hf.report.map(r=>r.door+' — '+Math.round(r.back*100)+' sm oldga (eshikning old chetiga)').join(', ')+'. Modelda lo‘la (dummy) eshikning old chetidan orqada edi — ochilganda eshikning old qismi qanot ichiga kirib ketardi. Yopiq eshik joyidan qimirlamaydi.');}}
+      catch(e){warn.push('Eshik lo‘lasini tekshirib bo‘lmadi: '+e.message);}}
     let animMeta=null;
     if(S.anim&&S.anim.on){ // dvornik va yon oynalar: bo'laklar alohida freymlarga (limuzindan keyin, boshqa tahrirlardan oldin -- sayt skani bilan bir xil manba)
       const ar=G.DFF.animApply(dff,animOpt()),R=ar.report;
