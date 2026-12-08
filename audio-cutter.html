@@ -130,6 +130,11 @@ kbd{background:#0b1626;border:1px solid var(--ln);border-radius:5px;padding:1px 
 #dl-sec .dl-srv-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #dl-sec .dl-srv-st{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mu)}
 #dl-sec .dl-srv-cfg{margin-top:12px;padding-top:12px;border-top:1px solid var(--ln)}
+#dl-sec .dl-quota{margin-top:10px;padding:8px 12px;border-radius:10px;font-size:12.5px;background:#091322;border:1px solid var(--ln);color:var(--tx)}
+#dl-sec .dl-quota.adm{border-color:rgba(39,227,154,.45);color:var(--ok)}
+#dl-sec .dl-quota.low{border-color:rgba(255,176,32,.5)}
+#dl-sec .dl-quota.out{border-color:rgba(255,84,112,.6);color:var(--bad)}
+#dl-sec .dl-quota small{color:var(--mu)}
 #dl-sec .dl-cfg-grid{display:grid;grid-template-columns:190px minmax(200px,1.5fr) minmax(150px,1fr);gap:10px;align-items:end}
 #dl-sec .dl-hlist{display:grid;gap:7px;max-height:280px;overflow:auto}
 #dl-sec .dl-hitem{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--ln);border-radius:10px;background:var(--p2);flex-wrap:wrap}
@@ -1005,6 +1010,7 @@ kbd{background:#0b1626;border:1px solid var(--ln);border-radius:5px;padding:1px 
 <button type="button" class="b sm" id="dl-srv-toggle">⚙ SERVER SOZLAMALARI</button>
 </div>
 </div>
+<div class="dl-quota" id="dl-quota" hidden></div>
 <div class="dl-srv-cfg" id="dl-srv-cfg" hidden>
 <div class="dl-cfg-grid">
 <div class="f">
@@ -3052,6 +3058,58 @@ function syncCfgInputs(){
   g('dl-srv-url').value = c.url;
   g('dl-srv-key').value = c.key;
 }
+/* ---- Kunlik yuklash limiti: admin cheksiz, boshqalar kuniga N ta (server hisoblaydi) ---- */
+let srvQuota = null;          // /api/health -> daily_quota (eski serverda yo'q -- unda sarlavha yuborilmaydi)
+let quotaTimer = 0, quotaIv = 0;
+function siteUserCred(){
+  try{
+    const u = JSON.parse(localStorage.getItem('it_shakh_google_user') || 'null');
+    const c = u && typeof u.credential === 'string' ? u.credential.trim() : '';
+    return (c && c.length < 4096 && c.split('.').length === 3) ? c : '';
+  }catch(e){ return ''; }
+}
+function quotaHeaders(cfg, h){
+  if(cfg.type !== 'cobalt' && srvQuota && srvQuota.header){
+    const c = siteUserCred();
+    if(c) h[srvQuota.header] = c;
+  }
+  return h;
+}
+function renderQuota(q){
+  const el = g('dl-quota');
+  if(!el) return;
+  if(!q || !srvQuota || !(srvQuota.limit > 0) || (q.unlimited && !q.admin)){ el.hidden = true; return; }
+  el.hidden = false;
+  el.classList.remove('adm', 'low', 'out');
+  if(q.admin){
+    el.classList.add('adm');
+    el.textContent = '👑 Admin — yuklash cheksiz';
+    return;
+  }
+  const left = Math.max(0, q.left || 0);
+  const hrs = Math.floor((q.reset_in || 0) / 3600), mins = Math.floor(((q.reset_in || 0) % 3600) / 60);
+  const reset = hrs ? `${hrs} soat ${mins} daqiqadan` : `${Math.max(1, mins)} daqiqadan`;
+  if(left === 0) el.classList.add('out'); else if(left <= Math.ceil(q.limit * 0.2)) el.classList.add('low');
+  el.innerHTML = (left === 0
+      ? `⛔ Bugungi limit tugadi: <b>${q.used} / ${q.limit}</b> ta yuklandi.`
+      : `⬇ Bugungi limit: <b>${q.used} / ${q.limit}</b> ta ishlatildi — yana <b>${left}</b> ta yuklash mumkin.`)
+    + ` <small>Toshkent vaqti bilan 00:00 da yangilanadi (${reset} keyin).`
+    + (q.who === 'ip' ? ' Saytga kirmagansiz — limit IP manzil bo‘yicha.' : '') + '</small>';
+}
+async function refreshQuota(){
+  const cfg = getCfg();
+  if(cfg.type === 'cobalt' || !srvQuota || !(srvQuota.limit > 0)){ renderQuota(null); return; }
+  try{
+    const r = await fetch(withKeyQuery(cfg.url + '/api/quota', cfg), { headers: quotaHeaders(cfg, cfg.key ? { 'X-API-Key': cfg.key } : {}), cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if(r.ok && j.ok) renderQuota(j.quota);
+  }catch(e){}
+}
+function scheduleQuotaRefresh(ms){
+  if(!srvQuota || !(srvQuota.limit > 0)) return;
+  clearTimeout(quotaTimer);
+  quotaTimer = setTimeout(refreshQuota, ms || 2500);
+}
 function authHeaders(cfg, json){
   const h = {};
   if(json) h['Content-Type'] = 'application/json';
@@ -3061,6 +3119,7 @@ function authHeaders(cfg, json){
   } else if(cfg.key){
     h['X-API-Key'] = cfg.key;
   }
+  if(json){ quotaHeaders(cfg, h); scheduleQuotaRefresh(2500); }
   return h;
 }
 function withKeyQuery(url, cfg){
@@ -3098,6 +3157,12 @@ async function checkHealth(silent){
       const yv = j.yt_dlp ? ('yt-dlp ' + j.yt_dlp) : 'yt-dlp';
       setSrvStatus('ok', `Server ulangan (${cfg.url} · ${yv} · ${ff})`);
       updateLocalSaveOption(!!j.local_save, j.downloads_dir || '');
+      srvQuota = (j.daily_quota && j.daily_quota.header) ? j.daily_quota : null;
+      clearInterval(quotaIv);
+      if(srvQuota && srvQuota.limit > 0){
+        refreshQuota();
+        quotaIv = setInterval(() => { if(!document.hidden) refreshQuota(); }, 90000);
+      } else renderQuota(null);
       if(window.ITSHAKH_VM && window.ITSHAKH_VM.onHealth) window.ITSHAKH_VM.onHealth(j);
       if(window.ITSHAKH_MF && window.ITSHAKH_MF.onHealth) window.ITSHAKH_MF.onHealth(j);
       if(window.ITSHAKH_VR && window.ITSHAKH_VR.onHealth) window.ITSHAKH_VR.onHealth(j);
@@ -3474,7 +3539,7 @@ async function startDownload(opt){
     poll();
   }catch(e){
     g('dl-job-bar').style.width = '0';
-    g('dl-job-stage').textContent = 'Ulanish xatosi';
+    g('dl-job-stage').textContent = /limiti tugadi/.test(String(e && e.message)) ? 'Kunlik limit tugadi' : 'Ulanish xatosi';
     g('dl-job-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('dl-job-err').hidden = false;
   }
@@ -3864,9 +3929,11 @@ async function startBatchDownload(instantFromUrl){
       body: JSON.stringify(payload)
     });
     const j = await r.json().catch(() => ({}));
+    if(j.quota) renderQuota(j.quota);
     if(!r.ok || !j.ok || !j.batch_id){
       throw new Error(j.error || ('Server xatosi (HTTP ' + r.status + ')'));
     }
+    if(j.quota_note) showToast(j.quota_note);
     activeBatchId = j.batch_id;
 
     const pollBatch = async () => {
@@ -3958,7 +4025,7 @@ async function startBatchDownload(instantFromUrl){
   }catch(e){
     g('dl-batch-stop').hidden = true;
     g('dl-batch-bar').style.width = '0';
-    g('dl-batch-stage').textContent = 'Ulanish xatosi';
+    g('dl-batch-stage').textContent = /limiti tugadi/.test(String(e && e.message)) ? 'Kunlik limit tugadi' : 'Ulanish xatosi';
     g('dl-batch-err').textContent = '⚠ ' + formatFetchErr(e, cfg);
     g('dl-batch-err').hidden = false;
   }
@@ -6618,7 +6685,7 @@ async function startVideoDownload(it, mode, quality, bitrate){
     poll();
   }catch(e){
     g('sr-job-bar').style.width = '0';
-    g('sr-job-stage').textContent = 'Ulanish xatosi';
+    g('sr-job-stage').textContent = /limiti tugadi/.test(String(e && e.message)) ? 'Kunlik limit tugadi' : 'Ulanish xatosi';
     g('sr-job-err').textContent = '⚠ ' + sh().formatFetchErr(e, cfg);
     g('sr-job-err').hidden = false;
   }
@@ -8490,6 +8557,7 @@ if(g('pl-dl-btn')) g('pl-dl-btn').onclick = async () => {
     });
     const j = await r.json().catch(() => ({}));
     if(!r.ok || !j.ok) throw new Error(j.error || 'Yuklab olishni boshlab bo‘lmadi');
+    if(j.quota_note) showToast(j.quota_note);
     PL.jobId = j.job_id;
     startPoller(
       cfg.url + '/api/playlist/jobs/' + encodeURIComponent(j.job_id), cfg, authHeaders(cfg, false),
