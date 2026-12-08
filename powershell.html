@@ -94,9 +94,16 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   st.block=true;sync();
  }
  function hideBlock(){rm('bk-modal');st.block=false;sync();}
- function showVpn(){
-  if(st.vpn||st.lock||st.block||st.ap)return;
-  el('vb-modal','<div class="sl-box"><div class="sl-ic">🛡️</div><h2>VPN/Proksi orqali kirish taqiqlangan</h2><p>Saytdan foydalanish uchun VPN yoki proksi dasturini o‘chirib, sahifani qayta yuklang.</p></div>');
+ var VPN_WHY={
+  net:'Ulanishingiz VPN, proksi yoki server (hosting) tarmog‘i orqali o‘tmoqda.',
+  tz:'Qurilmangiz vaqt mintaqasi IP manzilingiz joylashuviga mos kelmadi — bu VPN belgisi. VPN ishlatmayotgan bo‘lsangiz, qurilmada vaqt mintaqasini to‘g‘ri qo‘ying (Toshkent, UTC+5).',
+  webrtc:'Brauzeringizda VPN/proksi kengaytmasi aniqlandi.',
+  unknown:'Ulanishingizni tekshirib bo‘lmadi. VPN, proksi yoki reklama blokerini o‘chirib, sahifani yangilang.'
+ };
+ function showVpn(why){
+  if(st.lock||st.block||st.ap)return;
+  var d=el('vb-modal','<div class="sl-box"><div class="sl-ic">🛡️</div><h2>VPN/Proksi orqali kirish taqiqlangan</h2><p></p><p class="vb-sub" style="margin-top:10px;color:#94a3b8;font-size:12px">Saytdan foydalanish uchun VPN yoki proksi dasturini o‘chiring — sahifa o‘zi ochiladi.</p></div>');
+  var p=d.querySelector('p'),t=VPN_WHY[why]||VPN_WHY.net;if(p&&p.textContent!==t)p.textContent=t;
   st.vpn=true;sync();
  }
  function hideVpn(){rm('vb-modal');st.vpn=false;sync();}
@@ -127,6 +134,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   if(lsGet('it_shakh_sitelock_flag')==='1')showLock();else if(st.lock)hideLock();
   var blk=credOk&&lsGet(blkKey(e))==='1';
   if(blk)showBlock();else if(st.block)hideBlock();
+  var vbOn=lsGet('it_shakh_vpnblock_on')==='1',vc=vbOn?vpnCache():null;
+  if(vbOn&&vc&&vc.vpn===true&&Date.now()-vc.at<VPN_TTL)showVpn(vc.why);
+  else if(st.vpn&&(!vbOn||(vc&&vc.vpn===false)))hideVpn();
   var aprOn=lsGet('it_shakh_apr_on');
   if(aprOn==='0'){if(st.ap)hideAp();}
   else if(!credOk)showAp(aprOn==='1'?'login':'check');
@@ -139,18 +149,88 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   window[cb]=fin;sc.onerror=function(){fin(null)};setTimeout(function(){fin(null)},ms||9000);
   var qs='';for(var k in params){if(params[k]==null)continue;qs+=(qs?'&':'')+k+'='+encodeURIComponent(params[k]);}
   sc.src=USERS_API_URL+'?'+qs+'&callback='+cb+'&_='+Date.now();(document.head||D).appendChild(sc);});}
- var vpnFlag=null,vpnCheckedAt=0,vpnBusy=false;
- function checkVpn(){
-  return new Promise(function(res){
-   var c=(typeof AbortController!=='undefined')?new AbortController():null,t=setTimeout(function(){if(c)c.abort();},5000);
-   fetch('https://api.ipapi.is/',c?{signal:c.signal}:{}).then(function(r){
-    clearTimeout(t);if(!r.ok)return res(null);return r.json();
-   }).then(function(j){
-    if(!j||typeof j!=='object'||(j.is_vpn==null&&j.is_proxy==null&&j.is_datacenter==null))return res(null);
-    res(!!(j.is_vpn||j.is_proxy||j.is_tor||j.is_datacenter));
-   }).catch(function(){clearTimeout(t);res(null);});
+ /* ---- VPN / PROKSI ANIQLASH (bir nechta manba; natija shu IP uchun 30 daqiqa keshlanadi) ----
+    1) get.geojs.io -- IP, joylashuv vaqt mintaqasi, tarmoq egasi (cheklovsiz): har ~10 s da IP o'zgarganini tekshiradi
+    2) yangi IP bo'lsa: api.ipapi.is (VPN/proksi/Tor/datacenter belgilari) + WebRTC (brauzer kengaytmasi proksisi)
+    Belgilar: VPN/proksi/Tor/datacenter/hosting; tarmoq egasi hosting/VPN kompaniyasi; qurilma va IP vaqt
+    mintaqasi farqi (>=1 soat); WebRTC orqali ko'ringan haqiqiy IP boshqa davlatda. Hech bir manba javob
+    bermasa -- 3 marta ketma-ket muvaffaqiyatsizlikdan keyin ham bloklanadi ("tekshirib bo'lmadi"). */
+ var VPN_KEY='it_shakh_vpn_v',VPN_TTL=30*60*1000,VPN_PROBE=5000,vpnP=null,vpnLastProbe=0,vpnFails=0;
+ var HOST_RE=/hosting|data ?cent(er|re)|datacamp|\bvpn\b|proxy|\bvps\b|server|cloud|digitalocean|linode|akamai|vultr|choopa|\bovh|hetzner|contabo|leaseweb|m247|amazon|\baws\b|google llc|microsoft|azure|oracle|alibaba|tencent|scaleway|ionos|hostinger|g-?core|cdn77|colocrossing|psychz|quadranet|zenlayer|kamatera|stark industries|aeza|serverius|worldstream|nforce|clouvider|tzulo|xtom|frantech|buyvm|ponynet|sharktech|private internet|nordvpn|tefincom|express ?vpn|surfshark|proton ag|mullvad|windscribe|ipvanish|cyberghost|hotspot shield|psiphon|tunnelbear|fastly|datapacket|packethub|cdnext/i;
+ function vpnCache(){try{var c=JSON.parse(lsGet(VPN_KEY)||'null');return c&&typeof c==='object'?c:null;}catch(e){return null}}
+ function fetchJson(url,ms){return new Promise(function(res){
+  var c=(typeof AbortController!=='undefined')?new AbortController():null,t=setTimeout(function(){if(c)c.abort();res(null);},ms||5000);
+  try{fetch(url,{cache:'no-store',credentials:'omit',signal:c?c.signal:undefined}).then(function(r){return r.ok?r.json():null;}).then(function(j){clearTimeout(t);if(Array.isArray(j))j=j[0];res(j&&typeof j==='object'?j:null);},function(){clearTimeout(t);res(null);});}
+  catch(e){clearTimeout(t);res(null);}
+ });}
+ function tzOff(tz){ // IANA vaqt mintaqasi -> hozirgi UTC siljishi (daqiqa)
+  try{var d=new Date(),t=Math.floor(d.getTime()/1000)*1000;
+   var s=new Date(t).toLocaleString('en-US',{timeZone:String(tz),hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+   var m=s.match(/(\d+)\/(\d+)\/(\d+),?\s+(\d+):(\d+):(\d+)/);if(!m)return null;
+   return Math.round((Date.UTC(+m[3],+m[1]-1,+m[2],(+m[4])%24,+m[5],+m[6])-t)/60000);
+  }catch(e){return null;}
+ }
+ function webrtcIps(ms){return new Promise(function(res){ // STUN orqali ko'rinadigan ommaviy IPv4 manzillar
+  var PC=window.RTCPeerConnection||window.webkitRTCPeerConnection,pc=null,done=false,ips=[];
+  function fin(){if(done)return;done=true;try{if(pc)pc.close();}catch(e){}res(ips);}
+  if(!PC)return fin();
+  try{
+   pc=new PC({iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}]});
+   pc.createDataChannel('x');
+   pc.onicecandidate=function(e){
+    if(!e||!e.candidate){fin();return;}
+    var p=String(e.candidate.candidate||'').replace(/^candidate:/,'').split(' ');
+    if(p[7]==='srflx'&&/^\d{1,3}(\.\d{1,3}){3}$/.test(p[4])&&ips.indexOf(p[4])<0)ips.push(p[4]);
+   };
+   pc.createOffer().then(function(o){return pc.setLocalDescription(o);}).catch(fin);
+   setTimeout(fin,ms||2500);
+  }catch(e){fin();}
+ });}
+ function vpnFull(g){
+  return Promise.all([fetchJson('https://api.ipapi.is/',6000),fetchJson('https://api.ipify.org?format=json',4000),webrtcIps(2500)]).then(function(r){
+   var a=r[0],v4=r[1]&&r[1].ip?String(r[1].ip):null,wr=r[2]||[],ip=(g&&g.ip)||(a&&a.ip)||v4||null;
+   if(!g&&!a){ // hech bir manba javob bermadi
+    vpnFails++;
+    var u={ip:ip,vpn:vpnFails>=3?true:null,why:'unknown',at:Date.now()};
+    if(u.vpn)lsSet(VPN_KEY,JSON.stringify(u));
+    return u;
+   }
+   vpnFails=0;
+   var why='';
+   if(a&&(a.is_vpn||a.is_proxy||a.is_tor||a.is_datacenter||(a.asn&&a.asn.type==='hosting')||(a.company&&a.company.type==='hosting')))why='net';
+   var org=String((g&&(g.organization_name||g.organization))||(a&&a.asn&&a.asn.org)||(a&&a.company&&a.company.name)||'');
+   if(!why&&org&&HOST_RE.test(org))why='net';
+   if(!why){
+    var dev=-new Date().getTimezoneOffset(),offs=[],t1=g&&g.timezone?tzOff(g.timezone):null;
+    var tz2=a&&((a.location&&a.location.timezone)||(a.geolocation&&a.geolocation.timezone)),t2=tz2?tzOff(tz2):null;
+    if(t1!=null)offs.push(t1);if(t2!=null)offs.push(t2);
+    if(offs.length&&offs.every(function(o){return Math.abs(o-dev)>=60;}))why='tz';
+   }
+   var out={ip:ip,vpn:!!why,why:why,at:Date.now()};
+   var cc=String((g&&g.country_code)||(a&&a.location&&a.location.country_code)||'').toUpperCase(),other=null;
+   if(!why&&v4&&cc){for(var i=0;i<wr.length;i++){if(wr[i]!==v4){other=wr[i];break;}}}
+   if(other){
+    return fetchJson('https://get.geojs.io/v1/ip/geo/'+other+'.json',4000).then(function(w){
+     if(w&&w.country_code&&String(w.country_code).toUpperCase()!==cc){out.vpn=true;out.why='webrtc';}
+     lsSet(VPN_KEY,JSON.stringify(out));return out;
+    });
+   }
+   lsSet(VPN_KEY,JSON.stringify(out));return out;
   });
  }
+ function vpnDetect(force){
+  if(vpnP)return vpnP;
+  var c=vpnCache(),now=Date.now();
+  if(!force&&c&&c.vpn!=null&&now-vpnLastProbe<VPN_PROBE&&now-c.at<VPN_TTL)return Promise.resolve(c);
+  vpnLastProbe=now;
+  vpnP=fetchJson('https://get.geojs.io/v1/ip/geo.json',5000).then(function(g){
+   var ip=g&&g.ip?String(g.ip):null;
+   if(ip&&c&&c.ip===ip&&c.vpn!=null&&c.why!=='unknown'&&Date.now()-c.at<VPN_TTL)return c; // IP o'zgarmagan -- oldingi natija
+   return vpnFull(g);
+  }).then(function(v){vpnP=null;return v;},function(){vpnP=null;return null;});
+  return vpnP;
+ }
+ window.__itsVpnCheck=function(force){return vpnDetect(!!force).then(function(v){return v?v.vpn:null;});};
  var checking=false,n=0;
  function tick(force){
   if(!GATE)return;
@@ -168,6 +248,7 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
     if(r.locked){lsSet('it_shakh_sitelock_flag','1');lsSet('it_shakh_sitelock_msg',r.lockMsg?String(r.lockMsg):null);}
     else{lsSet('it_shakh_sitelock_flag',null);lsSet('it_shakh_sitelock_msg',null);}
     lsSet('it_shakh_apr_on',r.apprV?'1':'0');
+    lsSet('it_shakh_vpnblock_on',r.vpnBlock?'1':'0');
    }
    if(rb&&rb.ok&&e&&e===myEmail()){
     lsSet('it_shakh_role_'+e,rb.headAdmin?'head':(rb.admin?'added':''));
@@ -182,12 +263,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
    if(st.lock&&r&&r.ok&&r.locked)showLock(r.lockMsg);
    if(st.block&&rb&&rb.ok&&rb.blockMsg)showBlock(rb.blockMsg);
    if(r&&r.ok&&r.vpnBlock){
-    if((vpnFlag===null||Date.now()-vpnCheckedAt>120000)&&!vpnBusy){
-     vpnBusy=true;
-     checkVpn().then(function(v){vpnBusy=false;vpnFlag=v;vpnCheckedAt=Date.now();
-      if(vpnFlag===true)showVpn();else if(vpnFlag===false&&st.vpn)hideVpn();
-     });
-    }else if(vpnFlag===true)showVpn();else if(vpnFlag===false&&st.vpn)hideVpn();
+    vpnDetect(!!force).then(function(v){
+     if(v&&v.vpn===true)showVpn(v.why);else if(v&&v.vpn===false&&st.vpn)hideVpn();
+    });
    }else if(r&&r.ok&&st.vpn)hideVpn();
   },function(){checking=false;});
  }
@@ -222,8 +300,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
  if(GATE){tick(true);setInterval(function(){tick(false);},2500);}
  setInterval(devCheck,1000);setTimeout(devCheck,50);
  document.addEventListener('visibilitychange',function(){if(!document.hidden)tick(true);});
+ window.addEventListener('online',function(){tick(true);});
  window.addEventListener('pageshow',function(ev){if(ev&&ev.persisted)tick(true);});
- window.addEventListener('storage',function(ev){if(!ev||!ev.key||/^it_shakh_(sitelock_|apr_|blk_|google_user|role_)/.test(ev.key))applyCache();});
+ window.addEventListener('storage',function(ev){if(!ev||!ev.key||/^it_shakh_(sitelock_|apr_|blk_|google_user|role_|vpn)/.test(ev.key))applyCache();});
  document.addEventListener('DOMContentLoaded',sync);
 })();
 </script>
@@ -896,9 +975,16 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   st.block=true;sync();
  }
  function hideBlock(){rm('bk-modal');st.block=false;sync();}
- function showVpn(){
-  if(st.vpn||st.lock||st.block||st.ap)return;
-  el('vb-modal','<div class="sl-box"><div class="sl-ic">🛡️</div><h2>VPN/Proksi orqali kirish taqiqlangan</h2><p>Saytdan foydalanish uchun VPN yoki proksi dasturini o‘chirib, sahifani qayta yuklang.</p></div>');
+ var VPN_WHY={
+  net:'Ulanishingiz VPN, proksi yoki server (hosting) tarmog‘i orqali o‘tmoqda.',
+  tz:'Qurilmangiz vaqt mintaqasi IP manzilingiz joylashuviga mos kelmadi — bu VPN belgisi. VPN ishlatmayotgan bo‘lsangiz, qurilmada vaqt mintaqasini to‘g‘ri qo‘ying (Toshkent, UTC+5).',
+  webrtc:'Brauzeringizda VPN/proksi kengaytmasi aniqlandi.',
+  unknown:'Ulanishingizni tekshirib bo‘lmadi. VPN, proksi yoki reklama blokerini o‘chirib, sahifani yangilang.'
+ };
+ function showVpn(why){
+  if(st.lock||st.block||st.ap)return;
+  var d=el('vb-modal','<div class="sl-box"><div class="sl-ic">🛡️</div><h2>VPN/Proksi orqali kirish taqiqlangan</h2><p></p><p class="vb-sub" style="margin-top:10px;color:#94a3b8;font-size:12px">Saytdan foydalanish uchun VPN yoki proksi dasturini o‘chiring — sahifa o‘zi ochiladi.</p></div>');
+  var p=d.querySelector('p'),t=VPN_WHY[why]||VPN_WHY.net;if(p&&p.textContent!==t)p.textContent=t;
   st.vpn=true;sync();
  }
  function hideVpn(){rm('vb-modal');st.vpn=false;sync();}
@@ -929,6 +1015,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   if(lsGet('it_shakh_sitelock_flag')==='1')showLock();else if(st.lock)hideLock();
   var blk=credOk&&lsGet(blkKey(e))==='1';
   if(blk)showBlock();else if(st.block)hideBlock();
+  var vbOn=lsGet('it_shakh_vpnblock_on')==='1',vc=vbOn?vpnCache():null;
+  if(vbOn&&vc&&vc.vpn===true&&Date.now()-vc.at<VPN_TTL)showVpn(vc.why);
+  else if(st.vpn&&(!vbOn||(vc&&vc.vpn===false)))hideVpn();
   var aprOn=lsGet('it_shakh_apr_on');
   if(aprOn==='0'){if(st.ap)hideAp();}
   else if(!credOk)showAp(aprOn==='1'?'login':'check');
@@ -941,18 +1030,88 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
   window[cb]=fin;sc.onerror=function(){fin(null)};setTimeout(function(){fin(null)},ms||9000);
   var qs='';for(var k in params){if(params[k]==null)continue;qs+=(qs?'&':'')+k+'='+encodeURIComponent(params[k]);}
   sc.src=USERS_API_URL+'?'+qs+'&callback='+cb+'&_='+Date.now();(document.head||D).appendChild(sc);});}
- var vpnFlag=null,vpnCheckedAt=0,vpnBusy=false;
- function checkVpn(){
-  return new Promise(function(res){
-   var c=(typeof AbortController!=='undefined')?new AbortController():null,t=setTimeout(function(){if(c)c.abort();},5000);
-   fetch('https://api.ipapi.is/',c?{signal:c.signal}:{}).then(function(r){
-    clearTimeout(t);if(!r.ok)return res(null);return r.json();
-   }).then(function(j){
-    if(!j||typeof j!=='object'||(j.is_vpn==null&&j.is_proxy==null&&j.is_datacenter==null))return res(null);
-    res(!!(j.is_vpn||j.is_proxy||j.is_tor||j.is_datacenter));
-   }).catch(function(){clearTimeout(t);res(null);});
+ /* ---- VPN / PROKSI ANIQLASH (bir nechta manba; natija shu IP uchun 30 daqiqa keshlanadi) ----
+    1) get.geojs.io -- IP, joylashuv vaqt mintaqasi, tarmoq egasi (cheklovsiz): har ~10 s da IP o'zgarganini tekshiradi
+    2) yangi IP bo'lsa: api.ipapi.is (VPN/proksi/Tor/datacenter belgilari) + WebRTC (brauzer kengaytmasi proksisi)
+    Belgilar: VPN/proksi/Tor/datacenter/hosting; tarmoq egasi hosting/VPN kompaniyasi; qurilma va IP vaqt
+    mintaqasi farqi (>=1 soat); WebRTC orqali ko'ringan haqiqiy IP boshqa davlatda. Hech bir manba javob
+    bermasa -- 3 marta ketma-ket muvaffaqiyatsizlikdan keyin ham bloklanadi ("tekshirib bo'lmadi"). */
+ var VPN_KEY='it_shakh_vpn_v',VPN_TTL=30*60*1000,VPN_PROBE=5000,vpnP=null,vpnLastProbe=0,vpnFails=0;
+ var HOST_RE=/hosting|data ?cent(er|re)|datacamp|\bvpn\b|proxy|\bvps\b|server|cloud|digitalocean|linode|akamai|vultr|choopa|\bovh|hetzner|contabo|leaseweb|m247|amazon|\baws\b|google llc|microsoft|azure|oracle|alibaba|tencent|scaleway|ionos|hostinger|g-?core|cdn77|colocrossing|psychz|quadranet|zenlayer|kamatera|stark industries|aeza|serverius|worldstream|nforce|clouvider|tzulo|xtom|frantech|buyvm|ponynet|sharktech|private internet|nordvpn|tefincom|express ?vpn|surfshark|proton ag|mullvad|windscribe|ipvanish|cyberghost|hotspot shield|psiphon|tunnelbear|fastly|datapacket|packethub|cdnext/i;
+ function vpnCache(){try{var c=JSON.parse(lsGet(VPN_KEY)||'null');return c&&typeof c==='object'?c:null;}catch(e){return null}}
+ function fetchJson(url,ms){return new Promise(function(res){
+  var c=(typeof AbortController!=='undefined')?new AbortController():null,t=setTimeout(function(){if(c)c.abort();res(null);},ms||5000);
+  try{fetch(url,{cache:'no-store',credentials:'omit',signal:c?c.signal:undefined}).then(function(r){return r.ok?r.json():null;}).then(function(j){clearTimeout(t);if(Array.isArray(j))j=j[0];res(j&&typeof j==='object'?j:null);},function(){clearTimeout(t);res(null);});}
+  catch(e){clearTimeout(t);res(null);}
+ });}
+ function tzOff(tz){ // IANA vaqt mintaqasi -> hozirgi UTC siljishi (daqiqa)
+  try{var d=new Date(),t=Math.floor(d.getTime()/1000)*1000;
+   var s=new Date(t).toLocaleString('en-US',{timeZone:String(tz),hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+   var m=s.match(/(\d+)\/(\d+)\/(\d+),?\s+(\d+):(\d+):(\d+)/);if(!m)return null;
+   return Math.round((Date.UTC(+m[3],+m[1]-1,+m[2],(+m[4])%24,+m[5],+m[6])-t)/60000);
+  }catch(e){return null;}
+ }
+ function webrtcIps(ms){return new Promise(function(res){ // STUN orqali ko'rinadigan ommaviy IPv4 manzillar
+  var PC=window.RTCPeerConnection||window.webkitRTCPeerConnection,pc=null,done=false,ips=[];
+  function fin(){if(done)return;done=true;try{if(pc)pc.close();}catch(e){}res(ips);}
+  if(!PC)return fin();
+  try{
+   pc=new PC({iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}]});
+   pc.createDataChannel('x');
+   pc.onicecandidate=function(e){
+    if(!e||!e.candidate){fin();return;}
+    var p=String(e.candidate.candidate||'').replace(/^candidate:/,'').split(' ');
+    if(p[7]==='srflx'&&/^\d{1,3}(\.\d{1,3}){3}$/.test(p[4])&&ips.indexOf(p[4])<0)ips.push(p[4]);
+   };
+   pc.createOffer().then(function(o){return pc.setLocalDescription(o);}).catch(fin);
+   setTimeout(fin,ms||2500);
+  }catch(e){fin();}
+ });}
+ function vpnFull(g){
+  return Promise.all([fetchJson('https://api.ipapi.is/',6000),fetchJson('https://api.ipify.org?format=json',4000),webrtcIps(2500)]).then(function(r){
+   var a=r[0],v4=r[1]&&r[1].ip?String(r[1].ip):null,wr=r[2]||[],ip=(g&&g.ip)||(a&&a.ip)||v4||null;
+   if(!g&&!a){ // hech bir manba javob bermadi
+    vpnFails++;
+    var u={ip:ip,vpn:vpnFails>=3?true:null,why:'unknown',at:Date.now()};
+    if(u.vpn)lsSet(VPN_KEY,JSON.stringify(u));
+    return u;
+   }
+   vpnFails=0;
+   var why='';
+   if(a&&(a.is_vpn||a.is_proxy||a.is_tor||a.is_datacenter||(a.asn&&a.asn.type==='hosting')||(a.company&&a.company.type==='hosting')))why='net';
+   var org=String((g&&(g.organization_name||g.organization))||(a&&a.asn&&a.asn.org)||(a&&a.company&&a.company.name)||'');
+   if(!why&&org&&HOST_RE.test(org))why='net';
+   if(!why){
+    var dev=-new Date().getTimezoneOffset(),offs=[],t1=g&&g.timezone?tzOff(g.timezone):null;
+    var tz2=a&&((a.location&&a.location.timezone)||(a.geolocation&&a.geolocation.timezone)),t2=tz2?tzOff(tz2):null;
+    if(t1!=null)offs.push(t1);if(t2!=null)offs.push(t2);
+    if(offs.length&&offs.every(function(o){return Math.abs(o-dev)>=60;}))why='tz';
+   }
+   var out={ip:ip,vpn:!!why,why:why,at:Date.now()};
+   var cc=String((g&&g.country_code)||(a&&a.location&&a.location.country_code)||'').toUpperCase(),other=null;
+   if(!why&&v4&&cc){for(var i=0;i<wr.length;i++){if(wr[i]!==v4){other=wr[i];break;}}}
+   if(other){
+    return fetchJson('https://get.geojs.io/v1/ip/geo/'+other+'.json',4000).then(function(w){
+     if(w&&w.country_code&&String(w.country_code).toUpperCase()!==cc){out.vpn=true;out.why='webrtc';}
+     lsSet(VPN_KEY,JSON.stringify(out));return out;
+    });
+   }
+   lsSet(VPN_KEY,JSON.stringify(out));return out;
   });
  }
+ function vpnDetect(force){
+  if(vpnP)return vpnP;
+  var c=vpnCache(),now=Date.now();
+  if(!force&&c&&c.vpn!=null&&now-vpnLastProbe<VPN_PROBE&&now-c.at<VPN_TTL)return Promise.resolve(c);
+  vpnLastProbe=now;
+  vpnP=fetchJson('https://get.geojs.io/v1/ip/geo.json',5000).then(function(g){
+   var ip=g&&g.ip?String(g.ip):null;
+   if(ip&&c&&c.ip===ip&&c.vpn!=null&&c.why!=='unknown'&&Date.now()-c.at<VPN_TTL)return c; // IP o'zgarmagan -- oldingi natija
+   return vpnFull(g);
+  }).then(function(v){vpnP=null;return v;},function(){vpnP=null;return null;});
+  return vpnP;
+ }
+ window.__itsVpnCheck=function(force){return vpnDetect(!!force).then(function(v){return v?v.vpn:null;});};
  var checking=false,n=0;
  function tick(force){
   if(!GATE)return;
@@ -970,6 +1129,7 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
     if(r.locked){lsSet('it_shakh_sitelock_flag','1');lsSet('it_shakh_sitelock_msg',r.lockMsg?String(r.lockMsg):null);}
     else{lsSet('it_shakh_sitelock_flag',null);lsSet('it_shakh_sitelock_msg',null);}
     lsSet('it_shakh_apr_on',r.apprV?'1':'0');
+    lsSet('it_shakh_vpnblock_on',r.vpnBlock?'1':'0');
    }
    if(rb&&rb.ok&&e&&e===myEmail()){
     lsSet('it_shakh_role_'+e,rb.headAdmin?'head':(rb.admin?'added':''));
@@ -984,12 +1144,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
    if(st.lock&&r&&r.ok&&r.locked)showLock(r.lockMsg);
    if(st.block&&rb&&rb.ok&&rb.blockMsg)showBlock(rb.blockMsg);
    if(r&&r.ok&&r.vpnBlock){
-    if((vpnFlag===null||Date.now()-vpnCheckedAt>120000)&&!vpnBusy){
-     vpnBusy=true;
-     checkVpn().then(function(v){vpnBusy=false;vpnFlag=v;vpnCheckedAt=Date.now();
-      if(vpnFlag===true)showVpn();else if(vpnFlag===false&&st.vpn)hideVpn();
-     });
-    }else if(vpnFlag===true)showVpn();else if(vpnFlag===false&&st.vpn)hideVpn();
+    vpnDetect(!!force).then(function(v){
+     if(v&&v.vpn===true)showVpn(v.why);else if(v&&v.vpn===false&&st.vpn)hideVpn();
+    });
    }else if(r&&r.ok&&st.vpn)hideVpn();
   },function(){checking=false;});
  }
@@ -1024,8 +1181,9 @@ html.its-gate body{visibility:hidden!important;pointer-events:none!important}
  if(GATE){tick(true);setInterval(function(){tick(false);},2500);}
  setInterval(devCheck,1000);setTimeout(devCheck,50);
  document.addEventListener('visibilitychange',function(){if(!document.hidden)tick(true);});
+ window.addEventListener('online',function(){tick(true);});
  window.addEventListener('pageshow',function(ev){if(ev&&ev.persisted)tick(true);});
- window.addEventListener('storage',function(ev){if(!ev||!ev.key||/^it_shakh_(sitelock_|apr_|blk_|google_user|role_)/.test(ev.key))applyCache();});
+ window.addEventListener('storage',function(ev){if(!ev||!ev.key||/^it_shakh_(sitelock_|apr_|blk_|google_user|role_|vpn)/.test(ev.key))applyCache();});
  document.addEventListener('DOMContentLoaded',sync);
 })();
 </script>
