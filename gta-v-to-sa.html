@@ -23710,10 +23710,21 @@ async function convert(opt){
       const oc=rb.ptr(sk+0x40),cc0=rb.u16(sk+0x60),pairs=[];for(let k=0;k+1<cc0&&pairs.length<nb0-1;k+=2)pairs.push([rb.u16(oc+k*2),rb.u16(oc+k*2+2)]);
       for(let i=nb0;i<nb;i++)pairs.push([i,PI[i-nb0]]);while(pairs.length%4)pairs.push(pairs[pairs.length-1].slice());
       const nc=heap.alloc(al(pairs.length*4,16),16);rb.zero(nc,al(pairs.length*4,16));pairs.forEach((q,k)=>{rb.w16(nc+k*4,q[0]);rb.w16(nc+k*4+2,q[1]);});rb.wp(sk+0x40,nc);rb.w16(sk+0x60,pairs.length*2);
-      const tp=rb.ptr(sk+0x10),cap=rb.u16(sk+0x18);if(tp&&cap){const ents=heap.alloc(K*16,16);rb.zero(ents,K*16);nbs.forEach((b,j)=>{const e=ents+j*16,bk=tp+(b.tag%cap)*8;rb.w32(e,b.tag);rb.w32(e+4,b.i);rb.wp(e+8,rb.ptr(bk));rb.wp(bk,e);});}
+      const tp=rb.ptr(sk+0x10),cap=rb.u16(sk+0x18);if(tp&&cap){
+        if(nb>Math.floor(cap*0.85)){
+          let nc=Math.max(cap,Math.ceil(nb*1.25))|1;const pr=x=>{if(x<2)return false;for(let d=3;d*d<=x;d+=2)if(x%d===0)return false;return true;};while(!pr(nc))nc+=2;
+          const orig=[];for(let bi=0;bi<cap;bi++){const ch=[];let p=rb.ptr(tp+bi*8);while(p){ch.push([rb.u32(p),rb.u32(p+4)]);p=rb.ptr(p+8);}for(let j=ch.length-1;j>=0;j--)orig.push(ch[j]);}
+          const ntp=heap.alloc(nc*8,16);rb.zero(ntp,nc*8);
+          const ents=heap.alloc((orig.length+K)*16,16);rb.zero(ents,(orig.length+K)*16);
+          orig.forEach((o,j)=>{const e=ents+j*16,bk=ntp+(o[0]%nc)*8;rb.w32(e,o[0]);rb.w32(e+4,o[1]);rb.wp(e+8,rb.ptr(bk));rb.wp(bk,e);});
+          nbs.forEach((b,j)=>{const e=ents+(orig.length+j)*16,bk=ntp+(b.tag%nc)*8;rb.w32(e,b.tag);rb.w32(e+4,b.i);rb.wp(e+8,rb.ptr(bk));rb.wp(bk,e);});
+          rb.wp(sk+0x10,ntp);rb.w16(sk+0x18,nc);
+        }else{
+          const ents=heap.alloc(K*16,16);rb.zero(ents,K*16);nbs.forEach((b,j)=>{const e=ents+j*16,bk=tp+(b.tag%cap)*8;rb.w32(e,b.tag);rb.w32(e+4,b.i);rb.wp(e+8,rb.ptr(bk));rb.wp(bk,e);});
+        }
+      }
       rb.w16(sk+0x1A,nb);rb.w16(sk+0x5E,nb);
       if(ft){const na=heap.alloc(0x20+nb*48,16);rb.zero(na,0x20+nb*48);rb.bytes(na,0x20+nb0*48).set(rb.bytes(ft,0x20+nb0*48));for(let i=nb0;i<nb;i++)rb.bytes(na+0x20+i*48,48).set(rb.bytes(ft+0x20,48));rb.w8(na+0x10,nb);rb.w8(na+0x11,nb);rb.wp(D.frag+0xA8,na);}
-      if(rb.u32(D.frag+0xC4)===nb0)rb.w32(D.frag+0xC4,nb);
       nbs.forEach(b=>{D.bones.push(b);if(!(b.name in D.byName))D.byName[b.name]=b;D.byTag[b.tag]=b;});D.nb=nb;D.bp=BP;
       const nKid=PI.filter(x=>x).length;
       const lbAdd=list.filter(n=>LBX.includes(n)),pList=list.filter(n=>!LBX.includes(n)),KP=pList.length;
@@ -23746,21 +23757,27 @@ async function convert(opt){
      const Q=[];let z0=1e9,z1=-1e9;
      for(const m of SA.meshes){if(m.part!==dn)continue;const g=m.g,ps=g.pos;for(let i=0;i<g.nV;i++){const q=TFp([ps[i*3],ps[i*3+1],ps[i*3+2]],m.T);if(!q.every(Number.isFinite))continue;Q.push(q);if(q[2]<z0)z0=q[2];if(q[2]>z1)z1=q[2];}}
      if(Q.length<20)continue;
-     const zc=z0+0.55*(z1-z0);let yF=-1e9,yR=1e9,sx=0;for(const q of Q){if(q[2]>zc)continue;if(q[1]>yF)yF=q[1];if(q[1]<yR)yR=q[1];sx+=q[0];}
+     const zc=z0+0.55*(z1-z0);let yF=-1e9,yR=1e9,sx=0,nQ=0;for(const q of Q){if(q[2]>zc)continue;if(q[1]>yF)yF=q[1];if(q[1]<yR)yR=q[1];sx+=q[0];nQ++;}if(!nQ)continue;sx/=nQ;
      let xo=0;const zx=z0+0.45*(z1-z0);for(const q of Q)if(q[2]<=zx&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));
      if(!xo)for(const q of Q)if(q[2]<=zc&&q[1]>yF-0.08)xo=Math.max(xo,Math.abs(q[0]));   // p34: oyna / ko'zgu tashqariga chiqib turadi -- eshikning pastki qismi
      const len=yF-yR,dy=dp[1]-yF,dx=Math.abs(dp[0])-xo,sg=dp[0]<0?-1:1;
      // p34: lo'la eshik old chetidan OLDINDA (3-45 sm) yoki tashqi yuzadan ICHKARIDA bo'lsa ham -- ochilganda eshikning old-tashqi
      // burchagi oldga (qanotga / old eshikka) urilib, GTA 5 fizikasi eshikni yulib yuboradi
      {const ax=Q.map(q=>Math.abs(q[0])).sort((a,b)=>a-b),pq=k=>ax[Math.floor(k*(ax.length-1))];if(pq(0.95)-pq(0.05)>0.55*(yF-yR))continue;}   // eshik ochiq holatda modellangan -- tegilmaydi
-     if(P36S.has(dn)){   // p42: uslubli eshik -- dummy uslub o'qida: y old chorakda bo'lsa o'zgarmaydi (aks holda old chet); x faqat TASHQARIGA (hech qachon ichkariga emas)
+     if(P36S.has(dn)){   // p42: uslubli eshik -- dummy uslub o'qida: y old chorakda bo'lsa o'zgarmaydi (aks holda old chet); x faqat TASHQARIGA (orqa eshik bundan mustasno: tashqariga chiqib ketmasin)
        const sgG=sx<0?-1:1,inF=dp[1]<=yF+0.05&&dp[1]>=yF-0.25*(yF-yR),ax=dp[0]*sgG>0?Math.abs(dp[0]):0;
-       fixed[dn]=[sgG*Math.max(ax,xo),inF?dp[1]:yF-0.005,Math.min(z1,Math.max(z0,dp[2]))];styl.push(dn);continue;}
-     if(!(len>=0.6&&len<=1.9&&dy>-0.5*len&&dy<0.45&&dp[1]>(yF+yR)/2&&dx>-0.35&&dx<0.25&&sx*sg>0))continue;
-     // p42: lo'la oldga ham, ichkariga ham surilmaydi (o'yinda: surilganda eshik ochilishda orqaga sirpanib, mashinadan ajralib ketdi);
-     // faqat dummy eshik tashqi yuzasidan ichkarida bo'lsa -- tashqariga (CLS t10 da shunday, ishlagan)
-     const mvY=false,mvX=dx<-0.03;if(!mvY&&!mvX)continue;
-     fixed[dn]=[mvX?sg*xo:dp[0],mvY?yF-0.005:dp[1],dp[2]];moved.push(dn+' ('+(mvY?(dy<0?'+'+Math.round(-dy*100)+' sm oldga':Math.round(dy*100)+' sm orqaga'):'')+(mvX?(mvY?', ':'')+Math.round(Math.abs(dx)*100)+' sm '+(dx<0?'tashqariga':'ichkariga'):'')+')');}
+       const nxX=dn.endsWith('_r')&&ax>xo+0.01&&Math.abs(sx)<1.6?sgG*xo:sgG*Math.max(ax,xo);
+       fixed[dn]=[nxX,inF?dp[1]:yF-0.005,Math.min(z1,Math.max(z0,dp[2]))];styl.push(dn);continue;}
+     if(!(len>=0.55&&len<=1.9&&sx*sg>0&&Math.abs(sx)<1.6))continue;
+     if(dp[1]>(yF+yR)/2){
+       if(!(dy>-0.5*len&&dy<0.45&&dx>-0.35&&dx<0.25))continue;
+       // p42: lo'la oldga ham, ichkariga ham surilmaydi (o'yinda: surilganda eshik ochilishda orqaga sirpanib, mashinadan ajralib ketdi);
+       // faqat dummy eshik tashqi yuzasidan ichkarida bo'lsa -- tashqariga (CLS t10 da shunday, ishlagan)
+       const mvY=dy<-0.02||dy>0.015,mvX=dx<-0.03||dx>0.015;if(!mvY&&!mvX)continue;
+       fixed[dn]=[mvX?sg*xo:dp[0],mvY?yF-0.005:dp[1],dp[2]];moved.push(dn+' ('+(mvY?(dy<0?'+'+Math.round(-dy*100)+' sm oldga':Math.round(dy*100)+' sm orqaga'):'')+(mvX?(mvY?', ':'')+Math.round(Math.abs(dx)*100)+' sm '+(dx<0?'tashqariga':'ichkariga'):'')+')');
+     }else if(dn.endsWith('_r')&&dx>0.015&&dx<0.25&&dy>-0.3*len&&dy<0.6*len){
+       fixed[dn]=[sg*Math.max(0.35,xo),dp[1],dp[2]];moved.push(dn+' ('+Math.round(Math.abs(dx)*100)+' sm ichkariga)');
+     }}
    if(P36S.size)rep.warn.push('Eshiklar: SA dagi maxsus ochilish uslubi ('+[...P36S].join(', ')+') GTA 5 da ODDIY eshik qilib o‘tkazildi — yon tomonga ochiladi, lo‘la eshikning old chetida. '+
      'GTA 5 bu eshiklarni yuqoriga ocha olmadi: o‘yin sinovlarida eshik yonboshlab yotib qoldi yoki orqaga sirpanib mashinadan ajralib ketdi. SA da (gta_sa) eshiklar avvalgidek yuqoriga ochiladi.');
    if(moved.length)rep.info.push('Eshik lo‘lasi eshikning tashqi yuzasiga chiqarildi: '+moved.join(', '));}
@@ -24057,6 +24074,13 @@ async function convert(opt){
         mx[1]=Math.max(mn[1]+0.08,Math.min(mx[1],NW[bone.i][1]+0.02));
         if(bumR&&bumR.n){const minZ=Math.min(mx[2]-0.18,bumR.mx[2]+0.055);if(minZ>mn[2])mn[2]=minZ;}
         sb={mn,mx,s:[0,1,2].map(k=>mx[k]-mn[k])};bootFit={mn,mx};
+      }else if(sb&&/^door_[dp]side_[fr]$/.test(bn)&&NW[bone.i]){
+        const H=NW[bone.i],s=Math.sign(H[0])||1,mn=sb.mn.slice(),mx=sb.mx.slice();
+        if(s<0){mn[0]=Math.max(H[0]-0.11,Math.min(H[0]+0.015,mn[0]));mx[0]=Math.min(H[0]+0.38,Math.max(mn[0]+0.18,mx[0]));}
+        else{mx[0]=Math.min(H[0]+0.11,Math.max(H[0]-0.015,mx[0]));mn[0]=Math.max(H[0]-0.38,Math.min(mx[0]-0.18,mn[0]));}
+        mx[1]=Math.min(mx[1],H[1]+0.015);mn[1]=Math.max(mn[1],H[1]-1.45);
+        if(mx[1]-mn[1]<0.35)mn[1]=mx[1]-0.95;
+        sb={mn,mx,s:[0,1,2].map(k=>mx[k]-mn[k])};
       }
       const isPart=!!sb&&b&&rb.u8(b+0x10)!==12;
       if(isWheel)nt=v3a(NW[bone.i],v3s(t,bone.W));
@@ -24067,7 +24091,7 @@ async function convert(opt){
       newT.push(nt);
       if(b){const ty=rb.u8(b+0x10);
         if(ty===12&&isWheel&&wheelR>0.05)scaleDisc(rb,b,wheelR,Math.min(wheelHW,wheelR*0.9));
-        else if(ty===4){scaleGeomBound(rb,b,Sb);
+        else if(ty===4){scaleGeomBound(rb,b,Sb);fixBoundSV(rb,b);
           const body=!isPart;const soup=body?bodySoup():partSoup(bn);
           if(soup&&soup.n&&!opt.noWrap){const mv=shrinkWrap(rb,b,nt,soup,body?0.3:0.15);wrapStat.n+=mv.n;wrapStat.t+=mv.t;}
           if(bn==='boot'&&bootFit)clampGeomBound(rb,b,nt,p=>[p[0],Math.min(p[1],bootFit.mx[1]),Math.max(p[2],bootFit.mn[2])]);}
@@ -24091,6 +24115,7 @@ async function convert(opt){
     }
     // p34: eshiklar ochilganda kuzov / kapot / boshqa eshikka tegmasin (tegsa o'yin eshikni yulib uchiradi)
     try{const P34=p34DoorFix(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>!!(partBB[n]&&partBB[n].n>=6),n=>P38A[n]?{ax:P38A[n].ax,deg:P38A[n].deg}:null);
+      enforceDoorPhysics(rb,heap,kidBound,newT,partNames,n=>{const bn=D.byName[n];return bn&&NW[bn.i]?NW[bn.i]:null;},n=>P38A[n]?{ax:P38A[n].ax,deg:P38A[n].deg}:null);
       if(P34.dvoid&&P34.dvoid.length)rep.info.push('Yuqoriga ochiladigan eshiklar: qo‘shni eshik kolliziyasining ochilish yo‘lidagi poligonlari «VOID» qilindi ('+P34.dvoid.join('; ')+') — eshik-eshik to‘qnashib, yulinib ketmasin');
       if(P34.outer&&P34.outer.length)rep.info.push('Eshik kolliziyasi: tashqi yuzasi lo‘laga yaqinlashtirildi (lo‘ladan tashqariga): '+P34.outer.join(', ')+' — eshik ochilganda mashinadan ajralib ketmasin');
       if(P34.voids||P34.thin.length||P34.trim.length||P34.adj.length)rep.info.push('Eshik kolliziyasi: ochilish yo‘lidagi '+P34.voids+' ta kuzov poligoni «VOID» qilindi'+(P34.trim.length?'; old / orqa eshik orasida tirqish ('+P34.trim.join(', ')+')':'')+(P34.thin.length?'; yupqalashtirildi: '+P34.thin.join(', '):'')+(P34.adj.length?'; qisqartirildi: '+P34.adj.join(', '):'')+' — eshiklar ochilganda tegib, uchib ketmaydi');
@@ -24288,6 +24313,7 @@ function p34DoorFix(rb,heap,kidBound,newT,names,hingeOf,isReal,axisOf){
   const outerOf=g=>{let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1;return{s,o:s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0]))};};
   // p42: eshik kolliziyasining tashqi yuzasi lo'ladan 6.5 sm dan uzoq bo'lmasin. O'yinda: 10+ sm bo'lganda eshik ochilishda orqaga sirpanib,
   //      mashinadan ajralib ketdi (Lacetti t14/t16, Malibu); 2.8 / 3 (felon) / 5.9 sm -- ishladi. Ishlagan holatlar o'zgarmaydi.
+  sanitizeDoorsPre(doors,G,hingeOf,commit);
   for(const n of doors){const g=G[n],H=hingeOf(n);if(!g||!H)continue;let cx=0;for(const p of g.V)cx+=p[0]/g.V.length;const s=Math.sign(cx)||1,lim=H[0]+s*0.065;
     const o0=s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0])),inn=s<0?Math.max(...g.V.map(p=>p[0])):Math.min(...g.V.map(p=>p[0]));
     if(s*(o0-lim)<=0.002||s*(lim-inn)<0.04)continue;
@@ -24360,8 +24386,277 @@ function scaleGeomBound(rb,b,S){
     const keep=rb.u8(p)&7;rb.wf(p,area);rb.w8(p,(rb.u8(p)&~7)|keep);}
   scaleVD(rb,b,oldL,v3s(rb.v3(b+0x20),rb.v3(b+0x30)));
 }
+function fitShrunkVerts(rb,b,V,SV){
+  const nv=V.length,pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4);
+  if(!pp||!np||!nv||!SV||SV.length!==nv)return;
+  const m=Math.max(0.005,Math.min(0.06,rb.f32(b+0x2C)||rb.f32(b+0x84)||0.04));
+  const F=[],fn=[];
+  for(let p=0;p<np;p++){
+    const ptr=pp+p*16;if((rb.u8(ptr)&7)!==0)continue;
+    const ia=rb.u16(ptr+4)&0x7FFF,ib=rb.u16(ptr+6)&0x7FFF,ic=rb.u16(ptr+8)&0x7FFF;
+    if(ia>=nv||ib>=nv||ic>=nv||ia===ib||ib===ic||ia===ic)continue;
+    const e1=v3s(V[ib],V[ia]),e2=v3s(V[ic],V[ia]);
+    const nx=e1[1]*e2[2]-e1[2]*e2[1],ny=e1[2]*e2[0]-e1[0]*e2[2],nz=e1[0]*e2[1]-e1[1]*e2[0];
+    const nl=Math.hypot(nx,ny,nz);if(nl<1e-8)continue;
+    F.push([ia,ib,ic]);fn.push([nx/nl,ny/nl,nz/nl]);
+  }
+  if(!F.length)return;
+  const checkFlip=()=>{let cnt=0;for(let k=0;k<F.length;k++){const[ia,ib,ic]=F[k],e1=v3s(SV[ib],SV[ia]),e2=v3s(SV[ic],SV[ia]);const cx=e1[1]*e2[2]-e1[2]*e2[1],cy=e1[2]*e2[0]-e1[0]*e2[2],cz=e1[0]*e2[1]-e1[1]*e2[0];if(cx*fn[k][0]+cy*fn[k][1]+cz*fn[k][2]<=1e-7)cnt++;}return cnt;};
+  let badDist=false;
+  for(let i=0;i<nv;i++){const d=v3l(v3s(V[i],SV[i]));if(d>m*2.15||d<m*0.45){badDist=true;break;}}
+  if(!badDist&&checkFlip()===0)return;
+  if(nv<=32){
+    const ctr=[0,0,0];for(const p of V){ctr[0]+=p[0]/nv;ctr[1]+=p[1]/nv;ctr[2]+=p[2]/nv;}
+    const vf=Array.from({length:nv},()=>[]);
+    F.forEach(([a,b_,c],fi)=>{vf[a].push(fn[fi]);vf[b_].push(fn[fi]);vf[c].push(fn[fi]);});
+    const D=new Array(nv);
+    for(let i=0;i<nv;i++){
+      const U=[];
+      for(const n of vf[i])if(!U.some(u=>u[0]*n[0]+u[1]*n[1]+u[2]*n[2]>0.985))U.push(n);
+      if(!U.length){D[i]=[0,0,0];continue;}
+      const A=[[0.05,0,0],[0,0.05,0],[0,0,0.05]],rhs=[0,0,0];
+      for(const u of U){for(let r=0;r<3;r++){rhs[r]-=m*u[r];for(let c=0;c<3;c++)A[r][c]+=u[r]*u[c];}}
+      const M=A.map((row,r)=>[row[0],row[1],row[2],rhs[r]]);
+      for(let col=0;col<3;col++){
+        let piv=col;for(let r=col+1;r<3;r++)if(Math.abs(M[r][col])>Math.abs(M[piv][col]))piv=r;
+        [M[col],M[piv]]=[M[piv],M[col]];
+        if(Math.abs(M[col][col])<1e-6)continue;
+        const iv=1/M[col][col];for(let c=col;c<4;c++)M[col][c]*=iv;
+        for(let r=0;r<3;r++)if(r!==col){const f=M[r][col];for(let c=col;c<4;c++)M[r][c]-=f*M[col][c];}
+      }
+      let d=[M[0][3],M[1][3],M[2][3]];
+      const scl=(v,k)=>[v[0]*k,v[1]*k,v[2]*k];
+      const dl=v3l(d);if(dl>m*1.85)d=scl(d,m*1.85/dl);
+      let k=1;
+      for(let a=0;a<3;a++){const off=V[i][a]-ctr[a];if(Math.abs(off)>1e-4&&d[a]*off<0)k=Math.min(k,(0.72*Math.abs(off))/Math.abs(d[a]));}
+      D[i]=scl(d,Math.max(0,k));
+      SV[i]=v3a(V[i],D[i]);
+    }
+    for(let it=0;it<12;it++){
+      const bad=new Set();
+      for(let k=0;k<F.length;k++){
+        const[ia,ib,ic]=F[k],e1=v3s(SV[ib],SV[ia]),e2=v3s(SV[ic],SV[ia]);
+        const cx=e1[1]*e2[2]-e1[2]*e2[1],cy=e1[2]*e2[0]-e1[0]*e2[2],cz=e1[0]*e2[1]-e1[1]*e2[0];
+        if(cx*fn[k][0]+cy*fn[k][1]+cz*fn[k][2]<=1e-9){bad.add(ia);bad.add(ib);bad.add(ic);}
+      }
+      if(!bad.size)break;
+      for(const v of bad){D[v]=[D[v][0]*0.5,D[v][1]*0.5,D[v][2]*0.5];SV[v]=v3a(V[v],D[v]);}
+    }
+  }else{
+    for(let i=0;i<nv;i++){const dv=v3s(SV[i],V[i]),l=v3l(dv);if(l>m*1.9)SV[i]=v3a(V[i],[dv[0]*m*1.8/l,dv[1]*m*1.8/l,dv[2]*m*1.8/l]);}
+    for(let it=0;it<12;it++){
+      const bad=new Set();
+      for(let k=0;k<F.length;k++){
+        const[ia,ib,ic]=F[k],e1=v3s(SV[ib],SV[ia]),e2=v3s(SV[ic],SV[ia]);
+        const cx=e1[1]*e2[2]-e1[2]*e2[1],cy=e1[2]*e2[0]-e1[0]*e2[2],cz=e1[0]*e2[1]-e1[1]*e2[0];
+        if(cx*fn[k][0]+cy*fn[k][1]+cz*fn[k][2]<=1e-9){bad.add(ia);bad.add(ib);bad.add(ic);}
+      }
+      if(!bad.size)break;
+      for(const v of bad){const dv=v3s(SV[v],V[v]);SV[v]=v3a(V[v],[dv[0]*0.5,dv[1]*0.5,dv[2]*0.5]);}
+    }
+  }
+}
+function fixBoundSV(rb,b){
+  if(!b||rb.u8(b+0x10)!==4)return;
+  const sp=rb.ptr(b+0x78),vp=rb.ptr(b+0xB0),nv=rb.u32(b+0xD0);
+  if(!sp||!vp||!nv)return;
+  const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),V=[],SV=[];
+  for(let v=0;v<nv;v++){V.push([0,1,2].map(a=>c[a]+rb.i16(vp+v*6+a*2)*q[a]));SV.push([0,1,2].map(a=>c[a]+rb.i16(sp+v*6+a*2)*q[a]));}
+  fitShrunkVerts(rb,b,V,SV);
+  for(let i=0;i<nv;i++)for(let k=0;k<3;k++)rb.wi16(sp+i*6+k*2,Math.max(-32767,Math.min(32767,Math.round((SV[i][k]-c[k])/q[k]))));
+}
+function ptTriDist2(p,a,b,c){
+  const ab=v3s(b,a),ac=v3s(c,a),ap=v3s(p,a);
+  const d1=ab[0]*ap[0]+ab[1]*ap[1]+ab[2]*ap[2],d2=ac[0]*ap[0]+ac[1]*ap[1]+ac[2]*ap[2];if(d1<=0&&d2<=0)return ap[0]*ap[0]+ap[1]*ap[1]+ap[2]*ap[2];
+  const bp=v3s(p,b),d3=ab[0]*bp[0]+ab[1]*bp[1]+ab[2]*bp[2],d4=ac[0]*bp[0]+ac[1]*bp[1]+ac[2]*bp[2];if(d3>=0&&d4<=d3)return bp[0]*bp[0]+bp[1]*bp[1]+bp[2]*bp[2];
+  const vc=d1*d4-d3*d2;if(vc<=0&&d1>=0&&d3<=0){const v=d1/(d1-d3),q=v3s(p,[a[0]+ab[0]*v,a[1]+ab[1]*v,a[2]+ab[2]*v]);return q[0]*q[0]+q[1]*q[1]+q[2]*q[2];}
+  const cp=v3s(p,c),d5=ab[0]*cp[0]+ab[1]*cp[1]+ab[2]*cp[2],d6=ac[0]*cp[0]+ac[1]*cp[1]+ac[2]*cp[2];if(d6>=0&&d5<=d6)return cp[0]*cp[0]+cp[1]*cp[1]+cp[2]*cp[2];
+  const vb=d5*d2-d1*d6;if(vb<=0&&d2>=0&&d6<=0){const w=d2/(d2-d6),q=v3s(p,[a[0]+ac[0]*w,a[1]+ac[1]*w,a[2]+ac[2]*w]);return q[0]*q[0]+q[1]*q[1]+q[2]*q[2];}
+  const va=d3*d6-d5*d4;if(va<=0&&(d4-d3)>=0&&(d5-d6)>=0){const bc=v3s(c,b),w=(d4-d3)/((d4-d3)+(d5-d6)),q=v3s(p,[b[0]+bc[0]*w,b[1]+bc[1]*w,b[2]+bc[2]*w]);return q[0]*q[0]+q[1]*q[1]+q[2]*q[2];}
+  const dm=1/(va+vb+vc),v=vb*dm,w=vc*dm,q=v3s(p,[a[0]+ab[0]*v+ac[0]*w,a[1]+ab[1]*v+ac[1]*w,a[2]+ab[2]*v+ac[2]*w]);return q[0]*q[0]+q[1]*q[1]+q[2]*q[2];
+}
+function sanitizeDoorsPre(doors,G,hingeOf,commit){
+  for(const n of doors){
+    const g=G[n],H=hingeOf(n);if(!g||!H||!g.V.length)continue;
+    const s=Math.sign(H[0])||Math.sign(g.V.reduce((a,p)=>a+p[0],0))||1;
+    let V=g.V.map(p=>[p[0],p[1],p[2]]),ch=false;
+    const xLimIn=Math.max(0.20,Math.abs(H[0])-0.42);
+    const okV=V.filter(p=>s*p[0]>=xLimIn&&Math.abs(p[0]-H[0])<0.45&&p[1]<=H[1]+0.15&&p[1]>=H[1]-1.45);
+    const yMnOk=okV.length?Math.min(...okV.map(p=>p[1])):H[1]-1.05;
+    const yMxOk=okV.length?Math.min(H[1]+0.015,Math.max(...okV.map(p=>p[1]))):H[1]+0.01;
+    for(let i=0;i<V.length;i++){
+      if(s*V[i][0]<xLimIn){V[i][0]=H[0]-s*0.18;V[i][1]=Math.max(yMnOk,Math.min(yMxOk,V[i][1]));ch=true;}
+    }
+    const xs=V.map(p=>p[0]),ys=V.map(p=>p[1]);
+    const outX=s<0?Math.min(...xs):Math.max(...xs),inX=s<0?Math.max(...xs):Math.min(...xs);
+    const wX=Math.abs(outX-inX),out=s*(outX-H[0]),mnY=Math.min(...ys),mxY=Math.max(...ys);
+    if(out>0.22||wX>0.42){
+      const spX=Math.max(0.05,Math.abs(outX-inX)),spY=Math.max(0.25,mxY-mnY),lenY=Math.max(0.85,Math.min(1.30,Math.hypot(spY,out)));
+      for(let i=0;i<V.length;i++){
+        const tx=s*(outX-V[i][0])/spX;
+        V[i][0]=H[0]+s*(0.045-Math.max(0,Math.min(1,tx))*0.20);
+        const ty=(mxY-V[i][1])/spY;
+        V[i][1]=H[1]+0.01-Math.max(0,Math.min(1,ty))*lenY;
+      }
+      ch=true;
+    }
+    if(ch)commit(n,V);
+  }
+}
+function writeBoundGeomV(rb,b,locV){
+  const nv=locV.length,vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78);
+  if(!vp||!nv)return;
+  const oldL=v3s(rb.v3(b+0x20),rb.v3(b+0x30));
+  const SV=sp?Array.from({length:nv},(_,i)=>[locV[i][0],locV[i][1],locV[i][2]]):null;
+  commitBoundVerts(rb,b,locV,SV,oldL);
+}
+function enforceDoorPhysics(rb,heap,kidBound,newT,partNames,hingeOf,animOf){
+  const idxOf={},B={};
+  for(let i=0;i<kidBound.length;i++){
+    const nm=partNames[i],b=kidBound[i];if(!nm||!b)continue;idxOf[nm]=i;
+    if(rb.u8(b+0x10)===4){
+      const q=rb.v3(b+0x90),c=rb.v3(b+0xA0),vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0),T=newT[i];
+      const pp=rb.ptr(b+0x88),np=rb.u32(b+0xD4),mp=rb.ptr(b+0xF0),ip=rb.ptr(b+0x118);
+      const V=[],F=[];
+      for(let v=0;v<nv;v++)V.push([0,1,2].map(a=>c[a]+rb.i16(vp+v*6+a*2)*q[a]+T[a]));
+      for(let p=0;p<np;p++){const ptr=pp+p*16;if((rb.u8(ptr)&7)!==0)continue;const ia=rb.u16(ptr+4)&0x7FFF,ib=rb.u16(ptr+6)&0x7FFF,ic=rb.u16(ptr+8)&0x7FFF;if(ia<nv&&ib<nv&&ic<nv)F.push([p,ia,ib,ic]);}
+      B[nm]={b,T,V,hasSV:!!sp,F,mp,ip,np,dirty:false};
+    }
+  }
+  const wheels=[];
+  for(const wn of ['wheel_lf','wheel_rf','wheel_lr','wheel_rr']){
+    const wi=idxOf[wn];if(wi==null)continue;const b=kidBound[wi];
+    if(b&&rb.u8(b+0x10)===12)wheels.push({nm:wn,c:newT[wi],r:rb.f32(b+0x14),hw:rb.f32(b+0x2C)});
+  }
+  const doors=['door_dside_f','door_pside_f','door_dside_r','door_pside_r'].filter(d=>B[d]&&hingeOf(d));
+  for(const dn of doors){
+    const g=B[dn],H=hingeOf(dn),s=Math.sign(H[0])||1;
+    const mnY=Math.min(...g.V.map(p=>p[1])),yCap=Math.max(mnY+0.42,H[1]+0.010);
+    for(const p of g.V)if(p[1]>yCap){p[1]=yCap;g.dirty=true;}
+    const outX=s<0?Math.min(...g.V.map(p=>p[0])):Math.max(...g.V.map(p=>p[0]));
+    const inX=s<0?Math.max(...g.V.map(p=>p[0])):Math.min(...g.V.map(p=>p[0]));
+    const out=s*(outX-H[0]),maxIn=s*(H[0]-inX);
+    if(out<0.014){
+      const trg=H[0]+s*0.020,dx=trg-outX,wX=out+maxIn,band=Math.min(0.032,Math.max(0.008,wX*0.35));
+      if(wX<0.06){for(const p of g.V){p[0]+=dx;g.dirty=true;}}
+      else{for(const p of g.V){if(s*(outX-p[0])<=band){p[0]=trg;g.dirty=true;}else if(maxIn<0.08&&Math.abs(p[0]-inX)>0.02){p[0]+=dx*0.5;g.dirty=true;}}}
+    }else if(out>0.058){
+      const lim=H[0]+s*0.055;
+      for(const p of g.V)if(s*(p[0]-lim)>0){p[0]=lim;g.dirty=true;}
+    }
+  }
+  for(const [fn,rn] of [['door_dside_f','door_dside_r'],['door_pside_f','door_pside_r']]){
+    const df=B[fn],dr=B[rn];if(!df||!dr)continue;
+    const fMnY=Math.min(...df.V.map(p=>p[1])),rMxY=Math.max(...dr.V.map(p=>p[1])),gap=fMnY-rMxY;
+    if(gap<0.05){
+      const need=0.055-gap,Hr=hingeOf(rn);
+      const rShift=Hr?Math.min(need,Math.max(0.02,need*0.65)):need*0.5,fShift=need-rShift;
+      if(fShift>0){const trg=fMnY+fShift;for(const p of df.V)if(p[1]<trg){p[1]=trg;df.dirty=true;}}
+      if(rShift>0){const trg=rMxY-rShift;for(const p of dr.V)if(p[1]>trg){p[1]=trg;dr.dirty=true;}}
+    }
+  }
+  const rotPts=(V,H,ang)=>{const ca=Math.cos(ang),sa=Math.sin(ang);return V.map(p=>{const x=p[0]-H[0],y=p[1]-H[1];return[H[0]+x*ca-y*sa,H[1]+x*sa+y*ca,p[2]];});};
+  const activeTris=g=>g.F.filter(([pi])=>!(g.mp&&g.ip&&rb.u8(g.mp+rb.u8(g.ip+pi)*8)===142));
+  const doorSign=(dn,g,H)=>{const mx=g.V.reduce((a,p)=>a+p[0]/g.V.length,0),my=g.V.reduce((a,p)=>a+p[1]/g.V.length,0);return -(Math.sign(mx)||Math.sign(H[0])||1)*(Math.sign(my-H[1])||-1);};
+  for(const dn of doors){
+    const g=B[dn],H=hingeOf(dn),s=Math.sign(H[0])||1,sgn=doorSign(dn,g,H),an=animOf?animOf(dn):null,mxDeg=an?an.deg:72;
+    const degs=[0,8,18,30,45,60,Math.min(72,mxDeg)];
+    const doorMidY=g.V.reduce((a,p)=>a+p[1],0)/g.V.length;
+    for(const wn of wheels){
+      if(Math.sign(wn.c[0])!==s)continue;
+      const baseDir=doorMidY>=wn.c[1]?1:-1;
+      for(let pass=0;pass<2;pass++){
+        let mv=false;
+        for(const deg of degs){
+          const ang=sgn*deg*Math.PI/180,ca=Math.cos(ang),sa=Math.sin(ang);
+          for(let vi=0;vi<g.V.length;vi++){
+            const p=g.V[vi],x=p[0]-H[0],y=p[1]-H[1],rx=H[0]+x*ca-y*sa,ry=H[1]+x*sa+y*ca;
+            const dx=Math.max(0,Math.abs(rx-wn.c[0])-wn.hw),dr=Math.max(0,Math.hypot(ry-wn.c[1],p[2]-wn.c[2])-wn.r),d=Math.hypot(dx,dr);
+            if(d<0.028){
+              const uy=ry-wn.c[1],dir=Math.abs(uy)>0.03?(Math.sign(uy*ca)||baseDir):baseDir;
+              g.V[vi][1]+=dir*(0.032-d);g.dirty=true;mv=true;
+            }
+          }
+        }
+        if(!mv)break;
+      }
+    }
+    if(dn.endsWith('_f')&&B.bonnet){
+      const bg=B.bonnet,bF=activeTris(bg),df=g.F.map(([,a,b,c])=>[a,b,c]);
+      for(const deg of [0,8,18]){
+        const RV=deg?rotPts(g.V,H,sgn*deg*Math.PI/180):g.V;
+        for(let vi=0;vi<RV.length;vi++){
+          let md=1e9;for(const[,ia,ib,ic]of bF){const d=Math.sqrt(ptTriDist2(RV[vi],bg.V[ia],bg.V[ib],bg.V[ic]));if(d<md)md=d;}
+          if(md<0.028){g.V[vi][1]-=(0.030-md);g.dirty=true;}
+        }
+        for(const bp of bg.V){
+          if(Math.sign(bp[0])!==s||Math.abs(bp[0])<0.25)continue;
+          let md=1e9;for(const[da,db,dc]of df){const d=Math.sqrt(ptTriDist2(bp,RV[da],RV[db],RV[dc]));if(d<md)md=d;}
+          if(md<0.028){bp[0]-=s*(0.030-md);bg.dirty=true;}
+        }
+      }
+    }
+  }
+  for(const [fn,rn] of [['door_dside_f','door_dside_r'],['door_pside_f','door_pside_r']]){
+    const df=B[fn],dr=B[rn];if(!df||!dr)continue;
+    const Hf=hingeOf(fn),Hr=hingeOf(rn),sf=doorSign(fn,df,Hf),sr=doorSign(rn,dr,Hr);
+    const af=activeTris(df),ar=activeTris(dr);
+    for(let pass=0;pass<3;pass++){
+      let mv=false;
+      for(const deg of [6,20,40,60,72]){
+        const RVr=rotPts(dr.V,Hr,sr*deg*Math.PI/180);
+        for(let vi=0;vi<RVr.length;vi++){
+          let md=1e9;for(const[,ia,ib,ic]of af){const d=Math.sqrt(ptTriDist2(RVr[vi],df.V[ia],df.V[ib],df.V[ic]));if(d<md)md=d;}
+          if(md<0.024){dr.V[vi][1]-=(0.026-md);dr.dirty=true;mv=true;}
+        }
+        const RVf=rotPts(df.V,Hf,sf*deg*Math.PI/180);
+        for(let vi=0;vi<RVf.length;vi++){
+          let md=1e9;for(const[,ia,ib,ic]of ar){const d=Math.sqrt(ptTriDist2(RVf[vi],dr.V[ia],dr.V[ib],dr.V[ic]));if(d<md)md=d;}
+          if(md<0.024){df.V[vi][1]+=(0.026-md);df.dirty=true;mv=true;}
+        }
+      }
+      if(!mv)break;
+    }
+  }
+  if(B.chassis&&B.chassis.mp&&B.chassis.ip){
+    const ch=B.chassis,cF=activeTris(ch);
+    let vid=-1;const nm=rb.u8(ch.b+0x120);for(let m=0;m<nm;m++)if(rb.u8(ch.mp+m*8)===142){vid=m;break;}
+    if(vid>=0){
+      const toVoid=new Set();
+      for(const dn of doors){
+        const g=B[dn],H=hingeOf(dn),an=animOf?animOf(dn):null,mxD=an?an.deg:72,sgn=doorSign(dn,g,H);
+        const degs=[0,6,12,18,25,35,45,58,Math.min(72,mxD)];
+        const RVs=degs.map(deg=>rotPts(g.V,H,sgn*deg*Math.PI/180));
+        const swMn=[1e9,1e9,1e9],swMx=[-1e9,-1e9,-1e9];
+        for(const RV of RVs)for(const p of RV)for(let a=0;a<3;a++){if(p[a]<swMn[a])swMn[a]=p[a];if(p[a]>swMx[a])swMx[a]=p[a];}
+        const dfs=g.F.map(([,a,b,c])=>[a,b,c]);
+        for(const[pi,ia,ib,ic]of cF){
+          if(toVoid.has(pi))continue;
+          const ca=ch.V[ia],cb=ch.V[ib],cc=ch.V[ic];
+          if(Math.max(ca[0],cb[0],cc[0])<swMn[0]-0.03||Math.min(ca[0],cb[0],cc[0])>swMx[0]+0.03)continue;
+          if(Math.max(ca[1],cb[1],cc[1])<swMn[1]-0.03||Math.min(ca[1],cb[1],cc[1])>swMx[1]+0.03)continue;
+          if(Math.max(ca[2],cb[2],cc[2])<swMn[2]-0.03||Math.min(ca[2],cb[2],cc[2])>swMx[2]+0.03)continue;
+          const cSamples=[ca,cb,cc,[(ca[0]+cb[0])/2,(ca[1]+cb[1])/2,(ca[2]+cb[2])/2],[(cb[0]+cc[0])/2,(cb[1]+cc[1])/2,(cb[2]+cc[2])/2],[(cc[0]+ca[0])/2,(cc[1]+ca[1])/2,(cc[2]+ca[2])/2]];
+          let hit=false;
+          for(const RV of RVs){
+            for(const p of RV){if(ptTriDist2(p,ca,cb,cc)<0.028*0.028){hit=true;break;}}
+            if(!hit)for(const cp of cSamples){for(const[da,db,dc]of dfs){if(ptTriDist2(cp,RV[da],RV[db],RV[dc])<0.028*0.028){hit=true;break;}}if(hit)break;}
+            if(hit)break;
+          }
+          if(hit)toVoid.add(pi);
+        }
+      }
+      for(const pi of toVoid)rb.w8(ch.ip+pi,vid);
+    }
+  }
+  for(const g of Object.values(B)){
+    if(g.dirty)writeBoundGeomV(rb,g.b,g.V.map(p=>v3s(p,g.T)));
+    else if(g.hasSV)fixBoundSV(rb,g.b);
+  }
+}
 function commitBoundVerts(rb,b,V,SV,oldL){
   const vp=rb.ptr(b+0xB0),sp=rb.ptr(b+0x78),nv=rb.u32(b+0xD0),mg=rb.f32(b+0x2C);
+  if(SV)fitShrunkVerts(rb,b,V,SV);
   const bb=new BB();V.forEach(p=>bb.add(p));if(SV)SV.forEach(p=>bb.add(p));const nc=bb.c,nq=bb.s.map(e=>Math.max(e,1e-3)/65000);
   const wr=(p,L)=>{for(let i=0;i<nv;i++)for(let k=0;k<3;k++)rb.wi16(p+i*6+k*2,Math.max(-32767,Math.min(32767,Math.round((L[i][k]-nc[k])/nq[k]))));};
   wr(vp,V);if(SV)wr(sp,SV);rb.wv3(b+0x90,nq);rb.wv3(b+0xA0,nc);
