@@ -4354,6 +4354,7 @@ function renderExport() {
     const a = el('div', 'acts'); box.appendChild(a); const pk = btn(a, 'GTA SA xarita paketi (.ZIP)', exportPack, 'pri'); pk.style.flex = '1 1 100%'; pk.style.height = '40px';
     btn(a, 'DFF + TXD (ZIP)', () => exportSimple('zip')); btn(a, 'Faqat DFF', () => exportSimple('dff')); btn(a, 'Faqat TXD', () => exportSimple('txd')); btn(a, 'Faqat COL', () => exportSimple('col'));
     box.appendChild(el('div', 'note', 'Paket ichida: <b>.img</b> (DFF + TXD), <b>.col</b>, <b>.ide</b>, <b>.ipl</b> va <b>README.txt</b> — o‘rnatish qadamlari bilan. Avvalgi sahifadagi tartib bilan o‘rnatiladi (img → models, ide/col/ipl → data\\maps, gta.dat ga qatorlar).'));
+    renderExportG5(box, E);
 }
 function renderExportStats() {
     const el2 = $('expStats'); if (!el2) return; const m = S.model, E = S.P.exp; if (!m) { el2.innerHTML = '<span>Model</span><b class="bad">bo‘sh</b>'; return; }
@@ -4416,6 +4417,686 @@ async function exportPack() {
         const z = zipStore(files); dlFile(z, name + '_gta_xarita.zip');
         toast('GTA paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + parts.length + ' model (DFF ' + (dffBytes / 1024).toFixed(0) + ' KB), ' + (keys.length ? keys.length + ' tekstura (TXD ' + txdKB.toFixed(0) + ' KB)' : 'teksturasiz') + ', COL ' + colParts[0].mode + ' ' + (colLen / 1024).toFixed(0) + ' KB. ID ' + ids.concat(dls.map(d => d.model), MP ? MP.ids : []).join(', ') + (MP ? ' (' + MP.n + ' ta mod' + (MP.ids.length !== MP.n ? ', ' + MP.ids.length + ' qism' : '') + ')' : '') + (dls.length ? ' (' + dls.length + ' ta ochiladigan eshik + skript)' : '') + ', joy ' + E.x + ', ' + E.y + ', ' + E.z + '.' + (multi ? ' ⚠ ' + multi + ' qism ko‘p atomikka bo‘lindi.' : '') + fontWarn(X), !!multi || !!(X.bad && X.bad.length));
     } catch (e) { console.error(e); toast('Eksportda xato: ' + e.message, true); }
+}
+
+/* ===== GTA 5 addon xarita: uy modeli -> YDR (+ichki kolliziya), YTD, YTYP, YMAP, dlc.rpf. DOM-free. =====
+ * Fayl formatlari (RSC7: YDR v165, YTD v13, meta v2; RPF7 OPEN) ochiq format tavsiflari asosida o'zimiz yozgan kod.
+ * Kirish: uy modeli (Z yuqori, metr; meshes[{pos,nrm,uv,idx,tm}], mats[]) + kolliziya modeli + teksturalar + joy.
+ * D: { encodeDxt(rgba,w,h,kind 1|5) -> Uint8Array, deflateRaw?(u8) -> Promise<Uint8Array> } */
+function makeG5House(D) {
+'use strict';
+const SYS = 0x50000000;
+const al = (v, a) => Math.ceil(v / a) * a;
+const cat = arr => { let n = 0; for (const a of arr) n += a.length; const o = new Uint8Array(n); let p = 0; for (const a of arr) { o.set(a, p); p += a.length; } return o; };
+const dvOf = u => new DataView(u.buffer, u.byteOffset, u.byteLength);
+const TEN = new TextEncoder();
+const F = Math.fround;
+/* Jenkins one-at-a-time: aktiv nomlari (kichik harf) va meta nomlari (katta-kichik harf farqli) */
+function joaatCS(s) { let h = 0; s = String(s); for (let i = 0; i < s.length; i++) { h = (h + s.charCodeAt(i)) >>> 0; h = (h + ((h << 10) >>> 0)) >>> 0; h = (h ^ (h >>> 6)) >>> 0; } h = (h + ((h << 3) >>> 0)) >>> 0; h = (h ^ (h >>> 11)) >>> 0; h = (h + ((h << 15) >>> 0)) >>> 0; return h >>> 0; }
+const joaat = s => joaatCS(String(s).toLowerCase());
+
+/* ---------- RSC7 ---------- */
+const SLOT_SHIFT = [4, 5, 7, 11, 17, 24, 25, 26, 27], SLOT_MAX = [1, 3, 15, 63, 127, 1, 1, 1, 1];
+function encFlags(P, n, ver) {
+    if (!n) return ((ver & 15) << 28) >>> 0;
+    for (let s = 0; s < 16; s++) { const base = 0x200 << s; for (let i = 4; i >= 0; i--) if (base << (8 - i) === P && n <= SLOT_MAX[i]) return (((ver & 15) << 28) | s | (n << SLOT_SHIFT[i])) >>> 0; }
+    throw new Error('Sahifa o‘lchami kodlanmadi: ' + P + ' x ' + n);
+}
+function rsc7(ver, sf, gf, body) { const h = new Uint8Array(16), dv = dvOf(h); dv.setUint32(0, 0x37435352, true); dv.setUint32(4, ver, true); dv.setUint32(8, sf, true); dv.setUint32(12, gf, true); return cat([h, body]); }
+function storeDeflate(u8) {
+    const n = u8.length, blocks = Math.max(1, Math.ceil(n / 65535)), out = new Uint8Array(n + blocks * 5); let o = 0;
+    for (let b = 0; b < blocks; b++) { const s = b * 65535, len = Math.min(65535, n - s); out[o++] = b === blocks - 1 ? 1 : 0; out[o++] = len & 255; out[o++] = len >> 8; out[o++] = (~len) & 255; out[o++] = ((~len) >> 8) & 255; out.set(u8.subarray(s, s + len), o); o += len; }
+    return out.subarray(0, o);
+}
+async function deflate(u8) { if (D && D.deflateRaw) { try { const z = await D.deflateRaw(u8); if (z && z.length) return z; } catch (e) { /* zaxira: siqmasdan */ } } return storeDeflate(u8); }
+/* bloklarni teng sahifalarga joylash: ildiz 0 da, qolganlari kamayish tartibida birinchi mos joyga */
+function packPages(sizes, minPage, align, maxPages) {
+    const maxB = Math.max(16, ...sizes); let P = minPage; while (P < maxB) P *= 2;
+    for (;;) {
+        const order = sizes.map((s, i) => i).slice(1).sort((a, b) => sizes[b] - sizes[a]); order.unshift(0);
+        const pages = [], off = new Array(sizes.length);
+        for (const i of order) { const sz = Math.max(sizes[i], 1); let placed = false;
+            for (let p = 0; p < pages.length; p++) { const s = al(pages[p], align); if (s + sz <= P) { off[i] = p * P + s; pages[p] = s + sz; placed = true; break; } }
+            if (!placed) { pages.push(sz); off[i] = (pages.length - 1) * P; } }
+        if (pages.length <= maxPages) return { pageSize: P, pages: pages.length, off };
+        P *= 2;
+    }
+}
+/* meta uchun oddiy ketma-ket joylash (tartib saqlanadi) */
+function packNaive(sizes) {
+    let P = 0x2000; const maxB = Math.max(...sizes); while (P < maxB) P *= 2;
+    for (;;) {
+        let pages = 0, pos = 0; const off = [];
+        for (const s0 of sizes) { const s = Math.max(s0, 1); if (pages * P - pos < s + 16) { pages++; pos = P * (pages - 1); } off.push(pos); pos = al(pos + s, 16); }
+        if (pages < 128) return { pageSize: P, pages, off };
+        P *= 2;
+    }
+}
+/* resurs: faqat tizim bloklari (YDR, meta). blk = {size, fill(dv, o)}; blk.addr joylashuvdan keyin ma'lum */
+function Res() { this.b = []; }
+Res.prototype.add = function (size, fill) { const k = { size: Math.max(0, size | 0), fill, addr: 0, off: 0 }; this.b.push(k); return k; };
+Res.prototype.build = async function (ver, naive) {
+    const pi = this.b[1]; let pages = 1, L = null;
+    for (let it = 0; it < 6; it++) { pi.size = al(16 + 8 * pages, 16); L = naive ? packNaive(this.b.map(x => x.size)) : packPages(this.b.map(x => x.size), 0x2000, 16, 127); if (L.pages === pages) break; pages = L.pages; }
+    if (L.off[0] !== 0) throw new Error('Resurs ildizi 0 da emas');
+    this.b.forEach((k, i) => { k.off = L.off[i]; k.addr = SYS + L.off[i]; });
+    const buf = new Uint8Array(L.pageSize * L.pages), dv = dvOf(buf);
+    pi.fill = (d, o) => { buf[o + 8] = L.pages; buf[o + 9] = 0; };
+    for (const k of this.b) if (k.fill) k.fill(dv, k.off, buf);
+    const sf = encFlags(L.pageSize, L.pages, (ver >> 4) & 15), gf = encFlags(0, 0, ver & 15);
+    return { bytes: rsc7(ver, sf, gf, await deflate(buf)), sysSize: buf.length, pages: L.pages, pageSize: L.pageSize };
+};
+/* DataView yozuvchilari */
+const W = {
+    u8: (d, o, v) => d.setUint8(o, v & 255), u16: (d, o, v) => d.setUint16(o, v & 0xFFFF, true), i16: (d, o, v) => d.setInt16(o, v, true), u32: (d, o, v) => d.setUint32(o, v >>> 0, true),
+    i32: (d, o, v) => d.setInt32(o, v | 0, true), f: (d, o, v) => d.setFloat32(o, v, true), p: (d, o, v) => { d.setUint32(o, v >>> 0, true); d.setUint32(o + 4, 0, true); },
+    v3: (d, o, v) => { d.setFloat32(o, v[0], true); d.setFloat32(o + 4, v[1], true); d.setFloat32(o + 8, v[2], true); },
+    v4: (d, o, v) => { for (let i = 0; i < 4; i++) d.setFloat32(o + i * 4, v[i], true); },
+    str: (buf, o, s) => { for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i) & 127; buf[o + s.length] = 0; }
+};
+const strBlk = (R, s) => R.add(al(s.length + 1, 16), (d, o, buf) => W.str(buf, o, s));
+
+/* ---------- geometriya: material bo'yicha, har bo'lak <= 65000 vertex ---------- */
+const VSTRIDE = 36; // PNCT: pozitsiya, normal, rang (RGBA8), UV
+function prepGeoms(meshes, matCount) {
+    const geoms = [], mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (const me of meshes) {
+        const nV = me.pos.length / 3, nT = me.idx.length / 3, byMat = new Map();
+        for (let t = 0; t < nT; t++) { const a = me.idx[t * 3], b = me.idx[t * 3 + 1], c = me.idx[t * 3 + 2]; if (a === b || b === c || a === c) continue; const m = me.tm ? me.tm[t] : 0; if (m < 0 || m >= matCount) continue; let L = byMat.get(m); if (!L) byMat.set(m, L = []); L.push(t); }
+        const remap = new Int32Array(nV).fill(-1);
+        for (const [mat, tris] of Array.from(byMat).sort((p, q) => p[0] - q[0])) {
+            let k = 0;
+            while (k < tris.length) {
+                const used = []; const idx = [];
+                for (; k < tris.length; k++) {
+                    const t = tris[k]; let need = 0; for (let j = 0; j < 3; j++) if (remap[me.idx[t * 3 + j]] < 0) need++;
+                    if (used.length + need > 65000) break;
+                    for (let j = 0; j < 3; j++) { const v = me.idx[t * 3 + j]; if (remap[v] < 0) { remap[v] = used.length; used.push(v); } idx.push(remap[v]); }
+                }
+                const n = used.length, vb = new Uint8Array(n * VSTRIDE), d = dvOf(vb), gmn = [Infinity, Infinity, Infinity], gmx = [-Infinity, -Infinity, -Infinity];
+                for (let i = 0; i < n; i++) {
+                    const v = used[i], o = i * VSTRIDE, P = [me.pos[v * 3], me.pos[v * 3 + 1], me.pos[v * 3 + 2]];
+                    let nx = me.nrm ? me.nrm[v * 3] : 0, ny = me.nrm ? me.nrm[v * 3 + 1] : 0, nz = me.nrm ? me.nrm[v * 3 + 2] : 1; const nl = Math.hypot(nx, ny, nz);
+                    if (!(nl > 1e-8) || !isFinite(nl)) { nx = 0; ny = 0; nz = 1; } else { nx /= nl; ny /= nl; nz /= nl; }
+                    W.v3(d, o, P); W.v3(d, o + 12, [nx, ny, nz]); W.u32(d, o + 24, 0xFFFFFFFF);
+                    const u = me.uv ? me.uv[v * 2] : 0, vv = me.uv ? me.uv[v * 2 + 1] : 0; W.f(d, o + 28, isFinite(u) ? u : 0); W.f(d, o + 32, isFinite(vv) ? 1 - vv : 0);
+                    for (let a = 0; a < 3; a++) { const q = F(P[a]); if (q < gmn[a]) gmn[a] = q; if (q > gmx[a]) gmx[a] = q; }
+                }
+                for (const v of used) remap[v] = -1;
+                if (n && idx.length) { geoms.push({ mat, vb, nV: n, idx: Uint16Array.from(idx), min: gmn, max: gmx }); for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], gmn[a]); mx[a] = Math.max(mx[a], gmx[a]); } }
+            }
+        }
+    }
+    if (!geoms.length) throw new Error('Modelda ko‘rinadigan uchburchak yo‘q');
+    return { geoms, min: mn, max: mx };
+}
+
+/* ---------- kolliziya: BoundComposite (bolalar: BoundBVH) ---------- */
+const CF_TYPE = 2 | 4 | 8 | 16 | 32; // MAP_WEAPON|MAP_DYNAMIC|MAP_ANIMAL|MAP_COVER|MAP_VEHICLE
+const CF_INCL = (64 | 128 | 512 | 1024 | 2048 | 4096 | 8192 | 32768 | 65536 | 131072 | (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26)) >>> 0;
+const MAT_CONCRETE = 1;
+/* kolliziya uchburchaklari: vertexlarni 1 mm aniqlikda birlashtiradi, yassi uchburchaklarni tashlaydi */
+function colTris(meshes) {
+    const pos = [], key = new Map(), tris = [];
+    const vid = (x, y, z) => { const k = Math.round(x * 1000) + ',' + Math.round(y * 1000) + ',' + Math.round(z * 1000); let i = key.get(k); if (i === undefined) { i = pos.length / 3; key.set(k, i); pos.push(x, y, z); } return i; };
+    for (const me of meshes) {
+        const P = me.pos, I = me.idx, nT = I.length / 3, loc = new Int32Array(P.length / 3).fill(-1);
+        const g = v => { if (loc[v] < 0) loc[v] = vid(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]); return loc[v]; };
+        for (let t = 0; t < nT; t++) {
+            const a = g(I[t * 3]), b = g(I[t * 3 + 1]), c = g(I[t * 3 + 2]); if (a === b || b === c || a === c) continue;
+            const e1 = [pos[b * 3] - pos[a * 3], pos[b * 3 + 1] - pos[a * 3 + 1], pos[b * 3 + 2] - pos[a * 3 + 2]], e2 = [pos[c * 3] - pos[a * 3], pos[c * 3 + 1] - pos[a * 3 + 1], pos[c * 3 + 2] - pos[a * 3 + 2]];
+            const cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0], area = Math.hypot(cx, cy, cz) / 2;
+            if (!(area > 1e-6)) continue; tris.push([a, b, c, area]);
+        }
+    }
+    return { pos, tris };
+}
+/* katta kolliziyani fazoviy bo'laklarga ajratish (har bo'lak: <= 20000 uchburchak, <= 30000 vertex) */
+function splitCol(C) {
+    const out = [], cen = t => [0, 1, 2].map(a => (C.pos[t[0] * 3 + a] + C.pos[t[1] * 3 + a] + C.pos[t[2] * 3 + a]) / 3);
+    const go = list => {
+        const vs = new Set(); for (const t of list) { vs.add(t[0]); vs.add(t[1]); vs.add(t[2]); }
+        if (list.length <= 20000 && vs.size <= 30000) { out.push(list); return; }
+        const cs = list.map(cen), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+        for (const c of cs) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], c[a]); mx[a] = Math.max(mx[a], c[a]); }
+        const ax = [0, 1, 2].reduce((b, a) => (mx[a] - mn[a] > mx[b] - mn[b] ? a : b), 0), ord = list.map((t, i) => i).sort((p, q) => cs[p][ax] - cs[q][ax]), h = ord.length >> 1;
+        go(ord.slice(0, h).map(i => list[i])); go(ord.slice(h).map(i => list[i]));
+    };
+    if (C.tris.length) go(C.tris);
+    return out;
+}
+/* BVH quruvchi: barg <= thr element; tugunlar oldindan-tartibda; daraxtlar <= 127 tugun */
+function bvhBuild(items, thr) { // items: [{min,max}]
+    const mk = list => {
+        const n = { items: list, kids: null, min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+        for (const it of list) for (let a = 0; a < 3; a++) { if (it.min[a] < n.min[a]) n.min[a] = it.min[a]; if (it.max[a] > n.max[a]) n.max[a] = it.max[a]; }
+        if (list.length > thr) {
+            const avg = [0, 0, 0]; for (const it of list) for (let a = 0; a < 3; a++) avg[a] += (it.min[a] + it.max[a]) * 0.5; for (let a = 0; a < 3; a++) avg[a] /= list.length;
+            const cnt = [0, 0, 0]; for (const it of list) for (let a = 0; a < 3; a++) if ((it.min[a] + it.max[a]) * 0.5 < avg[a]) cnt[a]++;
+            const tgt = list.length / 2, dd = cnt.map(c => Math.abs(tgt - c)); const ax = dd[0] <= dd[1] && dd[0] <= dd[2] ? 0 : dd[1] <= dd[2] ? 1 : 2;
+            let A = [], B = []; for (const it of list) ((it.min[ax] + it.max[ax]) * 0.5 > avg[ax] ? A : B).push(it);
+            if (!A.length || !B.length) { const s = list.slice().sort((p, q) => (p.min[0] - q.min[0]) || (p.min[1] - q.min[1]) || (p.min[2] - q.min[2])); const h = s.length >> 1; A = s.slice(0, h); B = s.slice(h); }
+            const ka = mk(A), kb = mk(B); n.items = null; n.kids = ka.total >= kb.total ? [ka, kb] : [kb, ka];
+        }
+        n.total = n.kids ? n.kids[0].total + n.kids[1].total : list.length;
+        n.nodes = n.kids ? 1 + n.kids[0].nodes + n.kids[1].nodes : 1;
+        return n;
+    };
+    const root = mk(items), nodes = [], trees = [], order = [];
+    const gather = n => { n.index = nodes.length; nodes.push(n); if (n.kids) n.kids.forEach(gather); };
+    const gtrees = n => { if (n.nodes > 127 && n.kids) n.kids.forEach(gtrees); else trees.push(n); };
+    gather(root); gtrees(root);
+    for (const n of nodes) if (n.items) for (const it of n.items) { it.newIndex = order.length; order.push(it); }
+    return { root, nodes, trees, order };
+}
+/* BVH bloki (128 bayt) + tugunlar + daraxtlar. q: kvantlash; cap: tugunlar sig'imi (kompozit uchun 2n+1) */
+function bvhBlocks(R, B, cap) {
+    const mn = B.root.min, mx = B.root.max, c = [0, 1, 2].map(a => F((mn[a] + mx[a]) * 0.5));
+    const Q = [0, 1, 2].map(a => F(Math.max(Math.abs(mn[a] - c[a]), Math.abs(mx[a] - c[a]), 1e-3) / 32767)), QI = Q.map(q => F(1 / q));
+    const qn = (v, a, up) => { const x = (v - c[a]) * QI[a]; const r = up ? Math.ceil(x) : Math.floor(x); return Math.max(-32767, Math.min(32767, r)); };
+    const nN = B.nodes.length, nCap = Math.max(cap || 0, nN);
+    const nodesBlk = R.add(al(nCap * 16, 16), (d, o) => {
+        for (let i = 0; i < nCap; i++) {
+            const p = o + i * 16;
+            if (i >= nN) { W.i16(d, p + 12, 1); continue; } // bo'sh tugun (kompozit sig'imi)
+            const n = B.nodes[i]; for (let a = 0; a < 3; a++) { W.i16(d, p + a * 2, qn(n.min[a], a, false)); W.i16(d, p + 6 + a * 2, qn(n.max[a], a, true)); }
+            if (n.items) { W.i16(d, p + 12, n.items[0].newIndex); W.i16(d, p + 14, n.items.length); } else { W.i16(d, p + 12, n.nodes); W.i16(d, p + 14, 0); }
+        }
+    });
+    const treesBlk = R.add(al(B.trees.length * 16, 16), (d, o) => {
+        B.trees.forEach((t, i) => { const p = o + i * 16; for (let a = 0; a < 3; a++) { W.i16(d, p + a * 2, qn(t.min[a], a, false)); W.i16(d, p + 6 + a * 2, qn(t.max[a], a, true)); } W.i16(d, p + 12, t.index); W.i16(d, p + 14, t.index + t.nodes); });
+    });
+    const NAN = 0xFFC00000;
+    const blk = R.add(128, (d, o) => {
+        W.p(d, o, nodesBlk.addr); W.u32(d, o + 8, nN); W.u32(d, o + 12, nCap);
+        W.v3(d, o + 0x20, mn); W.u32(d, o + 0x2C, NAN); W.v3(d, o + 0x30, mx); W.u32(d, o + 0x3C, NAN); W.v3(d, o + 0x40, c); W.u32(d, o + 0x4C, NAN);
+        W.v3(d, o + 0x50, QI); W.u32(d, o + 0x5C, NAN); W.v3(d, o + 0x60, Q); W.u32(d, o + 0x6C, NAN);
+        W.p(d, o + 0x70, treesBlk.addr); W.u16(d, o + 0x78, B.trees.length); W.u16(d, o + 0x7A, B.trees.length);
+    });
+    return { blk, nN, nT: B.trees.length, maxDepth: 0 };
+}
+/* Bounds asosiy qismi (112 bayt) */
+function boundBase(d, o, vft, type, b) {
+    W.u32(d, o, vft); W.u32(d, o + 4, 1); W.p(d, o + 8, 0); W.u8(d, o + 0x10, type);
+    W.f(d, o + 0x14, b.radius); W.v3(d, o + 0x20, b.max); W.f(d, o + 0x2C, b.margin); W.v3(d, o + 0x30, b.min); W.u32(d, o + 0x3C, 1);
+    W.v3(d, o + 0x40, b.center); W.u8(d, o + 0x4C, b.matIndex || 0); W.v3(d, o + 0x50, b.center); W.v3(d, o + 0x60, b.inertia || [1, 1, 1]); W.f(d, o + 0x6C, b.volume == null ? 1 : b.volume);
+}
+const boxInfo = (mn, mx) => { const c = [0, 1, 2].map(a => (mn[a] + mx[a]) / 2); return { min: mn, max: mx, center: c, radius: Math.hypot(mx[0] - c[0], mx[1] - c[1], mx[2] - c[2]) }; };
+/* bitta BoundBVH bolasi */
+function bvhChild(R, C, list) {
+    const vmap = new Map(), vs = [];
+    const tri = list.map(t => { const r = t.slice(0, 3).map(v => { let i = vmap.get(v); if (i === undefined) { i = vs.length; vmap.set(v, i); vs.push(v); } return i; }); return { v: r, area: t[3] }; });
+    const P = i => [C.pos[vs[i] * 3], C.pos[vs[i] * 3 + 1], C.pos[vs[i] * 3 + 2]];
+    for (const t of tri) { const a = P(t.v[0]), b = P(t.v[1]), c = P(t.v[2]); t.min = [0, 1, 2].map(k => Math.min(a[k], b[k], c[k])); t.max = [0, 1, 2].map(k => Math.max(a[k], b[k], c[k])); }
+    const B = bvhBuild(tri, 4), polys = B.order; // barglar tartibida
+    // qo'shni uchburchaklar (qirralar): faqat aniq 2 ta uchburchak ulashgan qirra bog'lanadi
+    const edge = new Map(), ek = (a, b) => a < b ? a * 65536 + b : b * 65536 + a;
+    polys.forEach((t, i) => { for (let k = 0; k < 3; k++) { const key = ek(t.v[k], t.v[(k + 1) % 3]); let L = edge.get(key); if (!L) edge.set(key, L = []); L.push([i, k]); } });
+    const nb = polys.map(() => [0xFFFF, 0xFFFF, 0xFFFF]);
+    for (const L of edge.values()) if (L.length === 2) { nb[L[0][0]][L[0][1]] = L[1][0]; nb[L[1][0]][L[1][1]] = L[0][0]; }
+    const mn = B.root.min.slice(), mx = B.root.max.slice(), bi = boxInfo(mn, mx), cg = bi.center.map(F);
+    const q = [0, 1, 2].map(a => F(Math.max((mx[a] - mn[a]) * 0.5, 1e-3) / 32767));
+    const nV = vs.length, nP = polys.length;
+    if (nV > 32767 || nP > 32767) throw new Error('Kolliziya bo‘lagi juda katta');
+    const polyBlk = R.add(al(nP * 16, 16), (d, o) => {
+        polys.forEach((t, i) => { const p = o + i * 16; W.f(d, p, t.area); d.setUint8(p, d.getUint8(p) & 0xF8); W.u16(d, p + 4, t.v[0]); W.u16(d, p + 6, t.v[1]); W.u16(d, p + 8, t.v[2]); W.u16(d, p + 10, nb[i][0]); W.u16(d, p + 12, nb[i][1]); W.u16(d, p + 14, nb[i][2]); });
+    });
+    const vertBlk = R.add(al(nV * 6, 16), (d, o) => {
+        for (let i = 0; i < nV; i++) { const p = P(i); for (let a = 0; a < 3; a++) W.i16(d, o + i * 6 + a * 2, Math.max(-32767, Math.min(32767, Math.round((p[a] - cg[a]) / q[a])))); }
+    });
+    const matBlk = R.add(32, (d, o) => { W.u32(d, o, MAT_CONCRETE); W.u32(d, o + 4, 0); }); // 4 tagacha to'ldiriladi
+    const pmiBlk = R.add(al(nP, 16), null); // hammasi 0-material
+    const bv = bvhBlocks(R, B, 0);
+    const blk = R.add(336, (d, o) => {
+        boundBase(d, o, 1080228536, 8, { min: mn, max: mx, center: bi.center, radius: bi.radius, margin: 0.04, matIndex: 0, volume: 1, inertia: [1, 1, 1] });
+        W.u32(d, o + 0x84, nV); W.p(d, o + 0x88, polyBlk.addr); W.v3(d, o + 0x90, q); W.v3(d, o + 0xA0, cg); W.p(d, o + 0xB0, vertBlk.addr);
+        W.u32(d, o + 0xD0, nV); W.u32(d, o + 0xD4, nP); W.p(d, o + 0xF0, matBlk.addr); W.p(d, o + 0x118, pmiBlk.addr); W.u8(d, o + 0x120, 1);
+        W.p(d, o + 0x130, bv.blk.addr); W.u16(d, o + 0x140, 0xFFFF);
+    });
+    return { blk, min: mn, max: mx, nV, nP, nodes: bv.nN, trees: bv.nT };
+}
+/* BoundComposite (YDR ichida) */
+function buildBound(R, colMeshes) {
+    const C = colTris(colMeshes), parts = splitCol(C);
+    if (!parts.length) return null;
+    const kids = parts.map(list => bvhChild(R, C, list)), n = kids.length;
+    const mn = [0, 1, 2].map(a => Math.min(...kids.map(k => k.min[a]))), mx = [0, 1, 2].map(a => Math.max(...kids.map(k => k.max[a]))), bi = boxInfo(mn, mx);
+    const ptrs = R.add(al(n * 8, 16), (d, o) => kids.forEach((k, i) => W.p(d, o + i * 8, k.blk.addr)));
+    const xf = R.add(n * 64, (d, o) => { for (let i = 0; i < n; i++) { const p = o + i * 64; W.v3(d, p, [1, 0, 0]); W.u32(d, p + 12, 0); W.v3(d, p + 16, [0, 1, 0]); W.u32(d, p + 28, 1); W.v3(d, p + 32, [0, 0, 1]); W.u32(d, p + 44, 1); W.v3(d, p + 48, [0, 0, 0]); W.u32(d, p + 60, 0); } });
+    const bbs = R.add(n * 32, (d, o) => kids.forEach((k, i) => { const p = o + i * 32; W.v3(d, p, k.min); W.u32(d, p + 12, 1); W.v3(d, p + 16, k.max); W.f(d, p + 28, 0.04); }));
+    const fl1 = R.add(al(n * 8, 16), (d, o) => { for (let i = 0; i < n; i++) { W.u32(d, o + i * 8, CF_TYPE); W.u32(d, o + i * 8 + 4, CF_INCL); } });
+    const fl2 = R.add(al(n * 8, 16), (d, o) => { for (let i = 0; i < n; i++) { W.u32(d, o + i * 8, CF_TYPE); W.u32(d, o + i * 8 + 4, CF_INCL); } });
+    let cbvh = null; // 6+ bola bo'lsa kompozit BVH
+    if (n > 5) { const B = bvhBuild(kids.map((k, i) => ({ min: k.min, max: k.max, idx: i })), 1); for (const it of B.order) it.newIndex = it.idx; cbvh = bvhBlocks(R, B, n * 2 + 1); } // kompozitda bolalar tartibi o'zgarmaydi
+    const blk = R.add(176, (d, o) => {
+        boundBase(d, o, 1080212136, 10, { min: mn, max: mx, center: bi.center, radius: bi.radius, margin: 0, volume: n, inertia: [1, 1, 1] });
+        W.p(d, o + 0x70, ptrs.addr); W.p(d, o + 0x78, xf.addr); W.p(d, o + 0x80, xf.addr); W.p(d, o + 0x88, bbs.addr); W.p(d, o + 0x90, fl1.addr); W.p(d, o + 0x98, fl2.addr);
+        W.u16(d, o + 0xA0, n); W.u16(d, o + 0xA2, n); W.p(d, o + 0xA8, cbvh ? cbvh.blk.addr : 0);
+    });
+    return { blk, min: mn, max: mx, kids: kids.map(k => ({ verts: k.nV, polys: k.nP, nodes: k.nodes, trees: k.trees })), tris: C.tris.length };
+}
+
+/* ---------- YDR ---------- */
+const PRESET = { default: { file: 'default.sps', bucket: 0, hab: 0 }, alpha: { file: 'alpha.sps', bucket: 1, hab: 1 }, cutout: { file: 'cutout.sps', bucket: 3, hab: 1 } };
+async function buildYdr(o) { // o: {name, meshes, mats:[{tex, preset}], colMeshes}
+    const G = prepGeoms(o.meshes, o.mats.length), R = new Res();
+    // ishlatilgan materiallar -> shaderlar
+    const usedMats = Array.from(new Set(G.geoms.map(g => g.mat))).sort((a, b) => a - b), shIdx = new Map(usedMats.map((m, i) => [m, i]));
+    const root = R.add(0xD0, null); R.add(16, null); // ildiz + sahifalar ma'lumoti
+    const sg = R.add(64, null), shPtrs = R.add(al(usedMats.length * 8, 16), null);
+    const shaders = usedMats.map(mi => {
+        const m = o.mats[mi], pr = PRESET[m.preset] || PRESET.default, tname = String(m.tex).toLowerCase();
+        const vec = [['matMaterialColorScale', [1, 0, 0, 1]], ['HardAlphaBlend', [pr.hab, 0, 0, 0]], ['useTessellation', [0, 0, 0, 0]], ['wetnessMultiplier', [1, 0, 0, 0]], ['globalAnimUV1', [0, 1, 0, 0]], ['globalAnimUV0', [1, 0, 0, 0]]];
+        const nP = 1 + vec.length, base = 32 + 16 * nP + 16 * vec.length + 4 * nP, pds = al(base, 16), blen = base + pds * 4;
+        const fx = R.add(48, null), tex = R.add(80, null), tnm = strBlk(R, tname), prm = R.add(al(blen + 48, 16), null);
+        prm.fill = (d, p) => {
+            W.u8(d, p, 0); W.u8(d, p + 1, 2); W.p(d, p + 8, tex.addr); // DiffuseSampler (tekstura)
+            // vektorlar: ma'lumot parametrlardan keyin, ko'rsatkich = blok manzili + siljish
+            vec.forEach((v, i) => { const q = p + 16 * (1 + i), dat = 16 * nP + 16 * i; W.u8(d, q, 1); W.u8(d, q + 1, 160 + (nP - 1 - (1 + i))); W.p(d, q + 8, prm.addr + dat); W.v4(d, p + dat, v[1]); });
+            const hp = p + 16 * nP + 16 * vec.length; W.u32(d, hp, joaat('DiffuseSampler')); vec.forEach((v, i) => W.u32(d, hp + 4 * (1 + i), joaat(v[0])));
+        };
+        fx.fill = (d, p) => {
+            W.p(d, p, prm.addr); W.u32(d, p + 8, joaat('default')); W.u32(d, p + 0xC, 0); W.u8(d, p + 0x10, nP); W.u8(d, p + 0x11, pr.bucket); W.u16(d, p + 0x12, 32768);
+            W.u16(d, p + 0x14, 16 * nP + 16 * vec.length); W.u16(d, p + 0x16, blen + 36); W.u32(d, p + 0x18, joaat(pr.file)); W.u32(d, p + 0x1C, 0);
+            W.u32(d, p + 0x20, ((1 << pr.bucket) | 0xFF00) >>> 0); W.u16(d, p + 0x24, 0); W.u8(d, p + 0x26, 0); W.u8(d, p + 0x27, 1);
+        };
+        tex.fill = (d, p) => { W.u32(d, p, 0); W.u32(d, p + 4, 1); W.p(d, p + 0x28, tnm.addr); W.u16(d, p + 0x30, 1); W.u16(d, p + 0x32, 2); };
+        return { fx, tname, preset: m.preset || 'default' };
+    });
+    sg.fill = (d, p) => { W.u32(d, p, 1080113376); W.u32(d, p + 4, 1); W.p(d, p + 8, 0); W.p(d, p + 0x10, shPtrs.addr); W.u16(d, p + 0x18, shaders.length); W.u16(d, p + 0x1A, shaders.length); W.u32(d, p + 0x30, 4); };
+    shPtrs.fill = (d, p) => shaders.forEach((s, i) => W.p(d, p + i * 8, s.fx.addr));
+    // model bloki: sarlavha + ko'rsatkich + model (48) + xarita + geometriya ko'rsatkichlari + AABB + geometriyalar (152)
+    // geometriya 152 bayt: har biri 16 ga tekislanadi (160 qadam)
+    const nG = G.geoms.length, mapLen = nG === 1 ? 8 : al(nG * 2, 16), ptrOff = 48 + mapLen, aabbOff = al(ptrOff + nG * 8, 16), nAabb = nG > 1 ? nG + 1 : 1, geoOff = aabbOff + nAabb * 32;
+    const geoAt = i => geoOff + i * 160, mbLen2 = 32 + geoOff + nG * 160;
+    if (Math.ceil(mbLen2 / 16) > 0xFFFF) throw new Error('Geometriya juda ko‘p');
+    const decl = R.add(16, (d, p) => { W.u32(d, p, 89); W.u16(d, p + 4, VSTRIDE); W.u8(d, p + 6, 0); W.u8(d, p + 7, 4); W.u32(d, p + 8, 0x55996996); W.u32(d, p + 12, 0x77555555); });
+    const gb = G.geoms.map(g => {
+        const vd = R.add(al(g.vb.length, 16), (d, p, buf) => buf.set(g.vb, p)), vbuf = R.add(128, null), ib = R.add(96, null), id = R.add(al(g.idx.length * 2, 16), (d, p) => { for (let i = 0; i < g.idx.length; i++) W.u16(d, p + i * 2, g.idx[i]); });
+        vbuf.fill = (d, p) => { W.u32(d, p, 1080153064); W.u32(d, p + 4, 1); W.u16(d, p + 8, VSTRIDE); W.u16(d, p + 0xA, 0); W.p(d, p + 0x10, vd.addr); W.u32(d, p + 0x18, g.nV); W.p(d, p + 0x20, vd.addr); W.p(d, p + 0x30, decl.addr); };
+        ib.fill = (d, p) => { W.u32(d, p, 1080111576); W.u32(d, p + 4, 1); W.u32(d, p + 8, g.idx.length); W.p(d, p + 0x10, id.addr); };
+        return { g, vd, vbuf, ib };
+    });
+    const mb = R.add(mbLen2, (d, p) => {
+        const M = p + 32, MA = mb.addr + 32;
+        W.p(d, p, mb.addr + 16); W.u16(d, p + 8, 1); W.u16(d, p + 10, 1); W.p(d, p + 16, MA);
+        W.u32(d, M, 1080101496); W.u32(d, M + 4, 1); W.p(d, M + 8, MA + ptrOff); W.u16(d, M + 0x10, nG); W.u16(d, M + 0x12, nG); W.p(d, M + 0x18, MA + aabbOff); W.p(d, M + 0x20, MA + 48);
+        W.u32(d, M + 0x28, 0); W.u16(d, M + 0x2C, 0x00FF); W.u16(d, M + 0x2E, nG);
+        gb.forEach((x, i) => { W.u16(d, M + 48 + i * 2, shIdx.get(x.g.mat)); W.p(d, M + ptrOff + i * 8, MA + geoAt(i)); });
+        const box = (q, mn, mx) => { W.v3(d, q, mn); W.f(d, q + 12, mn[0]); W.v3(d, q + 16, mx); W.f(d, q + 28, mx[0]); };
+        if (nG > 1) { box(M + aabbOff, G.min, G.max); gb.forEach((x, i) => box(M + aabbOff + 32 * (i + 1), x.g.min, x.g.max)); } else box(M + aabbOff, gb[0].g.min, gb[0].g.max);
+        gb.forEach((x, i) => {
+            const q = M + geoAt(i), g = x.g;
+            W.u32(d, q, 1080133736); W.u32(d, q + 4, 1); W.p(d, q + 0x18, x.vbuf.addr); W.p(d, q + 0x38, x.ib.addr);
+            W.u32(d, q + 0x58, g.idx.length); W.u32(d, q + 0x5C, g.idx.length / 3); W.u16(d, q + 0x60, g.nV); W.u16(d, q + 0x62, 3);
+            W.u16(d, q + 0x70, VSTRIDE); W.u16(d, q + 0x72, 0); W.p(d, q + 0x78, x.vd.addr);
+        });
+    });
+    const nm = strBlk(R, o.name + '.#dr');
+    const bound = o.colMeshes ? buildBound(R, o.colMeshes) : null;
+    // chegaralar (render + kolliziya)
+    const mn = G.min.slice(), mx = G.max.slice(); if (bound) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], bound.min[a]); mx[a] = Math.max(mx[a], bound.max[a]); }
+    const c = [0, 1, 2].map(a => (G.min[a] + G.max[a]) / 2); let rad = 0;
+    for (const g of G.geoms) { const d = dvOf(g.vb); for (let i = 0; i < g.nV; i++) { const o2 = i * VSTRIDE; rad = Math.max(rad, Math.hypot(d.getFloat32(o2, true) - c[0], d.getFloat32(o2 + 4, true) - c[1], d.getFloat32(o2 + 8, true) - c[2])); } }
+    root.fill = (d, p) => {
+        W.u32(d, p, 1079446584); W.u32(d, p + 4, 1); W.p(d, p + 8, R.b[1].addr); W.p(d, p + 0x10, sg.addr); W.p(d, p + 0x18, 0);
+        W.v3(d, p + 0x20, c); W.f(d, p + 0x2C, rad); W.v3(d, p + 0x30, G.min); W.u32(d, p + 0x3C, 0x7f800001); W.v3(d, p + 0x40, G.max); W.u32(d, p + 0x4C, 0x7f800001);
+        W.p(d, p + 0x50, mb.addr); for (let i = 0; i < 4; i++) W.f(d, p + 0x70 + i * 4, 9998);
+        W.u32(d, p + 0x80, 0xFF01); W.p(d, p + 0x90, 0); W.u16(d, p + 0x98, 0); W.u16(d, p + 0x9A, Math.ceil(mbLen2 / 16)); W.p(d, p + 0xA0, mb.addr);
+        W.p(d, p + 0xA8, nm.addr); W.p(d, p + 0xC8, bound ? bound.blk.addr : 0);
+    };
+    const r = await R.build(165, false);
+    const tris = G.geoms.reduce((s, g) => s + g.idx.length / 3, 0), verts = G.geoms.reduce((s, g) => s + g.nV, 0);
+    return { bytes: r.bytes, bbMin: mn, bbMax: mx, center: c, radius: rad, renderMin: G.min, renderMax: G.max, shaders: shaders.map(s => ({ tex: s.tname, preset: s.preset })), geoms: G.geoms.length, tris, verts, bound: bound ? { tris: bound.tris, kids: bound.kids } : null, sysSize: r.sysSize };
+}
+
+/* ---------- YTD (v13) ---------- */
+function mips(rgba, w, h) {
+    const out = [{ d: rgba, w, h }];
+    while (w > 4 && h > 4) {
+        const nw = w >> 1, nh = h >> 1, o = new Uint8ClampedArray(nw * nh * 4), s = out[out.length - 1].d;
+        for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) for (let k = 0; k < 4; k++) o[(y * nw + x) * 4 + k] = (s[((y * 2) * w + x * 2) * 4 + k] + s[((y * 2) * w + x * 2 + 1) * 4 + k] + s[((y * 2 + 1) * w + x * 2) * 4 + k] + s[((y * 2 + 1) * w + x * 2 + 1) * 4 + k] + 2) >> 2;
+        out.push({ d: o, w: nw, h: nh }); w = nw; h = nh;
+    }
+    return out;
+}
+function texEncode(t) { // t: {w,h,rgba} (2 ning darajasi, >= 4)
+    const { w, h, rgba } = t; let alpha = false; for (let i = 3; i < rgba.length; i += 4) if (rgba[i] < 250) { alpha = true; break; }
+    if (w * h <= 64 && !alpha) { const d = new Uint8Array(w * h * 4); for (let i = 0; i < w * h; i++) { d[i * 4] = rgba[i * 4 + 2]; d[i * 4 + 1] = rgba[i * 4 + 1]; d[i * 4 + 2] = rgba[i * 4]; d[i * 4 + 3] = rgba[i * 4 + 3]; } return { w, h, fmt: 21, levels: 1, stride: w * 4, data: d }; }
+    const kind = alpha ? 5 : 1, lv = mips(rgba, w, h), parts = lv.map(l => D.encodeDxt(l.d, l.w, l.h, kind));
+    return { w, h, fmt: alpha ? 0x35545844 : 0x31545844, levels: parts.length, stride: alpha ? w : w / 2, data: cat(parts) };
+}
+async function buildYtd(texs) { // [{name, enc}]
+    const list = texs.map(t => ({ ...t, hash: joaat(t.name) })).sort((a, b) => a.hash - b.hash);
+    for (let i = 1; i < list.length; i++) if (list[i].hash === list[i - 1].hash) throw new Error('Tekstura nomlari to‘qnashdi: ' + list[i].name);
+    const n = list.length, packG = (sizes) => { const maxB = Math.max(16, ...sizes); let P = 0x2000; while (P < maxB) P *= 2; for (;;) { const order = sizes.map((s, i) => i).sort((a, b) => sizes[b] - sizes[a]), pages = [], off = []; for (const i of order) { let ok = false; for (let p = 0; p < pages.length; p++) { const s = al(pages[p], 4096); if (s + sizes[i] <= P) { off[i] = p * P + s; pages[p] = s + sizes[i]; ok = true; break; } } if (!ok) { pages.push(sizes[i]); off[i] = (pages.length - 1) * P; } } if (pages.length <= 120) return { pageSize: P, pages: pages.length, off }; P *= 2; } };
+    const gp = packG(list.map(t => al(t.enc.data.length, 4096)));
+    const sizes = [0x40, 0, al(n * 4, 16), al(n * 8, 16)].concat(list.map(() => 0x90), list.map(t => al(t.name.length + 1, 16)));
+    let sp = null; for (let it = 0; it < 4; it++) { sizes[1] = al(0x10 + 8 * ((sp ? sp.pages : 1) + gp.pages), 16); sp = packPages(sizes, 0x2000, 16, Math.max(1, 127 - gp.pages)); }
+    const sysBuf = new Uint8Array(sp.pageSize * sp.pages), gfxBuf = new Uint8Array(gp.pageSize * gp.pages), S = dvOf(sysBuf), sa = i => SYS + sp.off[i];
+    const DICT = sa(0), PI = sa(1), HASH = sa(2), PTRS = sa(3), TX = i => sa(4 + i), NM = i => sa(4 + n + i);
+    const w32 = (a, v) => S.setUint32(a - SYS, v >>> 0, true), w16 = (a, v) => S.setUint16(a - SYS, v, true), wp = (a, v) => { S.setUint32(a - SYS, v >>> 0, true); S.setUint32(a - SYS + 4, 0, true); };
+    if (sp.off[0] !== 0) throw new Error('YTD ildizi 0 da emas');
+    w32(DICT, 0x40571500); w32(DICT + 4, 1); wp(DICT + 8, PI); w32(DICT + 0x18, 1);
+    wp(DICT + 0x20, HASH); w16(DICT + 0x28, n); w16(DICT + 0x2A, n); wp(DICT + 0x30, PTRS); w16(DICT + 0x38, n); w16(DICT + 0x3A, n);
+    sysBuf[PI - SYS + 8] = sp.pages; sysBuf[PI - SYS + 9] = gp.pages;
+    list.forEach((t, i) => {
+        w32(HASH + i * 4, t.hash); wp(PTRS + i * 8, TX(i));
+        const a = TX(i), e = t.enc, use0 = e.fmt === 21 || e.fmt === 0x35545844, phys = al(e.data.length, 4096);
+        if (phys >= 0x1000000) throw new Error('Tekstura juda katta: ' + t.name);
+        w32(a, 0xB6F0EE97); w32(a + 4, use0 ? 0 : 1); wp(a + 0x28, NM(i)); w32(a + 0x30, 0x00800001); w32(a + 0x40, (phys | (use0 ? 0x20000001 : 0)) >>> 0);
+        w16(a + 0x50, e.w); w16(a + 0x52, e.h); w16(a + 0x54, 1); w16(a + 0x56, e.stride); w32(a + 0x58, e.fmt); sysBuf[a - SYS + 0x5D] = e.levels;
+        gfxBuf.set(e.data, gp.off[i]); wp(a + 0x70, 0x60000000 + gp.off[i]);
+        for (let k = 0; k < t.name.length; k++) sysBuf[NM(i) - SYS + k] = t.name.charCodeAt(k) & 127;
+    });
+    const sf = encFlags(sp.pageSize, sp.pages, 0), gf = encFlags(gp.pageSize, gp.pages, 13);
+    return { bytes: rsc7(13, sf, gf, await deflate(cat([sysBuf, gfxBuf]))), count: n };
+}
+
+/* ---------- meta (YTYP / YMAP), RSC7 v2 ---------- */
+const DT = { Bool: 0x01, U8: 0x11, U16: 0x13, I32: 0x14, U32: 0x15, Float: 0x21, XYZ: 0x33, XYZW: 0x34, IntEnum: 0x62, Hash: 0x4A, Array: 0x52, CharPtr: 0x44, StructPtr: 0x07, Struct: 0x05 };
+const AI = 0x100; // ARRAYINFO
+const e = (name, off, type, unk9, ref, key) => ({ name, off, type, unk9: unk9 || 0, ref: ref || 0, key: key || 0 });
+const ai = (type, key) => e(AI, 0, type, 0, 0, key);
+const SI = {
+    CMapTypes: { key: 2608875220, unk: 768, size: 80, en: [ai(DT.StructPtr), e('extensions', 8, DT.Array), ai(DT.StructPtr), e('archetypes', 24, DT.Array, 0, 2), e('name', 40, DT.Hash), ai(DT.Hash), e('dependencies', 48, DT.Array, 0, 5), ai(DT.Struct, 'CCompositeEntityType'), e('compositeEntityTypes', 64, DT.Array, 0, 7)] },
+    CBaseArchetypeDef: { key: 2411387556, unk: 1024, size: 144, en: [e('lodDist', 8, DT.Float), e('flags', 12, DT.U32), e('specialAttribute', 16, DT.U32), e('bbMin', 32, DT.XYZ), e('bbMax', 48, DT.XYZ), e('bsCentre', 64, DT.XYZ), e('bsRadius', 80, DT.Float), e('hdTextureDist', 84, DT.Float), e('name', 88, DT.Hash), e('textureDictionary', 92, DT.Hash), e('clipDictionary', 96, DT.Hash), e('drawableDictionary', 100, DT.Hash), e('physicsDictionary', 104, DT.Hash), e('assetType', 108, DT.IntEnum, 0, 0, 'rage__fwArchetypeDef__eAssetType'), e('assetName', 112, DT.Hash), ai(DT.StructPtr), e('extensions', 120, DT.Array, 0, 15)] },
+    rage__fwInstancedMapData: { key: 1836780118, unk: 768, size: 48, en: [e('ImapLink', 8, DT.Hash), ai(DT.Struct, 'rage__fwPropInstanceListDef'), e('PropInstanceList', 16, DT.Array, 0, 1), ai(DT.Struct, 'rage__fwGrassInstanceListDef'), e('GrassInstanceList', 32, DT.Array, 0, 3)] },
+    CLODLight: { key: 2325189228, unk: 768, size: 136, en: [ai(DT.Struct, 'FloatXYZ'), e('direction', 8, DT.Array), ai(DT.Float), e('falloff', 24, DT.Array, 0, 2), ai(DT.Float), e('falloffExponent', 40, DT.Array, 0, 4), ai(DT.U32), e('timeAndStateFlags', 56, DT.Array, 0, 6), ai(DT.U32), e('hash', 72, DT.Array, 0, 8), ai(DT.U8), e('coneInnerAngle', 88, DT.Array, 0, 10), ai(DT.U8), e('coneOuterAngleOrCapExt', 104, DT.Array, 0, 12), ai(DT.U8), e('coronaIntensity', 120, DT.Array, 0, 14)] },
+    CDistantLODLight: { key: 2820908419, unk: 768, size: 48, en: [ai(DT.Struct, 'FloatXYZ'), e('position', 8, DT.Array), ai(DT.U32), e('RGBI', 24, DT.Array, 0, 2), e('numStreetLights', 40, DT.U16), e('category', 42, DT.U16)] },
+    CBlockDesc: { key: 2015795449, unk: 768, size: 72, en: [e('version', 0, DT.U32), e('flags', 4, DT.U32), e('name', 8, DT.CharPtr), e('exportedBy', 24, DT.CharPtr), e('owner', 40, DT.CharPtr), e('time', 56, DT.CharPtr)] },
+    CMapData: { key: 3448101671, unk: 1024, size: 512, en: [e('name', 8, DT.Hash), e('parent', 12, DT.Hash), e('flags', 16, DT.U32), e('contentFlags', 20, DT.U32), e('streamingExtentsMin', 32, DT.XYZ), e('streamingExtentsMax', 48, DT.XYZ), e('entitiesExtentsMin', 64, DT.XYZ), e('entitiesExtentsMax', 80, DT.XYZ), ai(DT.StructPtr), e('entities', 96, DT.Array, 0, 8), ai(DT.Struct, 'rage__fwContainerLodDef'), e('containerLods', 112, DT.Array, 0, 10), ai(DT.Struct, 'BoxOccluder'), e('boxOccluders', 128, DT.Array, 4, 12), ai(DT.Struct, 'OccludeModel'), e('occludeModels', 144, DT.Array, 4, 14), ai(DT.Hash), e('physicsDictionaries', 160, DT.Array, 0, 16), e('instancedData', 176, DT.Struct, 0, 0, 'rage__fwInstancedMapData'), ai(DT.Struct, 'CTimeCycleModifier'), e('timeCycleModifiers', 224, DT.Array, 0, 19), ai(DT.Struct, 'CCarGen'), e('carGenerators', 240, DT.Array, 0, 21), e('LODLightsSOA', 256, DT.Struct, 0, 0, 'CLODLight'), e('DistantLODLightsSOA', 392, DT.Struct, 0, 0, 'CDistantLODLight'), e('block', 440, DT.Struct, 0, 0, 'CBlockDesc')] },
+    CEntityDef: { key: 1825799514, unk: 1024, size: 128, en: [e('archetypeName', 8, DT.Hash), e('flags', 12, DT.U32), e('guid', 16, DT.U32), e('position', 32, DT.XYZ), e('rotation', 48, DT.XYZW), e('scaleXY', 64, DT.Float), e('scaleZ', 68, DT.Float), e('parentIndex', 72, DT.I32), e('lodDist', 76, DT.Float), e('childLodDist', 80, DT.Float), e('lodLevel', 84, DT.IntEnum, 0, 0, 'rage__eLodType'), e('numChildren', 88, DT.U32), e('priorityLevel', 92, DT.IntEnum, 0, 0, 'rage__ePriorityLevel'), ai(DT.StructPtr), e('extensions', 96, DT.Array, 0, 13), e('ambientOcclusionMultiplier', 112, DT.I32), e('artificialAmbientOcclusion', 116, DT.I32), e('tintValue', 120, DT.U32)] },
+    CMloInstanceDef: { key: 2151576752, unk: 1024, size: 160, en: [e('archetypeName', 8, DT.Hash), e('flags', 12, DT.U32), e('guid', 16, DT.U32), e('position', 32, DT.XYZ), e('rotation', 48, DT.XYZW), e('scaleXY', 64, DT.Float), e('scaleZ', 68, DT.Float), e('parentIndex', 72, DT.I32), e('lodDist', 76, DT.Float), e('childLodDist', 80, DT.Float), e('lodLevel', 84, DT.IntEnum, 0, 0, 'rage__eLodType'), e('numChildren', 88, DT.U32), e('priorityLevel', 92, DT.IntEnum, 0, 0, 'rage__ePriorityLevel'), ai(DT.StructPtr), e('extensions', 96, DT.Array, 0, 13), e('ambientOcclusionMultiplier', 112, DT.I32), e('artificialAmbientOcclusion', 116, DT.I32), e('tintValue', 120, DT.U32), e('groupId', 128, DT.U32), e('floorId', 132, DT.U32), ai(DT.Hash), e('defaultEntitySets', 136, DT.Array, 0, 20), e('numExitPortals', 152, DT.U32), e('MLOInstflags', 156, DT.U32)] }
+};
+const EI = {
+    rage__fwArchetypeDef__eAssetType: { key: 1866031916, en: [['ASSET_TYPE_UNINITIALIZED', 0], ['ASSET_TYPE_FRAGMENT', 1], ['ASSET_TYPE_DRAWABLE', 2], ['ASSET_TYPE_DRAWABLEDICTIONARY', 3], ['ASSET_TYPE_ASSETLESS', 4]] },
+    rage__eLodType: { key: 1856311430, en: [['LODTYPES_DEPTH_HD', 0], ['LODTYPES_DEPTH_LOD', 1], ['LODTYPES_DEPTH_SLOD1', 2], ['LODTYPES_DEPTH_SLOD2', 3], ['LODTYPES_DEPTH_SLOD3', 4], ['LODTYPES_DEPTH_ORPHANHD', 5], ['LODTYPES_DEPTH_SLOD4', 6]] },
+    rage__ePriorityLevel: { key: 2200357711, en: [['PRI_REQUIRED', 0], ['PRI_OPTIONAL_HIGH', 1], ['PRI_OPTIONAL_MEDIUM', 2], ['PRI_OPTIONAL_LOW', 3]] }
+};
+const mh = v => typeof v === 'number' ? v >>> 0 : joaatCS(v);
+function MetaB() { this.blocks = []; }
+MetaB.prototype.addBlock = function (type) { const b = { type: mh(type), items: [], size: 0, id: this.blocks.length + 1 }; this.blocks.push(b); return b; };
+MetaB.prototype.ensure = function (type) { const t = mh(type); for (const b of this.blocks) if (b.type === t && b.size < 0x4000) return b; return this.addBlock(type); };
+MetaB.prototype.add = function (type, bytes, pad) { const b = this.ensure(type); let u = bytes; if (pad !== false && u.length % 16) { u = new Uint8Array(al(u.length, 16)); u.set(bytes); } const off = b.size; b.items.push(u); b.size += u.length; return { id: b.id, off, ptr: (b.id & 0xFFF) | ((off & 0xFFFFF) << 12) }; };
+MetaB.prototype.str = function (s) { const r = this.add(0x10, cat([TEN.encode(s), new Uint8Array(1)]), false); return { ptr: r.ptr, len: s.length }; };
+async function buildMeta(mb, structs, enums) {
+    const R = new Res(); const root = R.add(112, null); R.add(16, null);
+    const siArr = R.add(structs.length * 32, null), siEnt = structs.map(n => R.add(SI[n].en.length * 16, null));
+    const eiArr = enums.length ? R.add(enums.length * 24, null) : null, eiEnt = enums.map(n => R.add(EI[n].en.length * 8, null));
+    const dbArr = R.add(mb.blocks.length * 16, null), dbDat = mb.blocks.map(b => R.add(b.size, null));
+    root.fill = (d, o) => {
+        W.u32(d, o, 0x405bc808); W.u32(d, o + 4, 1); W.p(d, o + 8, R.b[1].addr); W.i32(d, o + 0x10, 0x50524430); W.u16(d, o + 0x14, 0x0079); W.i32(d, o + 0x1C, 1);
+        W.p(d, o + 0x20, siArr.addr); W.p(d, o + 0x28, eiArr ? eiArr.addr : 0); W.p(d, o + 0x30, dbArr.addr); W.u16(d, o + 0x48, structs.length); W.u16(d, o + 0x4A, enums.length); W.u16(d, o + 0x4C, mb.blocks.length);
+    };
+    siArr.fill = (d, o) => structs.forEach((n, i) => { const s = SI[n], p = o + i * 32; W.u32(d, p, joaatCS(n)); W.u32(d, p + 4, s.key); W.u32(d, p + 8, s.unk); W.p(d, p + 16, siEnt[i].addr); W.i32(d, p + 24, s.size); W.u16(d, p + 30, s.en.length); });
+    structs.forEach((n, i) => { siEnt[i].fill = (d, o) => SI[n].en.forEach((x, k) => { const p = o + k * 16; W.u32(d, p, mh(x.name)); W.i32(d, p + 4, x.off); W.u8(d, p + 8, x.type); W.u8(d, p + 9, x.unk9); W.i16(d, p + 10, x.ref); W.u32(d, p + 12, x.key ? mh(x.key) : 0); }); });
+    if (eiArr) eiArr.fill = (d, o) => enums.forEach((n, i) => { const p = o + i * 24; W.u32(d, p, joaatCS(n)); W.u32(d, p + 4, EI[n].key); W.p(d, p + 8, eiEnt[i].addr); W.i32(d, p + 16, EI[n].en.length); });
+    enums.forEach((n, i) => { eiEnt[i].fill = (d, o) => EI[n].en.forEach((x, k) => { W.u32(d, o + k * 8, joaatCS(x[0])); W.i32(d, o + k * 8 + 4, x[1]); }); });
+    dbArr.fill = (d, o) => mb.blocks.forEach((b, i) => { W.u32(d, o + i * 16, b.type); W.i32(d, o + i * 16 + 4, b.size); W.p(d, o + i * 16 + 8, dbDat[i].addr); });
+    mb.blocks.forEach((b, i) => { dbDat[i].fill = (d, o, buf) => { let p = o; for (const it of b.items) { buf.set(it, p); p += it.length; } }; });
+    return (await R.build(2, true)).bytes;
+}
+const sbuf = n => { const u = new Uint8Array(n); return { u, d: dvOf(u) }; };
+async function buildYtyp(a) { // a: {name, lodDist, bbMin, bbMax, bsCentre, bsRadius}
+    const mb = new MetaB(); mb.addBlock('CMapTypes');
+    const A = sbuf(144), h = joaat(a.name);
+    W.f(A.d, 8, a.lodDist); W.u32(A.d, 12, 32); W.u32(A.d, 16, 0); W.v3(A.d, 32, a.bbMin); W.v3(A.d, 48, a.bbMax); W.v3(A.d, 64, a.bsCentre); W.f(A.d, 80, a.bsRadius); W.f(A.d, 84, a.hdTextureDist || 60);
+    W.u32(A.d, 88, h); W.u32(A.d, 92, h); W.u32(A.d, 96, 0); W.u32(A.d, 100, 0); W.u32(A.d, 104, a.physics ? h : 0); W.i32(A.d, 108, 2); W.u32(A.d, 112, h);
+    const ap = mb.add('CBaseArchetypeDef', A.u), pa = sbuf(8); W.u32(pa.d, 0, ap.ptr); const arr = mb.add(7, pa.u);
+    const T = sbuf(80); W.u32(T.d, 24, arr.ptr); W.u16(T.d, 32, 1); W.u16(T.d, 34, 1); W.u32(T.d, 40, h); mb.add('CMapTypes', T.u);
+    return buildMeta(mb, ['CMapTypes', 'CBaseArchetypeDef'], ['rage__fwArchetypeDef__eAssetType']);
+}
+function headingQuat(deg) { const h = (deg || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)]; } // ymap: teskari (qo'shma) kvaternion
+function entityExtents(p, deg, mn, mx, lod) {
+    const r = (deg || 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), emn = [Infinity, Infinity, Infinity], emx = [-Infinity, -Infinity, -Infinity];
+    for (const x of [mn[0], mx[0]]) for (const y of [mn[1], mx[1]]) for (const z of [mn[2], mx[2]]) { const q = [p[0] + x * c - y * s, p[1] + x * s + y * c, p[2] + z]; for (let a = 0; a < 3; a++) { emn[a] = Math.min(emn[a], q[a]); emx[a] = Math.max(emx[a], q[a]); } }
+    return { emn, emx, smn: emn.map(v => v - lod), smx: emx.map(v => v + lod) };
+}
+async function buildYmap(a) { // a: {name, archetype, pos, heading, lodDist, bbMin, bbMax, stamp}
+    const mb = new MetaB(); mb.addBlock('CMapData');
+    const E = sbuf(128), q = headingQuat(a.heading);
+    W.u32(E.d, 8, joaat(a.archetype)); W.u32(E.d, 12, 32 | 0x80000 | 0x100000); W.u32(E.d, 16, 0); W.v3(E.d, 32, a.pos); W.v4(E.d, 48, q); W.f(E.d, 64, 1); W.f(E.d, 68, 1); W.i32(E.d, 72, -1);
+    W.f(E.d, 76, a.lodDist); W.f(E.d, 80, 0); W.i32(E.d, 84, 5); W.u32(E.d, 88, 0); W.i32(E.d, 92, 0); W.i32(E.d, 112, 255); W.i32(E.d, 116, 255); W.u32(E.d, 120, 0);
+    const ep = mb.add('CEntityDef', E.u), pa = sbuf(8); W.u32(pa.d, 0, ep.ptr); const arr = mb.add(7, pa.u);
+    const sN = mb.str(a.name), sE = mb.str('IT SHAKH uy-yasash'), sT = mb.str(a.stamp || '01 January 2026 00:00');
+    const X = entityExtents(a.pos, a.heading, a.bbMin, a.bbMax, a.lodDist), M = sbuf(512);
+    W.u32(M.d, 8, joaat(a.name)); W.u32(M.d, 16, 0); W.u32(M.d, 20, 1); W.v3(M.d, 32, X.smn); W.v3(M.d, 48, X.smx); W.v3(M.d, 64, X.emn); W.v3(M.d, 80, X.emx);
+    W.u32(M.d, 96, arr.ptr); W.u16(M.d, 104, 1); W.u16(M.d, 106, 1);
+    const cp = (o, s) => { W.u32(M.d, o, s.ptr); W.u16(M.d, o + 8, s.len); W.u16(M.d, o + 10, s.len); };
+    cp(440 + 8, sN); cp(440 + 24, sE); cp(440 + 56, sT);
+    mb.add('CMapData', M.u);
+    return { bytes: await buildMeta(mb, ['rage__fwInstancedMapData', 'CLODLight', 'CDistantLODLight', 'CBlockDesc', 'CMapData', 'CEntityDef', 'CMloInstanceDef'], ['rage__eLodType', 'rage__ePriorityLevel']), extents: X };
+}
+
+/* ---------- RPF7 (OPEN) ---------- */
+const RPF7_MAGIC = 0x52504637, RPF_OPEN = 0x4E45504F, RPF_BIG = 0xFFFFFF;
+async function buildRpf(root) {
+    const E = [root], q = [root]; root.name = '';
+    while (q.length) { const d = q.shift(); const kids = (d.kids || []).map(k => Object.assign({}, k, { name: String(k.name).toLowerCase() }));
+        kids.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        for (let i = 0; i < kids.length; i++) { const k = kids[i]; if (!/^[a-z0-9_.\-+]+$/.test(k.name)) throw new Error('RPF: nom noto‘g‘ri: ' + k.name); if (i && kids[i - 1].name === k.name) throw new Error('RPF: takror nom: ' + k.name); }
+        d._first = E.length; d._cnt = kids.length; for (const k of kids) { E.push(k); if (k.dir) q.push(k); } }
+    const parts = []; let nlen = 0;
+    for (const x of E) { x._no = nlen; const b = TEN.encode(x.name); parts.push(b, new Uint8Array(1)); nlen += b.length + 1; if (!x.dir && x._no > 0xFFFF) throw new Error('RPF: nomlar jadvali juda katta'); }
+    const namesLen = al(nlen, 16);
+    for (const x of E) { if (x.dir) continue;
+        if (x.res) { const d = x.data, h = dvOf(d); if (d.length < 16 || h.getUint32(0, true) !== 0x37435352) throw new Error('RPF: resurs RSC7 emas: ' + x.name);
+            x._sf = h.getUint32(8, true); x._gf = h.getUint32(12, true); x._store = d; x._size = d.length;
+            if (d.length >= RPF_BIG) { x._store = d.slice(); x._store[7] = d.length & 255; x._store[14] = (d.length >>> 8) & 255; x._store[5] = (d.length >>> 16) & 255; x._store[2] = (d.length >>> 24) & 255; } }
+        else { let c = null; if (!x.raw && x.data.length > 64) { const z = await deflate(x.data); if (z.length < x.data.length && z !== x.data) c = z; } x._store = c || x.data; x._csize = c ? c.length : 0; x._usize = x.data.length; if (x._csize >= 0xFFFFFF) throw new Error('RPF: fayl juda katta: ' + x.name); } }
+    const tocEnd = 16 + E.length * 16 + namesLen; let blk = Math.ceil(tocEnd / 512);
+    for (const x of E) { if (x.dir) continue; x._blk = blk; blk += Math.max(1, Math.ceil(x._store.length / 512)); if (blk >= 0x7FFFFF) throw new Error('RPF: arxiv juda katta'); }
+    const out = new Uint8Array(blk * 512), dv = dvOf(out);
+    dv.setUint32(0, RPF7_MAGIC, true); dv.setUint32(4, E.length, true); dv.setUint32(8, namesLen, true); dv.setUint32(12, RPF_OPEN, true);
+    E.forEach((x, i) => { const o = 16 + i * 16;
+        if (x.dir) { dv.setUint32(o, x._no, true); dv.setUint32(o + 4, 0x7FFFFF00, true); dv.setUint32(o + 8, x._first, true); dv.setUint32(o + 12, x._cnt, true); return; }
+        dv.setUint16(o, x._no, true); const sz = x.res ? (x._size >= RPF_BIG ? RPF_BIG : x._size) : x._csize, off = x._blk | (x.res ? 0x800000 : 0);
+        out[o + 2] = sz & 255; out[o + 3] = (sz >>> 8) & 255; out[o + 4] = (sz >>> 16) & 255; out[o + 5] = off & 255; out[o + 6] = (off >>> 8) & 255; out[o + 7] = (off >>> 16) & 255;
+        if (x.res) { dv.setUint32(o + 8, x._sf, true); dv.setUint32(o + 12, x._gf, true); } else { dv.setUint32(o + 8, x._usize, true); dv.setUint32(o + 12, 0, true); }
+        out.set(x._store, x._blk * 512); });
+    let p = 16 + E.length * 16; for (const b of parts) { out.set(b, p); p += b.length; }
+    return out;
+}
+
+/* ---------- DLC XML ---------- */
+function dlcXml(N) {
+    const dev = 'dlc_' + N, cs = N.toUpperCase() + '_AUTOGEN', rpf = dev + ':/%PLATFORM%/levels/gta5/' + N + '/' + N + '.rpf', ityp = dev + ':/%PLATFORM%/levels/gta5/' + N + '/' + N + '.ityp', crlf = s => s.replace(/\r?\n/g, '\r\n');
+    const content = `<?xml version="1.0" encoding="UTF-8"?>
+<CDataFileMgr__ContentsOfDataFileXml>
+  <disabledFiles />
+  <includedXmlFiles />
+  <includedDataFiles />
+  <dataFiles>
+    <Item>
+      <filename>${rpf}</filename>
+      <fileType>RPF_FILE</fileType>
+      <overlay value="false" />
+      <disabled value="true" />
+      <persistent value="true" />
+      <contents>CONTENTS_DLC_MAP_DATA</contents>
+    </Item>
+    <Item>
+      <filename>${ityp}</filename>
+      <fileType>DLC_ITYP_REQUEST</fileType>
+      <overlay value="false" />
+      <disabled value="true" />
+      <persistent value="true" />
+      <contents>CONTENTS_PROPS</contents>
+    </Item>
+  </dataFiles>
+  <contentChangeSets>
+    <Item>
+      <changeSetName>${cs}</changeSetName>
+      <mapChangeSetData />
+      <filesToInvalidate />
+      <filesToDisable />
+      <filesToEnable>
+        <Item>${rpf}</Item>
+      </filesToEnable>
+      <txdToLoad />
+      <txdToUnload />
+      <residentResources />
+      <unregisterResources />
+    </Item>
+  </contentChangeSets>
+  <patchFiles />
+</CDataFileMgr__ContentsOfDataFileXml>
+`;
+    const setup = `<?xml version="1.0" encoding="UTF-8"?>
+<SSetupData>
+  <deviceName>${dev}</deviceName>
+  <datFile>content.xml</datFile>
+  <timeStamp>12/13/2026 12:00:00</timeStamp>
+  <nameHash>${N}</nameHash>
+  <contentChangeSets />
+  <contentChangeSetGroups>
+    <Item>
+      <NameHash>GROUP_STARTUP</NameHash>
+      <ContentChangeSets>
+        <Item>${cs}</Item>
+      </ContentChangeSets>
+    </Item>
+  </contentChangeSetGroups>
+  <startupScript />
+  <scriptCallstackSize value="0" />
+  <type>EXTRACONTENT_COMPAT_PACK</type>
+  <order value="71" />
+  <minorOrder value="0" />
+  <isLevelPack value="false" />
+  <dependencyPackHash />
+  <requiredVersion />
+  <subPackCount value="0" />
+</SSetupData>
+`;
+    return { content: crlf(content), setup: crlf(setup), dlclist: '<Item>dlcpacks:/' + N + '/</Item>' };
+}
+function assetName(s) { let n = String(s || '').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, ''); if (!n) n = 'uy'; n = 'itsh_' + n; return n.slice(0, 24).replace(/_+$/, ''); }
+
+/* ---------- hammasi: uy -> dlc.rpf ---------- */
+async function buildHouseDlc(o) {
+    // o: {name, model:{meshes,mats}, colModel:{meshes}, texOf(matIndex) -> {key,w,h,rgba,glass}, x,y,z,heading,lodDist, stamp}
+    const N = assetName(o.name), mats = [], texByKey = new Map(), usedM = new Set();
+    for (const me of o.model.meshes) if (me.tm) for (let t = 0; t < me.tm.length; t++) usedM.add(me.tm[t]);
+    o.model.mats.forEach((m, i) => {
+        if (!usedM.has(i)) { mats.push({ tex: '', preset: 'default' }); return; }
+        const t = o.texOf(i); let a0 = false, cut = true;
+        for (let k = 3; k < t.rgba.length; k += 4) { const a = t.rgba[k]; if (a < 250) { a0 = true; if (a > 5) cut = false; } }
+        const preset = t.glass || (a0 && !cut) ? 'alpha' : a0 ? 'cutout' : 'default';
+        if (!texByKey.has(t.key)) texByKey.set(t.key, t); mats.push({ tex: t.key, preset });
+    });
+    const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats, colMeshes: o.colModel ? o.colModel.meshes : null });
+    const used = new Set(ydr.shaders.map(s => s.tex)), texs = [];
+    for (const [k, t] of texByKey) if (used.has(k)) texs.push({ name: k, enc: texEncode(t) });
+    const ytd = await buildYtd(texs);
+    const lod = Math.max(20, Math.min(3000, +o.lodDist || 300));
+    const ytyp = await buildYtyp({ name: N, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: Math.max(ydr.radius, Math.hypot(...[0, 1, 2].map(a => Math.max(Math.abs(ydr.bbMin[a] - ydr.center[a]), Math.abs(ydr.bbMax[a] - ydr.center[a]))))), physics: !!ydr.bound, hdTextureDist: 60 });
+    const pos = [+o.x || 0, +o.y || 0, +o.z || 0], ym = await buildYmap({ name: N, archetype: N, pos, heading: +o.heading || 0, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, stamp: o.stamp });
+    const inner = await buildRpf({ dir: true, kids: [{ name: N + '.ydr', data: ydr.bytes, res: true }, { name: N + '.ytd', data: ytd.bytes, res: true }, { name: N + '.ytyp', data: ytyp, res: true }, { name: N + '.ymap', data: ym.bytes, res: true }] });
+    const X = dlcXml(N);
+    const rpf = await buildRpf({ dir: true, kids: [{ name: 'content.xml', data: TEN.encode(X.content) }, { name: 'setup2.xml', data: TEN.encode(X.setup) },
+        { dir: true, name: 'x64', kids: [{ dir: true, name: 'levels', kids: [{ dir: true, name: 'gta5', kids: [{ dir: true, name: N, kids: [{ name: N + '.rpf', data: inner, raw: true }] }] }] }] }] });
+    return { name: N, rpf, files: { ydr: ydr.bytes, ytd: ytd.bytes, ytyp, ymap: ym.bytes, innerRpf: inner }, xml: X, info: { tris: ydr.tris, verts: ydr.verts, geoms: ydr.geoms, shaders: ydr.shaders, textures: texs.length, bound: ydr.bound, size: [0, 1, 2].map(a => ydr.renderMax[a] - ydr.renderMin[a]), extents: ym.extents, lod } };
+}
+return { joaat, joaatCS, assetName, buildHouseDlc, _t: { buildYdr, buildYtd, buildYtyp, buildYmap, buildRpf, texEncode, prepGeoms, colTris, splitCol, bvhBuild, dlcXml, headingQuat, SI, EI } };
+}
+/* ---------- GTA 5 eksport: addon xarita (dlc.rpf). SA eksportiga tegmaydi ---------- */
+let G5H = null;
+async function g5Deflate(u8) { if (typeof CompressionStream === 'undefined') return null; const cs = new CompressionStream('deflate-raw'), w = cs.writable.getWriter(); w.write(u8).catch(() => {}); w.close().catch(() => {}); return new Uint8Array(await new Response(cs.readable).arrayBuffer()); }
+const g5Api = () => G5H || (G5H = makeG5House({ encodeDxt, deflateRaw: g5Deflate }));
+const G5DEF = { g5x: -1336, g5y: -3044, g5z: 13.9, g5rot: 0, g5draw: 300, g5tx: 1024 };
+function g5Defaults(E) { for (const k in G5DEF) if (typeof E[k] !== 'number' || !isFinite(E[k])) E[k] = G5DEF[k]; }
+function renderExportG5(box, E) {
+    g5Defaults(E);
+    box.appendChild(el('div', 'h', 'GTA 5 xaritasi (addon — dlc.rpf)'));
+    box.appendChild(el('div', 'note', 'Uy GTA 5 ga alohida <b>addon</b> bo‘lib qo‘shiladi: model (YDR) + kolliziya, tekstura (YTD), YTYP va YMAP — hammasi bitta <b>dlc.rpf</b> ichida. Joy — GTA 5 koordinatasi: o‘yinda trainer (Menyoo, Simple Trainer) ko‘rsatadigan X, Y, Z ni yozing (SA koordinatasi bu yerga to‘g‘ri kelmaydi).'));
+    const r1 = rowOf(box, 'three'); field(r1, 'X', E, 'g5x', { step: 0.1 }); field(r1, 'Y', E, 'g5y', { step: 0.1 }); field(r1, 'Z (yer balandligi)', E, 'g5z', { step: 0.1 });
+    { const rr = el('div', 'acts'); rr.style.margin = '2px 0 4px'; box.appendChild(rr); const lt = el('span', 'note', 'Burilish: <b>' + (E.g5rot || 0) + '°</b>'); lt.style.alignSelf = 'center'; rr.appendChild(lt);
+      const rot = d => () => { E.g5rot = Math.round(((((E.g5rot || 0) + d) % 360) + 360) % 360 * 10) / 10; commit(); renderExport(); }; btn(rr, '⟲ 15°', rot(15)); btn(rr, '⟳ 15°', rot(-15)); btn(rr, '⟲ 90°', rot(90)); btn(rr, '⟳ 90°', rot(-90)); btn(rr, 'Tiklash', () => { E.g5rot = 0; commit(); renderExport(); }); }
+    const r2 = rowOf(box); field(r2, 'Ko‘rinish masofasi (m)', E, 'g5draw', { min: 50, max: 1500, step: 10 }); field(r2, 'Tekstura maks. o‘lcham', E, 'g5tx', { type: 'sel', num: true, opts: [[256, '256'], [512, '512'], [1024, '1024'], [2048, '2048']] });
+    const a = el('div', 'acts'); box.appendChild(a); const b = btn(a, 'GTA 5 paketi (.ZIP: dlc.rpf)', exportG5, 'pri'); b.id = 'g5btn'; b.style.flex = '1 1 100%'; b.style.height = '40px';
+    box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. Eshiklar o‘yinda ochiq o‘tish joyi bo‘ladi. Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
+}
+/* uy + joylashtirilgan modlar -> bitta model (uy markazi 0,0 da; modlar 3D ko'rinishdagidek: joy, burilish, masshtab) */
+function g5Merge(X) {
+    const list = modInst().filter(i => i.on !== false), colBase = X.colModel || X.model;
+    if (!list.length) return { model: X.model, colModel: colBase, nMods: 0 };
+    const meshes = X.model.meshes.slice(), mats = X.model.mats.slice(), tex = new Map(X.model.tex), col = colBase.meshes.slice(); let n = 0;
+    for (const it of list) {
+        const m = modLoad(it.id); if (!m) continue;
+        const k = modK(it), a = (it.rz || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), ox = it.x - X.c[0], oy = it.y - X.c[1], oz = it.z || 0, base = mats.length;
+        for (const mt of m.r.mats) {
+            let key = ''; if (mt.tex) { const tk = texKey(mt.tex), t = m.texs.get(tk); if (t) { key = 'mod_' + it.id + '_' + tk; tex.set(key, t); } }
+            mats.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 });
+        }
+        for (const me of m.r.meshes) {
+            const nV = me.pos.length / 3, pos = new Float32Array(nV * 3), nrm = me.nrm ? new Float32Array(nV * 3) : null;
+            for (let i = 0; i < nV; i++) {
+                const x = me.pos[i * 3] * k, y = me.pos[i * 3 + 1] * k, z = me.pos[i * 3 + 2] * k; pos[i * 3] = x * ca - y * sa + ox; pos[i * 3 + 1] = x * sa + y * ca + oy; pos[i * 3 + 2] = z + oz;
+                if (nrm) { const nx = me.nrm[i * 3], ny = me.nrm[i * 3 + 1]; nrm[i * 3] = nx * ca - ny * sa; nrm[i * 3 + 1] = nx * sa + ny * ca; nrm[i * 3 + 2] = me.nrm[i * 3 + 2]; }
+            }
+            const tm = Uint32Array.from(me.tm, v => v + base); meshes.push({ name: me.name, pos, nrm, uv: me.uv, idx: me.idx, tm }); col.push({ pos, idx: me.idx });
+        }
+        n++;
+    }
+    return { model: Object.assign({}, X.model, { meshes, mats, tex }), colModel: Object.assign({}, colBase, { meshes: col }), nMods: n };
+}
+/* material -> tekstura (2 ning darajasi, <= maks.): rang teksturaga qo'shiladi (GTA 5 shaderida material rangi yo'q) */
+function g5TexOf(model, txMax) {
+    const reg = new Map(), names = new Set(), cache = new Map();
+    const baseOf = (cv, key) => { let b = reg.get(cv); if (b) return b; b = String(key || 't').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20) || 't'; let nm = b, k = 1; while (names.has(nm)) nm = b.slice(0, 17) + '_' + (k++); names.add(nm); reg.set(cv, nm); return nm; };
+    return i => {
+        const m = model.mats[i] || {}, col = (m.color || [255, 255, 255, 255]).map(v => Math.max(0, Math.min(255, Math.round(v)))), t = m.tex && model.tex.get(m.tex), glass = m.tex === 'hb_glass' || col[3] < 255;
+        const hex = col.slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('') + (col[3] < 255 ? col[3].toString(16).padStart(2, '0') : ''), white = hex === 'ffffff';
+        const key = t ? baseOf(t.canvas, m.tex) + (white ? '' : '_' + hex) : 'c_' + hex;
+        let r = cache.get(key); if (r) return r;
+        let w = 8, h = 8, px;
+        if (t) {
+            const cv0 = t.canvas, mx = Math.max(4, txMax || 1024); w = isPow2(cv0.width) ? cv0.width : nearPow2(cv0.width); h = isPow2(cv0.height) ? cv0.height : nearPow2(cv0.height);
+            while (w > mx || h > mx) { w = Math.max(4, w >> 1); h = Math.max(4, h >> 1); } w = Math.max(4, w); h = Math.max(4, h);
+            px = new Uint8ClampedArray(resampleCanvas(cv0, w, h).getContext('2d').getImageData(0, 0, w, h).data);
+            if (!white) for (let p = 0; p < px.length; p += 4) { px[p] = px[p] * col[0] / 255; px[p + 1] = px[p + 1] * col[1] / 255; px[p + 2] = px[p + 2] * col[2] / 255; px[p + 3] = px[p + 3] * col[3] / 255; }
+        } else { px = new Uint8ClampedArray(w * h * 4); for (let p = 0; p < px.length; p += 4) { px[p] = col[0]; px[p + 1] = col[1]; px[p + 2] = col[2]; px[p + 3] = col[3]; } }
+        r = { key, w, h, rgba: px, glass }; cache.set(key, r); return r;
+    };
+}
+function g5Readme(R, E, nMods) {
+    const N = R.name, f = v => String(Math.round(v * 1000) / 1000), I = R.info;
+    return ['GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', '================================================', '',
+        'Nomi (o‘yinda): ' + N, 'Joy: X ' + f(E.g5x) + ', Y ' + f(E.g5y) + ', Z ' + f(E.g5z) + ', burilish ' + f(E.g5rot || 0) + '°', 'Ko‘rinish masofasi: ' + f(I.lod) + ' m',
+        'Model: ' + I.tris + ' uchburchak, ' + I.geoms + ' geometriya, ' + I.textures + ' tekstura' + (nMods ? ', ' + nMods + ' ta mod qo‘shilgan' : ''),
+        'Kolliziya: ' + (I.bound ? I.bound.tris + ' uchburchak (YDR ichida)' : 'yo‘q'), 'O‘lcham (m): ' + I.size.map(v => v.toFixed(1)).join(' x '), '',
+        'O‘RNATISH (OpenIV, "mods" papkasi):',
+        '1. OpenIV da ASI Loader va OpenIV.asi o‘rnatilgan bo‘lsin (Tools > ASI Manager), "Edit mode" ni yoqing.',
+        '2. "' + N + '" papkasini (ichida dlc.rpf) shu joyga nusxalang:',
+        '      Grand Theft Auto V\\mods\\update\\x64\\dlcpacks\\',
+        '   (mods ichida bu yo‘l bo‘lmasa — asl update\\x64\\dlcpacks ni OpenIV da "Copy to mods folder" qiling)',
+        '3. mods\\update\\update.rpf\\common\\data\\dlclist.xml ni oching va </Paths> dan oldin shu qatorni qo‘shing:',
+        '      ' + R.xml.dlclist,
+        '4. O‘yinni ishga tushiring va yuqoridagi koordinataga boring.', '',
+        'PAKET ICHIDA (dlc.rpf):', '   content.xml, setup2.xml',
+        '   x64\\levels\\gta5\\' + N + '\\' + N + '.rpf -> ' + N + '.ydr (model + kolliziya), ' + N + '.ytd (tekstura), ' + N + '.ytyp, ' + N + '.ymap',
+        '"alohida" papkasida — xuddi shu 4 fayl (CodeWalker yoki o‘z custom_maps paketingizga qo‘lda qo‘shish uchun).', '',
+        'ESLATMALAR:',
+        '- Eshiklar o‘yinda ochiq o‘tish joyi bo‘ladi (ochiladigan eshik panellari GTA 5 paketiga qo‘shilmaydi).',
+        '- Oyna (shisha) va shaffof teksturalar shaffof chiziladi (alpha), panjara kabi teshikli teksturalar — cutout.',
+        '- Z — yer balandligi (pol shu balandlikda). Trainer ko‘rsatadigan Z odatda o‘yinchining beli (yerdan ~1 m yuqori): uy osilib qolsa Z ni ~1 ga kamaytiring.',
+        '- Joyni o‘zgartirish: sahifada X/Y/Z ni o‘zgartirib qayta eksport qiling va eski papkani almashtiring.',
+        '- Paket klassik (Legacy) GTA 5 PC uchun (OpenIV mods). Enhanced (2025) versiyasi boshqa format ishlatadi.', ''].join('\r\n');
+}
+async function exportG5() {
+    const bt = $('g5btn'); if (bt && bt.disabled) return;
+    try {
+        if (bt) bt.disabled = true; toast('GTA 5 paketi tayyorlanmoqda… (model, tekstura, kolliziya)'); await new Promise(r => setTimeout(r, 30));
+        const X = await prepExport(); if (!X) return; const E = X.E; g5Defaults(E);
+        const M = g5Merge(X), d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
+        const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx), x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
+            stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
+        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat(['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })));
+        const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
+        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + R.name + ' — ' + R.info.tris + ' uchburchak, ' + R.info.textures + ' tekstura, kolliziya ' + (R.info.bound ? R.info.bound.tris : 0) + ' uchburchak' + (M.nMods ? ', ' + M.nMods + ' ta mod' : '') + '. Joy ' + E.g5x + ', ' + E.g5y + ', ' + E.g5z + '. dlclist.xml: ' + R.xml.dlclist + fontWarn(X), !!(X.bad && X.bad.length));
+    } catch (e) { console.error(e); toast('GTA 5 eksportida xato: ' + e.message, true); }
+    finally { if (bt) bt.disabled = false; }
 }
 
 /* ---------- fayllar ---------- */
