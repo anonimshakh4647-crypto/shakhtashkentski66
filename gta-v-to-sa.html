@@ -1150,7 +1150,8 @@ function decodeMaterial(m){
   const t=child(m,T.TEXTURE);
   if(t){const ss=childs(t,T.STRING);const rd=s=>s?String.fromCharCode(...s.data).replace(/\0.*$/,''):'';tex=rd(ss[0]);mask=rd(ss[1]);}
   const mex=child(m,T.EXT),fx=!!(mex&&child(mex,T.MATFX)),rf=mex&&child(mex,0x253F2FC),refl=rf&&rf.data.length>=20?dvOf(rf.data).getFloat32(16,true):0,glow=st.length>=28&&dv.getUint32(20,true)===0x3EBE0000,amb=st.length>=20?dv.getFloat32(16,true):1;
-  return{color,textured,tex,mask,fx,refl,glow,amb};
+  let envTex='';if(fx){const d=child(mex,T.MATFX).data;if(d)for(let i=0;i+5<d.length;i++)if(d[i]===105&&d[i+1]===116&&d[i+2]===115&&d[i+3]===104&&d[i+4]===95){for(let j=i;j<d.length&&j<i+40&&d[j]>32&&d[j]<127;j++)envTex+=String.fromCharCode(d[j]);break;}}
+  return{color,textured,tex,mask,fx,refl,glow,amb,envTex};
 }
 function decodeGeometry(g,rwv){
   const st=child(g,T.STRUCT).data,dv=dvOf(st);
@@ -7376,6 +7377,21 @@ function goldApply(bytes,opt){
 const LK_PANEL='itlk_panel',LK_K=8,LK_RE=/^itlk_/i,LK_KEY=k=>'itlk_k'+k;
 const LK_TINT={dark:{c:[12,14,18,220],lbl:'Qora (to‘q tonirovka)'},mid:{c:[26,32,40,175],lbl:'O‘rtacha'},light:{c:[70,84,98,125],lbl:'Och (shaffofroq)'}};
 const LK_RIM=[16,16,18,255],LK_FRIT=[8,8,10,255];
+/* p44: tonirovka = rang (palitra) + qoraligi (shaffof emaslik). Eski LK_TINT kalitlari (dark/mid/light) ham ishlaydi. */
+const LK_TCOL={black:{c:[12,14,18],lbl:'Qora'},smoke:{c:[46,50,56],lbl:'Tutun (kulrang)'},blue:{c:[16,44,104],lbl:'Ko‘k'},green:{c:[16,74,44],lbl:'Yashil'},bronze:{c:[96,62,24],lbl:'Bronza'},red:{c:[104,18,22],lbl:'Qizil'},purple:{c:[66,26,104],lbl:'Binafsha'},gold:{c:[132,104,30],lbl:'Oltin'},silver:{c:[132,140,150],lbl:'Kumush (oynasimon)'}};
+const LK_TLVL={light:{a:120,lbl:'Och (shaffof)'},soft:{a:160,lbl:'Sal qora'},mid:{a:190,lbl:'O‘rtacha'},dark:{a:220,lbl:'Qora (to‘q)'},xdark:{a:242,lbl:'Juda qora'}};
+function lkTintRGBA(opt){opt=opt||{};if(opt.tintCol||opt.tintLvl){const c=(LK_TCOL[opt.tintCol]||LK_TCOL.black).c,a=(LK_TLVL[opt.tintLvl]||LK_TLVL.dark).a;return[c[0],c[1],c[2],a];}
+  return(LK_TINT[opt.tint]||LK_TINT.dark).c.slice();}
+/* mavjud lyuk paneli shishasining rangi/qoraligi (geometriya, freymlar, kalit holatlar, ramka o'zgarmaydi) */
+function lyukRetint(bytes,rgba){
+  const ctx=dffCtx(bytes);let n=0,old=null;
+  for(const a of ctx.A){if(((a.frame&&a.frame.name)||'').toLowerCase()!==LK_PANEL)continue;
+    for(const m of new Set(geomMatChunks(ctx.G[a.geom])||[])){if(!m)continue;const st=child(m,T.STRUCT);if(!st||st.data.length<8||st.data[7]>=255)continue;   // ramka (shaffof emas) -- tegilmaydi
+      const d=st.data;old=[d[4],d[5],d[6],d[7]];const a2=Math.max(1,Math.min(254,rgba[3]|0));if(d[4]===rgba[0]&&d[5]===rgba[1]&&d[6]===rgba[2]&&d[7]===a2)continue;
+      const nd=new Uint8Array(d);nd[4]=rgba[0];nd[5]=rgba[1];nd[6]=rgba[2];nd[7]=a2;st.data=nd;n++;}}
+  if(!old)return{dff:bytes,changed:0,err:'lyuk paneli shishasi topilmadi'};
+  return{dff:n?serialize(ctx.roots):bytes,changed:n,old};
+}
 const LK_DEF={wF:0.76,lF:0.34,pos:0,mode:'slide',tint:'dark'};   // eniga (ko'ndalang) lyuk: eni uzunligidan katta
 const LK_GAP=0.004,LK_THICK=0.010,LK_FRITW=0.035,LK_CL=0.02,LK_DEPTH=0.13,LK_NC=6;
 /* tom balandligi: 3x3 katak medianasi (bitta katakli antenna / bo'rtiq hisobga olinmaydi) + ikki chiziqli oraliq; ma'lumot yo'q joyda -- null */
@@ -7682,7 +7698,7 @@ function lyukApply(bytes,opt){
   const dep=Math.max(0.03,Math.min(0.11,cut.depth+0.01)),RM=lkRimMesh(holeR,zf,PL.xo,PL.yo,dep);
   const gRim=lkGeom(RM.P,RM.N,RM.T2,[LK_RIM],fWorld(rimF),ver);
   // 3) panel: freymi teshik markazida tom ustida (o'qlar -- tom qiyaligi bo'yicha); kalit holatlar -- root ga nisbatan
-  const tint=(LK_TINT[opt.tint]||LK_TINT.dark).c,gPan=lkGeom(PM.P,PM.N,PM.T2,[LK_FRIT,tint],W0,ver);
+  const tint=lkTintRGBA(opt),gPan=lkGeom(PM.P,PM.N,PM.T2,[LK_FRIT,tint],W0,ver);
   const invP=TF.inv(Wp),loc=w=>TF.mul(w,invP);
   const L0=loc(W0),pf=anNewFrame(LK_PANEL,root,L0.r,L0.p,ver),kf=KS.keys.map((w,k)=>{const L=loc(w);return anNewFrame(LK_KEY(k),root,L.r,L.p,ver);});
   anCommit(ctx,null,[pf,...kf],[],[{f:rimF,g:gRim,fx:false},{f:pf,g:gPan,fx:false}]);
@@ -18079,11 +18095,13 @@ function tvScriptBuild(cfg){
     A.label('TV_VOPEN');
     lbuf(18,'TV_VON');wrm(18,'i',0,4);
     IF(0x0039,'27@ == 1',['l',27],['i',1]);JF('TV_VOX');
-    lbuf(18,'TV_TEX0');rdm(17,18,4);IF(0x8039,'not 17@ == 0',['l',17],['i',0]);JF('TV_VOX');
+    const tvMsg=s=>{const c=String(s).replace(/[^\x20-\x7E]/g,'?').slice(0,110);A.op(0x0ACD,'show_text_highpriority "'+c+'" time 7000',['s',c],['i',7000]);};   // p46
+    lbuf(18,'TV_TEX0');rdm(17,18,4);IF(0x8039,'not 17@ == 0',['l',17],['i',0]);JF('TV_VNT');
     lbuf(18,'TV_HDLL');rdm(15,18,4);IF(0x8039,'not 15@ == 0',['l',15],['i',0]);JF('TV_VDL');J('TV_VDY');
     A.label('TV_VDL');
     const dllP=['cleo\\itsh_tv\\itsh_tv_vid.dll','itsh_tv\\itsh_tv_vid.dll','itsh_tv_vid.dll'];
     dllP.forEach((dp,idx)=>{IF(0x0AA2,'15@ = load_library "'+dp+'"',['s',dp],['l',15]);JF('TV_VD'+idx);J('TV_VDOK');A.label('TV_VD'+idx);});
+    tvMsg('IT SHAKH TV: itsh_tv_vid.dll topilmadi - ZIP dagi itsh_tv papkasini butunlay CLEO ichiga qoying (CLEO\\itsh_tv\\)');
     J('TV_VOX');
     A.label('TV_VDOK');
     lbuf(18,'TV_HDLL');wrm(18,'l',15,4);
@@ -18098,15 +18116,19 @@ function tvScriptBuild(cfg){
     J('TV_VDY');
     A.label('TV_VERR');
     for(const lbl of ['TV_HDLL','TV_FOPEN','TV_FTICK','TV_FAUD','TV_FSTOP']){lbuf(18,lbl);wrm(18,'i',0,4);}
+    tvMsg('IT SHAKH TV: itsh_tv_vid.dll eski yoki buzilgan - shu ZIP dagi yangisini CLEO\\itsh_tv ga qoying');
     J('TV_VOX');
     A.label('TV_VDY');
     lbuf(18,'TV_TEX0');rdm(17,18,4);IF(0x8039,'not 17@ == 0',['l',17],['i',0]);JF('TV_VOX');
     lbuf(18,'TV_FOPEN');rdm(16,18,4);IF(0x8039,'not 16@ == 0',['l',16],['i',0]);JF('TV_VOX');
     lbuf(18,'TV_VSTR');
     A.op(0x0AA7,'call_function 16@ num_params 2 pop 2 tex 17@ file 18@ store_to 19@  // TvOpen',['l',16],['i',2],['i',2],['l',17],['l',18],['l',19],['e',0]);
-    IF(0x0039,'19@ == 1',['l',19],['i',1]);JF('TV_VOX');
+    IF(0x0039,'19@ == 1',['l',19],['i',1]);JF('TV_VOF');
     lbuf(18,'TV_VON');wrm(18,'i',1,4);
     if(!MP3)GS('TV_VAUD0');
+    J('TV_VOX');
+    A.label('TV_VOF');tvMsg('IT SHAKH TV: video ochilmadi - CLEO\\itsh_tv\\'+vFile+' bormi? (MP4 H.264 bolishi kerak)');J('TV_VOX');
+    A.label('TV_VNT');tvMsg('IT SHAKH TV: monitor teksturasi topilmadi - shu ZIP dagi yangi DFF va TXD ni ham qoying');
     A.label('TV_VOX');RET();
     A.label('TV_VAUD');MOV(19,5);J('TV_VAUD_GO');
     A.label('TV_VAUD0');SET(19,0);
@@ -20080,7 +20102,7 @@ function npRenameTex(bytes,ren){if(!ren||!ren.size)return bytes;const roots=pars
   const walk=c=>{if(c.type===T.TEXTURE&&c.children){const s=c.children.find(k=>k.type===T.STRING);if(s&&s.data){const nm=String.fromCharCode(...s.data).replace(/\0.*$/,'').toLowerCase();if(ren.has(nm)){s.data=strChunk(ren.get(nm),s.ver).data;n++;}}}if(c.children)c.children.forEach(walk);};
   roots.forEach(walk);return n?serialize(roots):bytes;}
 
-root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,doorHingeFix,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldLiveTex,goldLiveSolve,goldSadxMask,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdStrip,hdBuild,hdDescribe,HD_PRESETS,HD_F,HD_DEF,HD_DRIVE,HD_ABS,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,wnScan,wnApply,WN_MODES,tyreShapeApply,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply,kpScan,kpBuild,kpApply,kpInfo,kpStrip,kpSplitBoot,kpFit,kpDims,kpSvg,kpScriptBuild,kpEnvelope,kpWav,kpGroove,kpTex,KP_CATS,KP_CATALOG,KP_LAYOUTS,KP_THEMES,KP_AUD,tvBuild,tvApply,tvInfo,tvStrip,tvSvg,tvScriptBuild,tvDefaultVisual,tvGrid,TV_CATS,TV_CATALOG,TV_LAYOUTS,TV_THEMES,RA_CATS,RA_PLACES,RA_SIDES,RA_MATS,RA_LEDS,RA_CATALOG,raScan,raBuild,raApply,raSvg,DV_CATS,DV_ZONES,DV_SYMS,DV_MATS,DV_LEDS,DV_CATALOG,dvScan,dvResolvePts,dvBuild,dvApply,dvSvg,DR_DOORS,DR_ALL_DEF,DR_PC_PRESETS,DR_KEY_OPTS,DR_AND_OPTS,DR_SPEEDS,doorScriptBuild,DN_PACKS,DN_MODES,DN_WHO,DN_BEATS,DN_FACE_OPTS,DN_PC_PRESETS,DN_KEY_OPTS,DN_AND_OPTS,DN_MOVES,danceScriptBuild,BL_SOURCES,BL_TRIGGERS,BL_PATS,BL_BPMS,BL_COLORS,BL_PC_PRESETS,blGroove,beatLightsScriptBuild,CAM_PRESETS,CAM_PC_KEYS,CAM_AND_OPTS,CAM_PC_PRESETS,CAM_FREEZE_MODES,CAM_KEY_OPTS,camScriptBuild,geoRead,geoWrite,geoSubset,geoAppend,geoXform,deComps,deSig,deMatch,dePieceApply,npScan,npModel,npAxes,plateApply,npDefault,npRenameTex,NP_NUM};
+root.DFF={T,parseChunks,serialize,parseDff,decodeGeometry,buildGeometry,build2dfx,buildClump,buildCol3,addDecalAtomic,removeAtomics,editDoors,doorHingeFix,scanDoors,doorStyleParams,doorRearY,doorDropBad,DOOR_NEW,DOOR_KINDS,frontEdgeAxis,topEdgeAxis,rwVersion,BW,sizeOf,child,childs,liveryScan,liveryBounds,applyLivery,LIV_FX,decalGroups,dropGroups,applyLogos,LOGO_PLACES,limoScan,applyLimo,strobeScan,strobeBuild,strobeAt,strobePools,strobeCore,strobeHalo,strobeLampPt,strobeLampSplit,strobeLampSplitScan,STROBE_NONAUTO,STROBE_MAXCOR,STROBE_DUAL_ORDER,STROBE_HALO,STROBE_CORE,STROBE_PAT,STROBE_COL,STROBE_GROUPS,SA_VEH_IDS,lampRecolor,lampClassify,lampRetexDff,LAMP_SKIP,lampFixScan,lampFixApply,LF_ROLES,LF_CODES,LF_ATLAS,LF_IVF,neonScan,neonElems,neonTimeline,neonAt,neonCull,neonVisible,neonLightK,neonBuild,neonStripApply,neonHex,NEON_COLS,NEON_MODES,NEON_STRIP_COL,NEON_LIM,NEON_POOL_I,NEON_CULL,animScan,animApply,animBuild,animHasFrames,anWiperAt,anAngle,AN_WIPE,AN_KEYS,AN_FN,AND_SYM,AND_OFF,TOUCH_ZONES,WIDGET_CTL,HORN_WIDGET,cqApply,cqBuild,cqScan,cqFrontCount,cqTexture,cqRainbow,CQ_MARK,CQ_KINDS,CQ_TURN,CQ_TURN_RGB,CQ_GLOW_SPEC,CQ_GLOW_BITS,lampBlock,LF_TURN_KEY,exBuild,EX_FX,EX_FREQ,wheelScan,wheelTarget,wheelApply,wheelSplitApply,whNormWheelDummies,whIsStub,wheelStripShine,wheelTexPlan,txdRawList,txdPutRaw,WH_FAMS,WH_COLS,WH_COL_IDS,WH_SW,WH_CAL,WH_LED_STYLES,WH_LED_COLS,WH_PROFS,WH_TEXT_COLS,WH_TEXT_MODES,WH_CAT,whPreset,whResolve,whBuild,whSvg,whBrakeScriptBuild,GOLD_STYLES,GOLD_SHINES,goldTex,goldEnvTex,goldBakeTex,goldLiveTex,goldLiveSolve,goldSadxMask,goldThumb,goldApply,vinylRegions,_t:{dffCtx,anCommit,anNewFrame,fWorld,TF,decodeGeometry},lyukScan,lyukApply,lyukBuild,lyukMeta,lyukHas,mlScan,mlApply,mlRead,mlPlanAll,mlK,ML_COLS,ML_KINDS,ML_GUARD_INT,mlTriBox,SB_NK,splScan,splBuild,splApply,splPreset,splSvg,splCarbonTex,splForgedTex,SPL_FAMS,SPL_CAT,SPL_N,SPL_MATS,SPL_MAT_IDS,sbScan,sbApply,sbTexAvg,SB_BUFSZ,SB_HDR,SB_ES,SB_GOFF,sbClass,SB_MARK,SB_MARK_INT,SB_COL,SB_MAX,sbMarkOf,hdScan,hdPlan,hdApply,hdStrip,hdBuild,hdDescribe,HD_PRESETS,HD_F,HD_DEF,HD_DRIVE,HD_ABS,HD_OFF,HD_PH,HD_CP,HD_MARK,lyukPoseRel,LK_TINT,LK_SPEED,LK_PANEL,LK_K,LK_TCOL,LK_TLVL,lkTintRGBA,lyukRetint,wnScan,wnApply,WN_MODES,tyreShapeApply,geomMatChunks,wnKeepMats,wtApply,wtRaster,wtBox,wtTex,wtMesh,wtSideMap,wtSideAt,WT_FONTS,WT_DIRS,WT_Q,antScan,antBuild,antApply,antScriptBuild,antSvg,antFlagTex,ANT_PLACES,ANT_SIDES,ANT_FITS,ANT_FAMS,ANT_FLAGS,nyScan,nyBuild,nyApply,nySvg,NY_CATS,NY_TOYS,NY_PLACES,flwScan,flwBuild,flwApply,flwSvg,FLW_CATS,FLW_CATALOG,FLW_PLACES,escortScriptBuild,ESCORT_CARS,ESCORT_GUARDS,ESCORT_GUNS,ESCORT_HELIS,ESCORT_JETS,enemyArmyScriptBuild,ARMY_LEVELS,ARMY_GUNS,azScan,azApply,azScriptBuild,azSvg,AZ_PRESETS,AZ_PFX,HL_CATS,HL_STYLES,hlScan,hlApply,kpScan,kpBuild,kpApply,kpInfo,kpStrip,kpSplitBoot,kpFit,kpDims,kpSvg,kpScriptBuild,kpEnvelope,kpWav,kpGroove,kpTex,KP_CATS,KP_CATALOG,KP_LAYOUTS,KP_THEMES,KP_AUD,tvBuild,tvApply,tvInfo,tvStrip,tvSvg,tvScriptBuild,tvDefaultVisual,tvGrid,TV_CATS,TV_CATALOG,TV_LAYOUTS,TV_THEMES,RA_CATS,RA_PLACES,RA_SIDES,RA_MATS,RA_LEDS,RA_CATALOG,raScan,raBuild,raApply,raSvg,DV_CATS,DV_ZONES,DV_SYMS,DV_MATS,DV_LEDS,DV_CATALOG,dvScan,dvResolvePts,dvBuild,dvApply,dvSvg,DR_DOORS,DR_ALL_DEF,DR_PC_PRESETS,DR_KEY_OPTS,DR_AND_OPTS,DR_SPEEDS,doorScriptBuild,DN_PACKS,DN_MODES,DN_WHO,DN_BEATS,DN_FACE_OPTS,DN_PC_PRESETS,DN_KEY_OPTS,DN_AND_OPTS,DN_MOVES,danceScriptBuild,BL_SOURCES,BL_TRIGGERS,BL_PATS,BL_BPMS,BL_COLORS,BL_PC_PRESETS,blGroove,beatLightsScriptBuild,CAM_PRESETS,CAM_PC_KEYS,CAM_AND_OPTS,CAM_PC_PRESETS,CAM_FREEZE_MODES,CAM_KEY_OPTS,camScriptBuild,geoRead,geoWrite,geoSubset,geoAppend,geoXform,deComps,deSig,deMatch,dePieceApply,npScan,npModel,npAxes,plateApply,npDefault,npRenameTex,NP_NUM};
 })(GV);
 /* ---- extension: DFF materials with textures list helper, RW 3.6 version constants ---- */
 (function(G){
@@ -23033,9 +23055,22 @@ function lightTarget(role,side,front){ // -> GTA 5 chiroq suyagi nomi (ID shu no
     case'indf':case'indm':return'indicator_'+side+'f';case'indr':return'indicator_'+side+'r';default:return'indicator_'+side+(front?'f':'r');}
 }
 const eqc=(c,r)=>c[0]===r[0]&&c[1]===r[1]&&c[2]===r[2];
+/* p45: SA tahrir «tilla» materiali (diffuz itsh_gold_*, itsh_*_lv/_lvm, itsh_*envb yoki MatFX env itsh_*env) -> uslub + GTA 5 palitra rangi */
+const GOLD5_ENV={goldenv:'gold24',liqgoldenv:'liquid',royalenv:'royal',rosegoldenv:'rose',champenv:'champ',chamenv:'chameleon',stealthenv:'stealth'};
+const GOLD5_TINT={gold24:[255,255,255],liquid:[255,255,255],royal:[255,228,200],rose:[255,192,178],champ:[255,244,222],chameleon:[255,255,255],stealth:[150,128,104],
+  brushed:[255,255,255],flake:[255,255,255],carbon:[255,255,255],honey:[255,255,255],damask:[255,255,255]};
+function gold5Of(m){
+  const t=String(m.tex||'').toLowerCase(),e=String(m.envTex||'').toLowerCase();let id=null,pat=false,x;
+  if((x=/^itsh_gold_([a-z0-9]+)$/.exec(t))&&GOLD5_TINT[x[1]]){id=x[1];pat=true;}
+  if(!id&&(x=/^itsh_([a-z0-9]+)_lvm?$/.exec(t))&&GOLD5_TINT[x[1]])id=x[1];
+  if(!id&&(x=/^itsh_([a-z]+env)b$/.exec(t))&&GOLD5_ENV[x[1]])id=GOLD5_ENV[x[1]];
+  if(!id&&(x=/^itsh_([a-z]+env)$/.exec(e))&&GOLD5_ENV[x[1]])id=GOLD5_ENV[x[1]];
+  return id?{id,pat,idx:id==='brushed'?159:158,tint:GOLD5_TINT[id]}:null;
+}
 function matKind(m,isWheel){
   const c=m.color||[255,255,255,255];
   if(isWheel)return{kind:'tire'};
+  {const g5=gold5Of(m);if(g5)return{kind:'gold',gold:g5};}
   for(const[rgb,role,side]of LIGHT_ROLE)if(eqc(c,rgb))return{kind:'light',role,side};
   // SA burilish chiroqlari plagini: chiroq oynasi teksturasi nomi leftflash / rightflash (rang kodi yo'q)
   if(m.textured&&/^(left|right)flash$/i.test(m.tex||''))return{kind:'light',role:'turn',side:/^left/i.test(m.tex)?'l':'r',byName:true};
@@ -23499,7 +23534,9 @@ async function convert(opt){
     try{const t=getTex(k);if(t&&t.rgba){const px=t.rgba,st=Math.max(1,Math.floor(px.length/4/65536))*4;let c=0,d=0;
       for(let i=0;i<px.length;i+=st){if(px[i+3]<128)continue;c++;if(0.299*px[i]+0.587*px[i+1]+0.114*px[i+2]<50)d++;}r=c>0&&d>=0.25*c;}}catch(e){r=false;}
     darkCache.set(k,r);return r;};
-  const shKind=g=>g.kind==='mirror'?(PS.mesh?'mesh':'spec'):g.kind==='dash'?(PS.dash?'dash':'spec'):(g.kind==='spec'&&g.tex&&g.gloss&&PS.mesh&&!texDark(g.tex))?'mesh':g.kind;
+  const HMDC=SHN('matdiffusecolor'),G5OK=!!(PS.paint&&/^vehicle_paint/.test(PS.paint.name||'')&&PS.paint.types&&(()=>{for(let k=0;k<PS.paint.cnt;k++)if(PS.paint.types[k]!==0&&rb.u32(PS.paint.pp+PS.paint.psz+k*4)===HMDC)return true;return false;})());
+  let gold5N=0,gold5Idx=0;
+  const shKind=g=>g.kind==='gold'?'paint':g.kind==='mirror'?(PS.mesh?'mesh':'spec'):g.kind==='dash'?(PS.dash?'dash':'spec'):(g.kind==='spec'&&g.tex&&g.gloss&&PS.mesh&&!texDark(g.tex))?'mesh':g.kind;
   // Asosiy va g'ildirak uchun vertex formati (sintetik vehicle_decal S650 dagidek 0x405f/0x4059 ishlatadi)
   const declFor=(key,g)=>{
     const k=shKind(g);
@@ -23659,14 +23696,15 @@ async function convert(opt){
           // chiroq o'z SA detalida (suyagida) qoladi -- boshqa detallar bilan bitta chiroq suyagiga yig'ilmaydi.
           // Yonishi vertex alfa ID bilan (lid), yorug'lik manbasi -- chiroq suyagi joyida (lightPts dan)
           }
-        const tint=(kind==='paint'||kind==='light'||kind==='mirror')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
+        if(kind==='gold'&&!G5OK)kind='spec';   // p45: donorda bo'yoq shaderi yo'q -- avvalgidek
+        const tint=(kind==='paint'||kind==='light'||kind==='mirror'||kind==='gold')?null:(bunkerGlass?[18,22,26]:tintOf(mc));
         // Teksturali kuzov qoplamasi (livery, mcls_tex) va to'q plastiklar haqiqiy xrom emas — 235 spec qora rangni ko'zgu-kulrang qilib qo'yadi
         const shiny=kind==='mirror'||kind==='spec'&&(/chrom|hrom|krom|mirror|zerkal|alloy|nickel/i.test(tex)||(!tex&&!!mt.fx&&Math.min(mc[0],mc[1],mc[2])>=110));
         const gloss=kind==='spec'&&!!mt.fx;
         const wFx=isWheel&&!!mt.fx;
         const alRaw=kind==='glass'?(bunkerGlass?100:(mc[3]!=null?mc[3]:255)):255;   // qora (bunker) oyna -- ochroq tonirovka (orqa oyna qorayib ketmasin)
         const key=(isWheel?'W':'M')+'|'+bone+'|'+kind+'|'+tex+'|'+(tint?tint.join(','):'')+(shiny?'|S':gloss?'|G':'')+(wFx?'|F':'')+(kind==='glass'?'|A'+alRaw:'')+(kind==='light'?'|L'+lid+'|'+role+'|E'+emiss:'')+(useU2?'|U2':'');
-        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,gloss,wFx,alpha:alRaw,lid,role,emiss,uv2:useU2});
+        const gr=getG(key,{wheel:isWheel,bone,kind,tex,tint,shiny,gloss,wFx,alpha:alRaw,lid,role,emiss,uv2:useU2,gold:kind==='gold'?mk2.gold:null});
         let rm=remap.get(key);if(!rm){rm=new Int32Array(nV).fill(-1);remap.set(key,rm);}
         mi_={gr,rm,bone,light:mk?slot:null,lid};matInfo.set(mkey,mi_);}
       const gr=mi_.gr,rm=mi_.rm,bone=mi_.bone;
@@ -23712,6 +23750,9 @@ async function convert(opt){
       const bs=[...new Set(SA.meshes.filter(m=>(m.name||'').toLowerCase()===PN&&partNameMap.has(m)).map(m=>partNameMap.get(m)))].filter(n=>n&&n!=='chassis'&&!D.byName[n]);
       if(pf&&pf.par&&bs.length)LK={meta,pf,bones:new Set(bs)};else rep.warn.push('Lyuk: panel alohida qism sifatida topilmadi — GTA 5 da ochilmaydi');}}
   catch(e){LK=null;rep.warn.push('Lyuk: '+(e&&e.message||e));}
+  // p44: lyuk shishasi suyaklari -- tonirovkasi SA tahrirda tanlangandek (oddiy oynalar kabi 155 bilan cheklanmaydi)
+  const LKG=new Set(SA.meshes.filter(m=>(m.name||'').toLowerCase()===G.DFF.LK_PANEL&&partNameMap.has(m)).map(m=>partNameMap.get(m)));
+  const lkGlassOut=a=>Math.min(245,Math.max(90,Math.round(a)));
   // g'ildirak (wheel_lf suyagi fazosida): dummy markazidan, o'ng tomondagi bo'lsa 180° burib chap qilamiz
   // p36: razval (SA tahrir «Azerbayjan stance») va g'ildirak neoni
   const P36W=p36Wheels(SA),P36N=wheelCand.some(m=>(m.g.materials||[]).some(mt=>mt&&mt.textured&&/^itwh_l[rdbt]_/i.test(mt.tex||'')));
@@ -24002,8 +24043,14 @@ async function convert(opt){
   const W_=()=>addT('itv_white',solidTex([255,255,255]),20),SPEC=()=>addT('itv_spec',solidTex([96,96,96]),23),NRM=()=>addT('itv_nrm',solidTex([128,128,255]),22),BLK=()=>addT('itv_black',solidTex([0,0,0]),20);
   const missing=new Set();
   const texFor=(gr)=>{
+    if(gr.kind==='gold'){const g5=gr.gold||{tint:[255,255,255]},tn=g5.tint;gold5N++;gold5Idx=gold5Idx||g5.idx;if(g5.idx===158)gold5Idx=158;
+      if(g5.pat&&gr.tex){const t=getTex(gr.tex);if(t&&t.rgba&&t.w&&t.h){const nm=('itv_g5_'+gr.tex).slice(0,60);
+        if(!tex.has(nm)){const px=t.rgba,o=new Uint8Array(px.length);let mx=1;for(let i=0;i<px.length;i+=4){const l=0.3*px[i]+0.59*px[i+1]+0.11*px[i+2];if(l>mx)mx=l;}
+          for(let i=0;i<px.length;i+=4){const v=0.45+0.55*(0.3*px[i]+0.59*px[i+1]+0.11*px[i+2])/mx;o[i]=Math.round(tn[0]*v);o[i+1]=Math.round(tn[1]*v);o[i+2]=Math.round(tn[2]*v);o[i+3]=255;}
+          tex.set(nm,texEncode({w:t.w,h:t.h,rgba:o},20));}return nm;}}
+      return addT('itv_g5_'+tn.map(hex2).join(''),solidTex(tn),20);}
     if(gr.kind==='mirror')return addT('itv_mirror',solidTex([26,28,31]),20);
-    const glA=gr.kind==='glass'?glassAlphaOut(gr.alpha):255;
+    const glA=gr.kind==='glass'?(LKG.has(gr.bone)?lkGlassOut(gr.alpha):glassAlphaOut(gr.alpha)):255;
     if(gr.tex){const t=getTex(gr.tex);
       if(t&&t.rgba){if(!gr.tint&&glA>=255)return addT(gr.tex,t,20);
         const nm=(gr.tex+(gr.tint?'_t'+gr.tint.map(hex2).join(''):'')+(glA<255?'_a'+hex2(glA):'')).slice(0,60);if(!tex.has(nm)){const px=new Uint8Array(t.rgba);for(let i=0;i<px.length;i+=4){if(gr.tint){px[i]=px[i]*gr.tint[0]/255;px[i+1]=px[i+1]*gr.tint[1]/255;px[i+2]=px[i+2]*gr.tint[2]/255;}if(glA<255)px[i+3]=Math.round(px[i+3]*glA/255);}addT(nm,{w:t.w,h:t.h,rgba:px},20);}return nm;}
@@ -24044,7 +24091,7 @@ async function convert(opt){
       if(gr.kind==='glass')return solidN([165,165,165],23);
       if(gr.shiny)return solidN([235,235,235],23);
       if(av)return solidN(av,23);
-      if(gr.kind==='paint'||gr.kind==='light')return solidN([255,255,255],23);
+      if(gr.kind==='paint'||gr.kind==='light'||gr.kind==='gold')return solidN([255,255,255],23);
       if(gr.kind==='spec'&&!gr.gloss)return solidN([56,56,56],23);
       return SPEC();}
     if(av)return solidN(av,20);
@@ -24078,6 +24125,7 @@ async function convert(opt){
         else nm=auxTex(gr,h,oldName);
         rb.wp(o,nm?texRef(nm):0);
       }
+      if(gr.kind==='gold')for(let k=0;k<src.cnt;k++)if(src.types[k]!==0&&rb.u32(src.pp+src.psz+k*4)===HMDC){const np=rb.ptr(pp+k*16+8);if(np){rb.wf(np,2);rb.wf(np+4,4);rb.wf(np+8,4);rb.wf(np+12,0);}}   // p45: g'ildirak rangi qatlami
     }
     const idx=SH.length;SH.push(s);shKey.set(key,idx);return idx;
   }
@@ -24280,9 +24328,11 @@ async function convert(opt){
   const stat={meshes:mg.length,verts:mg.reduce((s,q)=>s+q.vc,0),tris:mg.reduce((s,q)=>s+q.ic/3,0),shaders:SH.length,textures:texList.length,used:heap.used,free:heap.total,
     wheelTris:wheelGr.reduce((s,g)=>s+g.nt,0),srcVerts:SA.meshes.reduce((s,m)=>s+m.g.nV,0),gfxPages:GP?GP.pages.length:0,steer:!!steer,collision:{fitted:wrapStat.n,total:wrapStat.t},wheelPos:Object.fromEntries(['wheel_lf','wheel_rf','wheel_lr','wheel_rr'].map(n=>[n,D.byName[n]?NW[D.byName[n].i]:null])),parts:Object.keys(partBB).sort(),lights:Object.keys(lightPts).filter(k=>lightPts[k].n).sort(),lightIds:Object.fromEntries(Object.entries(lightUse).map(([k,v])=>[k,v])),tailAs,wheelR,wheelHW,S,wheelGeoms:wBB?1:0,camber:(()=>{const av=L=>{const a=L.map(n=>P36W[n]).filter(Boolean);return a.length?a.reduce((s,x)=>s+x.cam,0)/a.length*180/Math.PI:0;},f=av(['wheel_lf','wheel_rf']),r=av(['wheel_lr','wheel_rr']);return(Math.abs(f)>=0.05||Math.abs(r)>=0.05)?{front:+f.toFixed(2),rear:+r.toFixed(2)}:null;})(),doorsUp:Object.keys(P36D)};
   if(stat.camber)rep.info.push('Razval (camber): old '+stat.camber.front+'°, orqa '+stat.camber.rear+'° — g‘ildirak modeli razvalsiz (o‘z o‘qida tebranmasdan aylanadi), razvalni GTA 5 o‘zi beradi: Add-On (dlc.rpf) ichidagi handling.meta (fCamberFront '+(stat.camber.front*Math.PI/180).toFixed(3)+' / fCamberRear '+(stat.camber.rear*Math.PI/180).toFixed(3)+', radian). «felon o‘rniga» ZIP usulida g‘ildiraklar tik turadi.');
+  const gold5=gold5N?{idx:gold5Idx||158,n:gold5N}:null;
+  if(gold5)rep.info.push('Tilla (gold): '+gold5N+' ta material GTA 5 da haqiqiy metall tilla bo‘ladi — bo‘yoq shaderi, g‘ildirak rangi qatlamida; Add-On da g‘ildirak rangi = '+gold5.idx+' ('+(gold5.idx===159?'Brushed Gold':'Pure Gold')+'). O‘yinda g‘ildirak rangini o‘zgartirsangiz, tilla qismlar ham o‘zgaradi.');
   rep.info.push('Geometriya: '+stat.meshes+' bo‘lak, '+stat.verts+' vertex, '+stat.tris+' uchburchak; '+SH.length+' shader; '+texList.length+' tekstura');
   if(SA.skipped.length)rep.info.push('Tashlab ketildi: '+SA.skipped.slice(0,10).join(', ')+(SA.skipped.length>10?'…':''));
-  return{yft,ytd:ytd.bytes,report:rep,stat,lyuk,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
+  return{yft,ytd:ytd.bytes,report:rep,stat,lyuk,gold5,data,sysSize:sysSize2,gfxSize:gfxSize2,flags:[sf,gf2],ver,missing:[...missing],_free:heap.free.map(r=>r.slice()),_free0:heap.free0,_cuts:heap.cuts,_allocs:heap.log||[]};
   }catch(e){if(e&&e._heapFull&&!useGfx&&(opt._retry||0)<3)return convert(Object.assign({},opt,{scan:SA,_extraSys:(opt._extraSys||0)+Math.max(1<<20,e.need||0),_retry:(opt._retry||0)+1}));throw e;}
 }
 /* ---------- p36: SA tahrir «Azerbayjan stance» razvali, yuqoriga ochiladigan eshiklar, g'ildirak neoni ----------
@@ -25294,6 +25344,10 @@ async function buildAddon(o){
     vehKids.push({name:dict+'.ycd',data:Y.bytes,res:true});
     X.vehicles=xmlSetTag(xmlSetTag(X.vehicles,'animConvRoofDictName',dict),'animConvRoofName',clip);
     lyuk={dict,clip,file:dict+'.ycd',dur:o.lyuk.dur,frames:o.lyuk.N,bones:o.lyuk.bones.map(b=>b.name)};}
+  // p45: tilla -- g'ildirak rangi qatlami (har rang to'plamidagi 4-son) = Pure Gold / Brushed Gold
+  let gold5=null;
+  if(o.gold5&&(o.gold5.idx===158||o.gold5.idx===159)){let n=0;X.carvariations=X.carvariations.replace(/(<indices content="char_array">\s*)(\d+)(\s+)(\d+)(\s+)(\d+)(\s+)(\d+)/g,(m,a,p1,s1,p2,s2,p3,s3)=>{n++;return a+p1+s1+p2+s2+p3+s3+o.gold5.idx;});
+    gold5={idx:o.gold5.idx,sets:n};}
   const veh=await buildRpf({dir:true,kids:vehKids},o.rpfOpt);
 
   const dataKids=[f('vehicles.meta',X.vehicles),f('carvariations.meta',X.carvariations)];
@@ -25305,7 +25359,7 @@ async function buildAddon(o){
 
   const files=['content.xml','setup2.xml',...dataKids.map(k=>'common/data/'+k.name),'x64/vehicles.rpf'];
   const vehFiles=vehKids.map(k=>k.name);
-  return{rpf,name,gameName,baseModel:(o.baseModel||'').toLowerCase(),dlclist:'<Item>dlcpacks:/'+name+'/</Item>',xml:X,lyuk,files,vehFiles,hasHiYft:!!(o.yftHi&&o.yftHi!==o.yft),hasHiYtd:!!o.ytdHi,hasCustomMeta:!!(o.vehiclesMeta||o.carvarMeta||o.handlingMeta||o.carcolsMeta),vanilla:V_NAMES.has(name)};
+  return{rpf,name,gameName,baseModel:(o.baseModel||'').toLowerCase(),dlclist:'<Item>dlcpacks:/'+name+'/</Item>',xml:X,lyuk,gold5,files,vehFiles,hasHiYft:!!(o.yftHi&&o.yftHi!==o.yft),hasHiYtd:!!o.ytdHi,hasCustomMeta:!!(o.vehiclesMeta||o.carvarMeta||o.handlingMeta||o.carcolsMeta),vanilla:V_NAMES.has(name)};
 }
 /* dlclist.xml ga addon qatorini qo'shish: foydalanuvchining o'z fayli (OpenIV dan eksport) -> </Paths> dan oldin
  * <Item>dlcpacks:/nom/</Item>. Kodlash (BOM, UTF-8/UTF-16), qator oxiri va chekinish saqlanadi; takror qo'shilmaydi. */
@@ -26423,6 +26477,9 @@ async function editPipeline(why){
         info.push('Lyuk: tomda '+Math.round(R.w*100)+' × '+Math.round(R.l*100)+' sm teshik ('+R.cutTris.toLocaleString()+' uchburchak kesildi: '+R.parts.map(x=>x.name).join(', ')+'), devor '+Math.round(R.depth*100)+' sm («'+R.rimFrame+'» ga), oyna paneli — «itlk_panel» freymi; '+(R.mode==='tilt'?'orqa cheti '+R.phi.toFixed(1)+'° ko‘tariladi':'panel '+Math.round(R.lift*100)+' sm ko‘tarilib '+Math.round(R.D*100)+' sm orqaga suriladi (yo‘l davomida tomdan ≥ 2 sm yuqorida)')+'. Skriptni «🌤 Lyuk» bo‘limidan oling.');
         if(R.shrunk)warn.push('Lyuk: teshik eshik/kapot kabi harakatlanadigan qismga tegmasligi uchun kichraytirildi.');}}
     else{try{if(G.DFF.lyukHas(dff))lyukMeta=G.DFF.lyukMeta(dff);}catch(e){}}
+    if(S.lyuk&&S.lyuk.retint&&S.lyuk.retint===it.file&&!lyukRep){try{if(G.DFF.lyukHas(dff)){const rr=G.DFF.lyukRetint(dff,G.DFF.lkTintRGBA(lyukOpt()));   // p44
+        if(rr.err)warn.push('Lyuk tonirovkasi: '+rr.err);else{if(rr.changed){dff=rr.dff;changed=true;}const o=G.DFF.LK_TCOL[S.lyuk.tintCol],l=G.DFF.LK_TLVL[S.lyuk.tintLvl];
+          info.push('Lyuk tonirovkasi: '+(o?o.lbl:'')+', '+(l?l.lbl.toLowerCase():'')+' — faqat oyna rangi o‘zgardi (teshik, panel va ochilish harakati o‘sha-o‘sha).');}}}catch(e){warn.push('Lyuk tonirovkasi: '+e.message);}}
     // handling (Haqiqiy GTA 4 fizikasi): ithd_0..ithd_7 freymlari (24 son) -- geometriyaga tegmaydi
     let hdVals=null;
     if(S.hd&&S.hd.on&&S.hd.scope==='dff'){const hr=G.DFF.hdApply(dff,hdOpt());
@@ -32198,11 +32255,21 @@ function paneGirlTex(p,it,inTexTab){
 }
 
 /* ---------- SA tahrir: LYUK (tom oynasi) -- tomda teshik + ochiladigan oyna paneli (DFF) + CLEO skript (kompyuter / telefon) ---------- */
-S.lyuk={on:false,mode:'slide',wF:0.76,lF:0.34,pos:0,tint:'dark',key:'85',ctl:'hdbl',zone:'4',hold:500,speed:'mid',modelMode:'any',modelId:'',preview:false,scan:null,scanFor:null};
+S.lyuk={on:false,mode:'slide',wF:0.76,lF:0.34,pos:0,tint:'dark',tintCol:'black',tintLvl:'dark',retint:null,key:'85',ctl:'hdbl',zone:'4',hold:500,speed:'mid',modelMode:'any',modelId:'',preview:false,scan:null,scanFor:null};
 CTL_WHO.lk=[()=>S.lyuk,'ctl','lyuk'];
 function lyukSrc(it){return typeof animSrc==='function'?animSrc(it):it.raw;}
 function lyukScanOf(it){const b=lyukSrc(it),M=S.lyuk;if(M.scan&&M.scanFor===b)return M.scan;let sc=null;try{sc=G.DFF.lyukScan(b);}catch(e){sc={err:e.message};}M.scan=sc;M.scanFor=b;return sc;}
-function lyukOpt(){const M=S.lyuk;return{mode:M.mode,wF:M.wF,lF:M.lF,pos:M.pos,tint:M.tint};}
+function lyukOpt(){const M=S.lyuk;return{mode:M.mode,wF:M.wF,lF:M.lF,pos:M.pos,tint:M.tint,tintCol:M.tintCol||'black',tintLvl:M.tintLvl||'dark'};}
+/* p44: tonirovka tanlovi -- rang namunalari + qoraligi */
+function lyukTintCtl(M,onChange){
+  const wrap=el('div',{style:'display:flex;flex-direction:column;gap:6px;flex:1;min-width:0'}),sw=el('div',{id:'lkTintCols',style:'display:flex;flex-wrap:wrap;gap:5px'});
+  for(const[k,o]of Object.entries(G.DFF.LK_TCOL))sw.appendChild(el('button',{type:'button',class:'btn sm'+((M.tintCol||'black')===k?' pri':''),'data-col':k,title:o.lbl,style:'display:flex;align-items:center;gap:6px;padding:3px 8px',
+    onclick:()=>{M.tintCol=k;onChange();}},[el('span',{style:'width:16px;height:16px;border-radius:4px;border:1px solid rgba(255,255,255,.35);background:rgb('+o.c.join(',')+')'}),o.lbl]));
+  const lv=el('select',{id:'lkTintLvl'},Object.entries(G.DFF.LK_TLVL).map(([k,o])=>el('option',{value:k,text:o.lbl+' · '+Math.round(o.a/2.55)+'%',selected:(M.tintLvl||'dark')===k})));
+  lv.addEventListener('change',()=>{M.tintLvl=lv.value;onChange();});
+  const c=G.DFF.lkTintRGBA({tintCol:M.tintCol,tintLvl:M.tintLvl}),pv=el('span',{id:'lkTintPrev',title:'Namuna (oq fonda)',style:'width:46px;height:22px;border-radius:5px;border:1px solid rgba(255,255,255,.35);background:linear-gradient(rgba('+c[0]+','+c[1]+','+c[2]+','+(c[3]/255).toFixed(2)+'),rgba('+c[0]+','+c[1]+','+c[2]+','+(c[3]/255).toFixed(2)+')),#fff'});
+  wrap.appendChild(sw);wrap.appendChild(el('div',{style:'display:flex;gap:8px;align-items:center'},[lv,pv]));return wrap;}
+let lkRT=0;function lyukRetintSoon(it){clearTimeout(lkRT);lkRT=setTimeout(async()=>{S.lyuk.retint=it.file;await editPipeline('lyuk');renderPane();},250);}
 function lyukModel(it){const M=S.lyuk;if(M.modelMode==='any')return null;if(M.modelMode==='id'){const v=parseInt(M.modelId,10);return v>=400&&v<=65535?v:null;}return strobeGuessId(it);}
 function lyukCfg(it){const M=S.lyuk;if(isAnd())return{plat:'android',model:lyukModel(it),ctl:M.ctl||'hdbl',zone:+M.zone||4,hold:+M.hold||500,speed:M.speed};
   return{model:lyukModel(it),key:+M.key||85,speed:M.speed};}
@@ -32231,6 +32298,10 @@ function paneLyuk(p,it){
   const meta=lyukMetaOf(it);
   if(sc.err&&!sc.has){p.appendChild(el('div',{class:'note',id:'lkErr',style:'color:#fb7185',text:'Bu mashinaga lyuk qo‘yib bo‘lmaydi: '+sc.err}));if(!meta)return;}
   if(sc.has)p.appendChild(el('div',{class:'note',id:'lkHas',style:'color:#fbbf24',html:'Bu DFF da lyuk <b>allaqachon bor</b> (avval shu bo‘limda qo‘yilgan) — qayta kesilmaydi. Quyidan skriptni yuklab olishingiz mumkin.'}));
+  if(sc.has){const c=el('div',{class:'card',id:'lkRetint',style:'padding:8px'});p.appendChild(c);   // p44: mavjud lyuk -- faqat oyna tonirovkasi
+    c.appendChild(el('div',{class:'row'},[el('label',{text:'Oyna tonirovkasi'}),lyukTintCtl(M,()=>lyukRetintSoon(it))]));
+    const on=M.retint===it.file&&S.result&&S.result.kind==='edit'&&S.result.src===it.file;
+    c.appendChild(el('div',{class:'note',id:'lkRetintNote',html:on?'✓ Tonirovka qo‘llandi — yangi DFF ni quyidagi «Skript + DFF (ZIP)» yoki «Fayllar» dan yuklab oling. Faqat oyna rangi o‘zgardi: teshik, panel va ochilish harakati o‘sha-o‘sha. GTA 5 ga o‘tkazilganda ham shu rang va qoralik saqlanadi.':'Rang yoki qoralikni tanlasangiz — mavjud lyuk oynasi qayta bo‘yaladi (tom qayta kesilmaydi). GTA 5 ga o‘tkazilganda ham shu tonirovka saqlanadi.'}));}
   if(!sc.has&&sc.roof)p.appendChild(el('div',{class:'note',id:'lkRoof',text:'Tom topildi: eni '+sc.roof.W.toFixed(2)+' m, uzunligi '+sc.roof.L.toFixed(2)+' m.'}));
   const row=(label,ctl)=>el('div',{class:'row'},[el('label',{text:label}),ctl]);
   if(!sc.has&&sc.roof){
@@ -32241,7 +32312,7 @@ function paneLyuk(p,it){
     c.appendChild(rng('Eni (ko‘ndalang)','wF',0.5,0.9,0.01,x=>Math.round(x*100)+'% (~'+Math.round(Math.min(1.05,x*sc.roof.W,sc.roof.W-0.16)*100)+' sm)','lkW'));
     c.appendChild(rng('Uzunligi (old–orqa)','lF',0.22,0.45,0.01,x=>Math.round(x*100)+'% (~'+Math.round(Math.min(0.7,x*sc.roof.L,0.72*Math.min(1.05,M.wF*sc.roof.W,sc.roof.W-0.16))*100)+' sm)','lkL'));
     c.appendChild(rng('Joyi (oldda → orqaroqda)','pos',0,1,0.05,x=>x<0.05?'oldda':Math.round(x*100)+'%','lkPos'));
-    const ts=el('select',{id:'lkTint'},Object.entries(G.DFF.LK_TINT).map(([v,o])=>el('option',{value:v,text:o.lbl,selected:M.tint===v})));ts.addEventListener('change',()=>{M.tint=ts.value;lyukSoon();});c.appendChild(row('Oyna rangi',ts));}
+    c.appendChild(row('Oyna tonirovkasi',lyukTintCtl(M,()=>{if(M.on)lyukSoon();else renderPane();})));}
   const sp=el('select',{id:'lkSpeed'},LK_SPEEDS.map(([v,t])=>el('option',{value:v,text:t,selected:M.speed===v})));sp.addEventListener('change',()=>{M.speed=sp.value;info();});p.appendChild(row('Ochilish tezligi',sp));
   // boshqaruv
   if(AND){ctlRow(p,M,'ctl','hdbl','Lyuk: telefonda qanday ochiladi','lk',null,()=>info(),'lk');
@@ -35037,7 +35108,7 @@ function paneV5(p){
      note.innerHTML='<b>3-qadam — o‘yinda chaqirish:</b> o‘yinni ishga tushiring, trainer (Menyoo, Simple Trainer va h.k.) da «Spawn vehicle by name» ga <b>'+esc5(n)+'</b> deb yozing.<br>'+
        '<b>Oldindan kerak:</b> OpenIV → «ASI Manager» da <b>ASI Loader</b> va <b>OpenIV.asi</b> o‘rnatilgan; <code>mods</code> papkasida <code>update\\update.rpf</code> nusxasi bor (OpenIV «Copy to mods folder»).<br>'+
        '<b>Yakuniy joylar:</b> <code>GTA V\\mods\\update\\x64\\dlcpacks\\'+esc5(n)+'\\dlc.rpf</code> va <code>GTA V\\mods\\update\\update.rpf → common → data → dlclist.xml</code> ichida <code>&lt;Item&gt;dlcpacks:/'+esc5(n)+'/&lt;/Item&gt;</code>.<br>'+
-       'Fizika (og‘irlik, motor, tezlik) va ovoz: GTA 5 dagi <code>'+esc5(bm)+'</code> asosida (kerak bo‘lsa yuqoridan <i>schafter3</i>, <i>felon</i> kabi mos model tanlang). Mashina chiqmasa: papka nomi, fayl nomi (dlc.rpf) va dlclist qatorini tekshiring.'+(R.lyuk?'<br><b>🪟 Lyuk:</b> o‘yinda mashina ichida <b>H</b> tugmasini <b>bosib ushlab turing</b> (mashina to‘xtagan yoki juda sekin yurganda) — lyuk ochiladi; yana bosib ushlab tursangiz yopiladi. H ni qisqa bosish — faralar (GTA 5 ning o‘z tartibi). Bu faqat shu Add-On (dlc.rpf) usulida ishlaydi.':'');};
+       'Fizika (og‘irlik, motor, tezlik) va ovoz: GTA 5 dagi <code>'+esc5(bm)+'</code> asosida (kerak bo‘lsa yuqoridan <i>schafter3</i>, <i>felon</i> kabi mos model tanlang). Mashina chiqmasa: papka nomi, fayl nomi (dlc.rpf) va dlclist qatorini tekshiring.'+(R.gold5?'<br><b>🥇 Tilla:</b> tilla qismlar GTA 5 da haqiqiy metall tilla (<i>'+(R.gold5.idx===159?'Brushed Gold':'Pure Gold')+'</i>) bo‘lib yaltiraydi — ular mashinaning <b>g‘ildirak rangi</b> qatlamida; o‘yinda (LSC / trainer) g‘ildirak rangini o‘zgartirsangiz, tilla qismlar ham shu rangga o‘tadi.':'')+(R.lyuk?'<br><b>🪟 Lyuk:</b> o‘yinda mashina ichida <b>H</b> tugmasini <b>bosib ushlab turing</b> (mashina to‘xtagan yoki juda sekin yurganda) — lyuk ochiladi; yana bosib ushlab tursangiz yopiladi. H ni qisqa bosish — faralar (GTA 5 ning o‘z tartibi). Bu faqat shu Add-On (dlc.rpf) usulida ishlaydi.':'');};
    i.addEventListener('input',()=>{V.addon=G.SA2V.addonName(i.value);if(i.value!==V.addon){const c=i.selectionStart;i.value=V.addon;try{i.setSelectionRange(c,c);}catch(e){}}upd();});
    p.appendChild(el('div',{class:'row'},[el('label',{text:'Addon nomi (spawn)'}),i]));
    p.appendChild(warn);
@@ -35048,7 +35119,7 @@ function paneV5(p){
    if(V.rpfInfo)p.appendChild(el('div',{class:'card',id:'v5RpfDone',html:V.rpfInfo}));
    p.appendChild(stepCard);p.appendChild(dlCard);p.appendChild(note);upd();}
   // 2) almashtirish: ZIP
-  p.appendChild(el('div',{class:'note',id:'v5ZipNote',html:'<b>ZIP ni o‘rnatish ('+esc5(zn)+' o‘rniga):</b> OpenIV «Edit mode», <code>mods</code> papkasida <code>'+esc5(zn)+'.yft</code> qaysi <code>vehicles.rpf</code> da ekanini qidiruv bilan toping va o‘sha joydagi <code>'+esc5(zn)+'.yft</code>, <code>'+esc5(zn)+'_hi.yft</code>, <code>'+esc5(zn)+'.ytd</code>, <code>'+esc5(zn)+'+hi.ytd</code> ni ZIP dagilar bilan almashtiring (arxivda yo‘g‘ini shunchaki qo‘shing). <code>+hi.ytd</code> ham almashishi shart — aks holda yaqindan qaraganda o‘yin eski teksturalarni qo‘yadi va mashina oq bo‘lib qoladi. Fizika va ovoz o‘sha mashinaniki qoladi.'+(R.lyuk?' <b>Lyuk</b> bu usulda H bilan ochilmaydi ('+esc5(zn)+' ning vehicles.meta si o‘zgarmaydi) — lyuk uchun yuqoridagi Add-On (dlc.rpf) usulidan foydalaning.':'')}));
+  p.appendChild(el('div',{class:'note',id:'v5ZipNote',html:'<b>ZIP ni o‘rnatish ('+esc5(zn)+' o‘rniga):</b> OpenIV «Edit mode», <code>mods</code> papkasida <code>'+esc5(zn)+'.yft</code> qaysi <code>vehicles.rpf</code> da ekanini qidiruv bilan toping va o‘sha joydagi <code>'+esc5(zn)+'.yft</code>, <code>'+esc5(zn)+'_hi.yft</code>, <code>'+esc5(zn)+'.ytd</code>, <code>'+esc5(zn)+'+hi.ytd</code> ni ZIP dagilar bilan almashtiring (arxivda yo‘g‘ini shunchaki qo‘shing). <code>+hi.ytd</code> ham almashishi shart — aks holda yaqindan qaraganda o‘yin eski teksturalarni qo‘yadi va mashina oq bo‘lib qoladi. Fizika va ovoz o‘sha mashinaniki qoladi.'+(R.gold5?' <b>Tilla</b> qismlar bu usulda '+esc5(zn)+' ning g‘ildirak rangini oladi — o‘yinda trainer / LSC orqali g‘ildirak rangini <i>Pure Gold</i> (158) qiling.':'')+(R.lyuk?' <b>Lyuk</b> bu usulda H bilan ochilmaydi ('+esc5(zn)+' ning vehicles.meta si o‘zgarmaydi) — lyuk uchun yuqoridagi Add-On (dlc.rpf) usulidan foydalaning.':'')}));
   p.appendChild(el('details',{},[el('summary',{text:'Batafsil hisobot'}),el('div',{class:'note',html:R.report.info.map(esc5).join('<br>')})]));
 }
 function v5LightText(st){
@@ -35076,13 +35147,14 @@ async function v5Run(){
 async function v5MakeAddon(n){ // yig'ish + o'z o'quvchimiz bilan tekshiruv (arxiv ochiladi, ichidagi fayllar aynan bir xil)
   const V=S.v5,R=V.res,bm=V.donor>=0?'':(V.name||'felon');
   if(V._ad&&V._ad.n===n&&V._ad.bm===bm&&V._ad.res===R)return V._ad.A;
-  const A=await G.SA2V.buildAddon({name:n,baseModel:bm,yft:R.yft,ytd:R.ytd,camber:R.stat&&R.stat.camber,lyuk:R.lyuk||null});
+  const A=await G.SA2V.buildAddon({name:n,baseModel:bm,yft:R.yft,ytd:R.ytd,camber:R.stat&&R.stat.camber,lyuk:R.lyuk||null,gold5:R.gold5||null});
   const L=await G.readRpf(G.memSrc(A.rpf),'',0),get=async p=>{const it=L.find(x=>x.path===p);return it?await it.get():null;};
   const same=(a,b)=>!!a&&a.length===b.length&&a.every((v,k)=>v===b[k]);
   const vp='x64/vehicles.rpf/';
   if(L.length<7||!same(await get(vp+n+'.yft'),R.yft)||!same(await get(vp+n+'_hi.yft'),R.yft)||!same(await get(vp+n+'.ytd'),R.ytd)||!(await get('common/data/vehicles.meta')))throw new Error('dlc.rpf tekshiruvdan o‘tmadi');
   if(R.lyuk){const y=A.lyuk?await get(vp+A.lyuk.file):null,vm=await get('common/data/vehicles.meta'),vt=vm?new TextDecoder().decode(vm):'';
     if(!y||!/^RSC7/.test(String.fromCharCode(y[0],y[1],y[2],y[3]))||vt.indexOf('<animConvRoofDictName>'+A.lyuk.dict+'</animConvRoofDictName>')<0||vt.indexOf('<animConvRoofName>'+A.lyuk.clip+'</animConvRoofName>')<0)throw new Error('dlc.rpf tekshiruvdan o‘tmadi (lyuk animatsiyasi)');}
+  if(R.gold5){const cv=await get('common/data/carvariations.meta'),ct=cv?new TextDecoder().decode(cv):'';if(!A.gold5||!A.gold5.sets||!new RegExp('<indices content="char_array">\\s*\\d+\\s+\\d+\\s+\\d+\\s+'+A.gold5.idx+'\\s').test(ct))throw new Error('dlc.rpf tekshiruvdan o‘tmadi (tilla rangi)');}
   V._ad={n,bm,res:R,A};return A;
 }
 function v5GuideTxt(n){
