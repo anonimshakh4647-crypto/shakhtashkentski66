@@ -1842,6 +1842,7 @@ function exportCol(model, o) {
     o = Object.assign({ name: model.name, id: 0, mode: 'auto', minSize: 0.5, maxTris: 30000, surface: 0 }, o || {});
     const surface = clamp(o.surface | 0, 0, 255), name = gtaName(o.name);
     let mode = o.mode, info = '', boxes = [], md = null;
+    if (['auto', 'mesh', 'boxes', 'hybrid', 'box'].indexOf(mode) < 0) mode = 'auto'; // eski / notanish qiymat — hech qachon jimgina "bitta quti" emas
     const meshBoxes = minSize => {
         const out = []; for (const m of model.meshes) {
             const P = m.pos, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
@@ -4376,7 +4377,7 @@ const fontWarn = X => X.bad && X.bad.length ? ' ⚠ Shrift yuklanmadi: ' + X.bad
 async function exportSimple(kind) {
     try {
         const X = await prepExport(true); if (!X) return; const { model, colModel, name, E } = X;
-        if (kind === 'col') { const c = exportCol(colModel, { name, id: E.id, mode: E.col, minSize: 0.3, maxTris: 30000, surface: 0 }); dlFile(c.bytes, name + '.col'); toast('COL saqlandi: ' + c.info + ' (' + (c.bytes.length / 1024).toFixed(1) + ' KB).'); return; }
+        if (kind === 'col') { const c = exportCol(colModel, { name, id: E.id, mode: E.col, minSize: 0.3, maxTris: 30000, surface: 0 }); dlFile(c.bytes, name + '.col'); toast('COL saqlandi: ' + c.info + ' (' + (c.bytes.length / 1024).toFixed(1) + ' KB).' + (c.mode === 'box' ? ' ⚠ «Bitta quti» — uyga kirib bo‘lmaydi; kirish uchun «Avto (mesh)» ni tanlang.' : ''), c.mode === 'box'); return; }
         const keys = usedTextures(model);
         if (kind === 'txd') { if (!keys.length) { toast('Modelda tekstura yo‘q.', true); return; } const t = buildTxd({ tex: model.tex }, keys, { fmt: 'dxt', pot: true, maxSize: E.txMax }); dlFile(t.bytes, name + '.txd'); toast('TXD saqlandi: ' + keys.length + ' tekstura, ' + (t.bytes.length / 1024).toFixed(0) + ' KB.' + fontWarn(X), !!(X.bad && X.bad.length)); return; }
         const d = exportDff(model, { single: true, prelit: false });
@@ -4415,7 +4416,7 @@ async function exportPack() {
             { name: 'README.txt', data: TE.encode(mapReadme(Object.assign({ colInfo: Array.from(new Set(colParts.map(c => c.info))).join('; '), txdInfo }, po)) + (dls.length ? doorReadme(name, dls) : '') + (MP ? '\r\nMODLAR (paket ichida, IMG/IDE/IPL/COL ga qo‘shilgan):\r\n  ' + MP.info.join('\r\n  ') + '\r\n' : '')) }];
         if (dls.length) { files.push({ name: name + '_eshik.lua', data: TE.encode(genDoorLua(name, dls)) }, { name: name + '_eshik.inc', data: TE.encode(genDoorPawn(name, dls)) }); }
         const z = zipStore(files); dlFile(z, name + '_gta_xarita.zip');
-        toast('GTA paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + parts.length + ' model (DFF ' + (dffBytes / 1024).toFixed(0) + ' KB), ' + (keys.length ? keys.length + ' tekstura (TXD ' + txdKB.toFixed(0) + ' KB)' : 'teksturasiz') + ', COL ' + colParts[0].mode + ' ' + (colLen / 1024).toFixed(0) + ' KB. ID ' + ids.concat(dls.map(d => d.model), MP ? MP.ids : []).join(', ') + (MP ? ' (' + MP.n + ' ta mod' + (MP.ids.length !== MP.n ? ', ' + MP.ids.length + ' qism' : '') + ')' : '') + (dls.length ? ' (' + dls.length + ' ta ochiladigan eshik + skript)' : '') + ', joy ' + E.x + ', ' + E.y + ', ' + E.z + '.' + (multi ? ' ⚠ ' + multi + ' qism ko‘p atomikka bo‘lindi.' : '') + fontWarn(X), !!multi || !!(X.bad && X.bad.length));
+        toast('GTA paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + parts.length + ' model (DFF ' + (dffBytes / 1024).toFixed(0) + ' KB), ' + (keys.length ? keys.length + ' tekstura (TXD ' + txdKB.toFixed(0) + ' KB)' : 'teksturasiz') + ', COL ' + colParts[0].mode + ' ' + (colLen / 1024).toFixed(0) + ' KB. ID ' + ids.concat(dls.map(d => d.model), MP ? MP.ids : []).join(', ') + (MP ? ' (' + MP.n + ' ta mod' + (MP.ids.length !== MP.n ? ', ' + MP.ids.length + ' qism' : '') + ')' : '') + (dls.length ? ' (' + dls.length + ' ta ochiladigan eshik + skript)' : '') + ', joy ' + E.x + ', ' + E.y + ', ' + E.z + '.' + (multi ? ' ⚠ ' + multi + ' qism ko‘p atomikka bo‘lindi.' : '') + (colParts[0] && colParts[0].mode === 'box' ? ' ⚠ Kolliziya «Bitta quti» — uy ko‘rinmas quti bilan butunlay yopiladi, ichiga kirib bo‘lmaydi! Kirish uchun Eksport → «Kollizyani (COL)» da «Avto (mesh)» ni tanlang.' : '') + fontWarn(X), !!multi || !!(X.bad && X.bad.length) || !!(colParts[0] && colParts[0].mode === 'box'));
     } catch (e) { console.error(e); toast('Eksportda xato: ' + e.message, true); }
 }
 
@@ -4534,7 +4535,7 @@ function prepGeoms(meshes, matCount) {
 /* ---------- kolliziya: BoundComposite (bolalar: BoundBVH) ---------- */
 const CF_TYPE = 2 | 4 | 8 | 16 | 32; // MAP_WEAPON|MAP_DYNAMIC|MAP_ANIMAL|MAP_COVER|MAP_VEHICLE
 const CF_INCL = (64 | 128 | 512 | 1024 | 2048 | 4096 | 8192 | 32768 | 65536 | 131072 | (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 26)) >>> 0;
-const MAT_CONCRETE = 1;
+const MAT_CONCRETE = 1, MAT_DOOR = 75; // CONCRETE, WOOD_HOLLOW_MEDIUM (eshik paneli: yengil, itarsa ochiladi)
 /* kolliziya uchburchaklari: vertexlarni 1 mm aniqlikda birlashtiradi, yassi uchburchaklarni tashlaydi */
 function colTris(meshes) {
     const pos = [], key = new Map(), tris = [];
@@ -4676,9 +4677,43 @@ function buildBound(R, colMeshes) {
     return { blk, min: mn, max: mx, kids: kids.map(k => ({ verts: k.nV, polys: k.nP, nodes: k.nodes, trees: k.trees })), tris: C.tris.length };
 }
 
+/* eshik kolliziyasi: BoundComposite -> bitta qavariq BoundBox (dinamik jism uchun BVH emas) */
+function buildBoxBound(R, mn, mx) {
+    const sz = [0, 1, 2].map(a => Math.max(1e-3, mx[a] - mn[a])), bi = boxInfo(mn, mx), vol = sz[0] * sz[1] * sz[2];
+    const inert = [(sz[1] * sz[1] + sz[2] * sz[2]) / 12, (sz[2] * sz[2] + sz[0] * sz[0]) / 12, (sz[0] * sz[0] + sz[1] * sz[1]) / 12], margin = Math.min(0.04, Math.min(...sz) / 8);
+    const box = R.add(112, (d, o) => boundBase(d, o, 1080221016, 3, { min: mn, max: mx, center: bi.center, radius: bi.radius, margin, matIndex: MAT_DOOR, volume: vol, inertia: inert }));
+    const ptrs = R.add(16, (d, o) => W.p(d, o, box.addr));
+    const xf = R.add(64, (d, o) => { W.v3(d, o, [1, 0, 0]); W.u32(d, o + 12, 0); W.v3(d, o + 16, [0, 1, 0]); W.u32(d, o + 28, 1); W.v3(d, o + 32, [0, 0, 1]); W.u32(d, o + 44, 1); W.v3(d, o + 48, [0, 0, 0]); W.u32(d, o + 60, 0); });
+    const bbs = R.add(32, (d, o) => { W.v3(d, o, mn); W.u32(d, o + 12, 1); W.v3(d, o + 16, mx); W.f(d, o + 28, margin); });
+    const fl1 = R.add(16, (d, o) => { W.u32(d, o, CF_TYPE); W.u32(d, o + 4, CF_INCL); }), fl2 = R.add(16, (d, o) => { W.u32(d, o, CF_TYPE); W.u32(d, o + 4, CF_INCL); });
+    const blk = R.add(176, (d, o) => {
+        boundBase(d, o, 1080212136, 10, { min: mn, max: mx, center: bi.center, radius: bi.radius, margin: 0, volume: vol, inertia: inert });
+        W.p(d, o + 0x70, ptrs.addr); W.p(d, o + 0x78, xf.addr); W.p(d, o + 0x80, xf.addr); W.p(d, o + 0x88, bbs.addr); W.p(d, o + 0x90, fl1.addr); W.p(d, o + 0x98, fl2.addr);
+        W.u16(d, o + 0xA0, 1); W.u16(d, o + 0xA2, 1); W.p(d, o + 0xA8, 0);
+    });
+    return { blk, min: mn, max: mx, kids: [{ box: true }], tris: 12 };
+}
+/* bitta suyakli skelet (eshik shablonlaridagidek): model shu suyakka qattiq bog'langan (SkeletonBinding = 0) */
+function buildSkeleton(R, name) {
+    const ID = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], IDI = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+    const nm = strBlk(R, name);
+    const bones = R.add(16 + 80, (d, o) => {
+        W.u32(d, o, 1); const b = o + 16; W.v4(d, b, [0, 0, 0, 1]); W.v3(d, b + 0x10, [0, 0, 0]); W.v3(d, b + 0x20, [1, 1, 1]); W.f(d, b + 0x2C, 1);
+        W.i16(d, b + 0x30, -1); W.i16(d, b + 0x32, -1); W.p(d, b + 0x38, nm.addr); W.u16(d, b + 0x40, 0); W.i16(d, b + 0x42, 0); W.u16(d, b + 0x44, 0); W.i16(d, b + 0x46, 0);
+    });
+    const tinv = R.add(64, (d, o) => IDI.forEach((v, i) => W.f(d, o + i * 4, v))), tr = R.add(64, (d, o) => ID.forEach((v, i) => W.f(d, o + i * 4, v)));
+    const par = R.add(16, (d, o) => W.i16(d, o, -1));
+    const sig = joaatCS(name + ':skel'), sig2 = joaatCS(name + ':tags'), sig3 = joaatCS(name + ':data');
+    return R.add(112, (d, o) => {
+        W.u32(d, o, 1080114336); W.u32(d, o + 4, 1); W.p(d, o + 0x10, 0); W.u16(d, o + 0x18, 0); W.u16(d, o + 0x1A, 0); W.u32(d, o + 0x1C, 16777216);
+        W.p(d, o + 0x20, bones.addr + 16); W.p(d, o + 0x28, tinv.addr); W.p(d, o + 0x30, tr.addr); W.p(d, o + 0x38, par.addr); W.p(d, o + 0x40, 0);
+        W.u32(d, o + 0x50, sig); W.u32(d, o + 0x54, sig2); W.u32(d, o + 0x58, sig3); W.u16(d, o + 0x5C, 1); W.u16(d, o + 0x5E, 1); W.u16(d, o + 0x60, 0);
+    });
+}
+
 /* ---------- YDR ---------- */
 const PRESET = { default: { file: 'default.sps', bucket: 0, hab: 0 }, alpha: { file: 'alpha.sps', bucket: 1, hab: 1 }, cutout: { file: 'cutout.sps', bucket: 3, hab: 1 } };
-async function buildYdr(o) { // o: {name, meshes, mats:[{tex, preset}], colMeshes}
+async function buildYdr(o) { // o: {name, meshes, mats:[{tex, preset}], colMeshes | boundBox:{min,max}, skeleton:bool}
     const G = prepGeoms(o.meshes, o.mats.length), R = new Res();
     // ishlatilgan materiallar -> shaderlar
     const usedMats = Array.from(new Set(G.geoms.map(g => g.mat))).sort((a, b) => a - b), shIdx = new Map(usedMats.map((m, i) => [m, i]));
@@ -4733,13 +4768,13 @@ async function buildYdr(o) { // o: {name, meshes, mats:[{tex, preset}], colMeshe
         });
     });
     const nm = strBlk(R, o.name + '.#dr');
-    const bound = o.colMeshes ? buildBound(R, o.colMeshes) : null;
+    const bound = o.boundBox ? buildBoxBound(R, o.boundBox.min, o.boundBox.max) : o.colMeshes ? buildBound(R, o.colMeshes) : null, skel = o.skeleton ? buildSkeleton(R, o.name) : null;
     // chegaralar (render + kolliziya)
     const mn = G.min.slice(), mx = G.max.slice(); if (bound) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], bound.min[a]); mx[a] = Math.max(mx[a], bound.max[a]); }
     const c = [0, 1, 2].map(a => (G.min[a] + G.max[a]) / 2); let rad = 0;
     for (const g of G.geoms) { const d = dvOf(g.vb); for (let i = 0; i < g.nV; i++) { const o2 = i * VSTRIDE; rad = Math.max(rad, Math.hypot(d.getFloat32(o2, true) - c[0], d.getFloat32(o2 + 4, true) - c[1], d.getFloat32(o2 + 8, true) - c[2])); } }
     root.fill = (d, p) => {
-        W.u32(d, p, 1079446584); W.u32(d, p + 4, 1); W.p(d, p + 8, R.b[1].addr); W.p(d, p + 0x10, sg.addr); W.p(d, p + 0x18, 0);
+        W.u32(d, p, 1079446584); W.u32(d, p + 4, 1); W.p(d, p + 8, R.b[1].addr); W.p(d, p + 0x10, sg.addr); W.p(d, p + 0x18, skel ? skel.addr : 0);
         W.v3(d, p + 0x20, c); W.f(d, p + 0x2C, rad); W.v3(d, p + 0x30, G.min); W.u32(d, p + 0x3C, 0x7f800001); W.v3(d, p + 0x40, G.max); W.u32(d, p + 0x4C, 0x7f800001);
         W.p(d, p + 0x50, mb.addr); for (let i = 0; i < 4; i++) W.f(d, p + 0x70 + i * 4, 9998);
         W.u32(d, p + 0x80, 0xFF01); W.p(d, p + 0x90, 0); W.u16(d, p + 0x98, 0); W.u16(d, p + 0x9A, Math.ceil(mbLen2 / 16)); W.p(d, p + 0xA0, mb.addr);
@@ -4838,13 +4873,16 @@ async function buildMeta(mb, structs, enums) {
     return (await R.build(2, true)).bytes;
 }
 const sbuf = n => { const u = new Uint8Array(n); return { u, d: dvOf(u) }; };
-async function buildYtyp(a) { // a: {name, lodDist, bbMin, bbMax, bsCentre, bsRadius}
+async function buildYtyp(mapName, list) { // list: [{name, txd, lodDist, bbMin, bbMax, bsCentre, bsRadius, flags, special, physics, hdTextureDist}]
     const mb = new MetaB(); mb.addBlock('CMapTypes');
-    const A = sbuf(144), h = joaat(a.name);
-    W.f(A.d, 8, a.lodDist); W.u32(A.d, 12, 32); W.u32(A.d, 16, 0); W.v3(A.d, 32, a.bbMin); W.v3(A.d, 48, a.bbMax); W.v3(A.d, 64, a.bsCentre); W.f(A.d, 80, a.bsRadius); W.f(A.d, 84, a.hdTextureDist || 60);
-    W.u32(A.d, 88, h); W.u32(A.d, 92, h); W.u32(A.d, 96, 0); W.u32(A.d, 100, 0); W.u32(A.d, 104, a.physics ? h : 0); W.i32(A.d, 108, 2); W.u32(A.d, 112, h);
-    const ap = mb.add('CBaseArchetypeDef', A.u), pa = sbuf(8); W.u32(pa.d, 0, ap.ptr); const arr = mb.add(7, pa.u);
-    const T = sbuf(80); W.u32(T.d, 24, arr.ptr); W.u16(T.d, 32, 1); W.u16(T.d, 34, 1); W.u32(T.d, 40, h); mb.add('CMapTypes', T.u);
+    const ptrs = list.map(a => {
+        const A = sbuf(144), h = joaat(a.name), t = joaat(a.txd || a.name);
+        W.f(A.d, 8, a.lodDist); W.u32(A.d, 12, a.flags == null ? 32 : a.flags); W.u32(A.d, 16, a.special || 0); W.v3(A.d, 32, a.bbMin); W.v3(A.d, 48, a.bbMax); W.v3(A.d, 64, a.bsCentre); W.f(A.d, 80, a.bsRadius); W.f(A.d, 84, a.hdTextureDist || 60);
+        W.u32(A.d, 88, h); W.u32(A.d, 92, t); W.u32(A.d, 96, 0); W.u32(A.d, 100, 0); W.u32(A.d, 104, a.physics ? h : 0); W.i32(A.d, 108, 2); W.u32(A.d, 112, h);
+        return mb.add('CBaseArchetypeDef', A.u).ptr;
+    });
+    const pa = sbuf(ptrs.length * 8); ptrs.forEach((v, i) => W.u32(pa.d, i * 8, v)); const arr = mb.add(7, pa.u);
+    const T = sbuf(80); W.u32(T.d, 24, arr.ptr); W.u16(T.d, 32, ptrs.length); W.u16(T.d, 34, ptrs.length); W.u32(T.d, 40, joaat(mapName)); mb.add('CMapTypes', T.u);
     return buildMeta(mb, ['CMapTypes', 'CBaseArchetypeDef'], ['rage__fwArchetypeDef__eAssetType']);
 }
 function headingQuat(deg) { const h = (deg || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)]; } // ymap: teskari (qo'shma) kvaternion
@@ -4853,20 +4891,24 @@ function entityExtents(p, deg, mn, mx, lod) {
     for (const x of [mn[0], mx[0]]) for (const y of [mn[1], mx[1]]) for (const z of [mn[2], mx[2]]) { const q = [p[0] + x * c - y * s, p[1] + x * s + y * c, p[2] + z]; for (let a = 0; a < 3; a++) { emn[a] = Math.min(emn[a], q[a]); emx[a] = Math.max(emx[a], q[a]); } }
     return { emn, emx, smn: emn.map(v => v - lod), smx: emx.map(v => v + lod) };
 }
-async function buildYmap(a) { // a: {name, archetype, pos, heading, lodDist, bbMin, bbMax, stamp}
+async function buildYmap(a) { // a: {name, entities:[{archetype, pos, heading, lodDist, flags, bbMin, bbMax}], stamp}
     const mb = new MetaB(); mb.addBlock('CMapData');
-    const E = sbuf(128), q = headingQuat(a.heading);
-    W.u32(E.d, 8, joaat(a.archetype)); W.u32(E.d, 12, 32 | 0x80000 | 0x100000); W.u32(E.d, 16, 0); W.v3(E.d, 32, a.pos); W.v4(E.d, 48, q); W.f(E.d, 64, 1); W.f(E.d, 68, 1); W.i32(E.d, 72, -1);
-    W.f(E.d, 76, a.lodDist); W.f(E.d, 80, 0); W.i32(E.d, 84, 5); W.u32(E.d, 88, 0); W.i32(E.d, 92, 0); W.i32(E.d, 112, 255); W.i32(E.d, 116, 255); W.u32(E.d, 120, 0);
-    const ep = mb.add('CEntityDef', E.u), pa = sbuf(8); W.u32(pa.d, 0, ep.ptr); const arr = mb.add(7, pa.u);
-    const sN = mb.str(a.name), sE = mb.str('IT SHAKH uy-yasash'), sT = mb.str(a.stamp || '01 January 2026 00:00');
-    const X = entityExtents(a.pos, a.heading, a.bbMin, a.bbMax, a.lodDist), M = sbuf(512);
-    W.u32(M.d, 8, joaat(a.name)); W.u32(M.d, 16, 0); W.u32(M.d, 20, 1); W.v3(M.d, 32, X.smn); W.v3(M.d, 48, X.smx); W.v3(M.d, 64, X.emn); W.v3(M.d, 80, X.emx);
-    W.u32(M.d, 96, arr.ptr); W.u16(M.d, 104, 1); W.u16(M.d, 106, 1);
+    const emn = [Infinity, Infinity, Infinity], emx = [-Infinity, -Infinity, -Infinity], smn = emn.slice(), smx = emx.slice();
+    const ptrs = a.entities.map(e => {
+        const E = sbuf(128), q = headingQuat(e.heading), X = entityExtents(e.pos, e.heading, e.bbMin, e.bbMax, e.lodDist);
+        for (let k = 0; k < 3; k++) { emn[k] = Math.min(emn[k], X.emn[k]); emx[k] = Math.max(emx[k], X.emx[k]); smn[k] = Math.min(smn[k], X.smn[k]); smx[k] = Math.max(smx[k], X.smx[k]); }
+        W.u32(E.d, 8, joaat(e.archetype)); W.u32(E.d, 12, e.flags == null ? (32 | 0x80000 | 0x100000) : e.flags); W.u32(E.d, 16, 0); W.v3(E.d, 32, e.pos); W.v4(E.d, 48, q); W.f(E.d, 64, 1); W.f(E.d, 68, 1); W.i32(E.d, 72, -1);
+        W.f(E.d, 76, e.lodDist); W.f(E.d, 80, 0); W.i32(E.d, 84, 5); W.u32(E.d, 88, 0); W.i32(E.d, 92, 0); W.i32(E.d, 112, 255); W.i32(E.d, 116, 255); W.u32(E.d, 120, 0);
+        return mb.add('CEntityDef', E.u).ptr;
+    });
+    const pa = sbuf(ptrs.length * 8); ptrs.forEach((v, i) => W.u32(pa.d, i * 8, v)); const arr = mb.add(7, pa.u);
+    const sN = mb.str(a.name), sE = mb.str('IT SHAKH uy-yasash'), sT = mb.str(a.stamp || '01 January 2026 00:00'), M = sbuf(512);
+    W.u32(M.d, 8, joaat(a.name)); W.u32(M.d, 16, 0); W.u32(M.d, 20, 1); W.v3(M.d, 32, smn); W.v3(M.d, 48, smx); W.v3(M.d, 64, emn); W.v3(M.d, 80, emx);
+    W.u32(M.d, 96, arr.ptr); W.u16(M.d, 104, ptrs.length); W.u16(M.d, 106, ptrs.length);
     const cp = (o, s) => { W.u32(M.d, o, s.ptr); W.u16(M.d, o + 8, s.len); W.u16(M.d, o + 10, s.len); };
     cp(440 + 8, sN); cp(440 + 24, sE); cp(440 + 56, sT);
     mb.add('CMapData', M.u);
-    return { bytes: await buildMeta(mb, ['rage__fwInstancedMapData', 'CLODLight', 'CDistantLODLight', 'CBlockDesc', 'CMapData', 'CEntityDef', 'CMloInstanceDef'], ['rage__eLodType', 'rage__ePriorityLevel']), extents: X };
+    return { bytes: await buildMeta(mb, ['rage__fwInstancedMapData', 'CLODLight', 'CDistantLODLight', 'CBlockDesc', 'CMapData', 'CEntityDef', 'CMloInstanceDef'], ['rage__eLodType', 'rage__ePriorityLevel']), extents: { emn, emx, smn, smx } };
 }
 
 /* ---------- RPF7 (OPEN) ---------- */
@@ -4974,29 +5016,49 @@ function dlcXml(N) {
 function assetName(s) { let n = String(s || '').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, ''); if (!n) n = 'uy'; n = 'itsh_' + n; return n.slice(0, 24).replace(/_+$/, ''); }
 
 /* ---------- hammasi: uy -> dlc.rpf ---------- */
+const DOOR_FLAGS = (131072 | 67108864) >>> 0, DOOR_SPECIAL = 7; // Dynamic + Enable Door Physics; 7 = oddiy (itarib ochiladigan) eshik
 async function buildHouseDlc(o) {
-    // o: {name, model:{meshes,mats}, colModel:{meshes}, texOf(matIndex) -> {key,w,h,rgba,glass}, x,y,z,heading,lodDist, stamp}
-    const N = assetName(o.name), mats = [], texByKey = new Map(), usedM = new Set();
-    for (const me of o.model.meshes) if (me.tm) for (let t = 0; t < me.tm.length; t++) usedM.add(me.tm[t]);
-    o.model.mats.forEach((m, i) => {
-        if (!usedM.has(i)) { mats.push({ tex: '', preset: 'default' }); return; }
-        const t = o.texOf(i); let a0 = false, cut = true;
-        for (let k = 3; k < t.rgba.length; k += 4) { const a = t.rgba[k]; if (a < 250) { a0 = true; if (a > 5) cut = false; } }
-        const preset = t.glass || (a0 && !cut) ? 'alpha' : a0 ? 'cutout' : 'default';
-        if (!texByKey.has(t.key)) texByKey.set(t.key, t); mats.push({ tex: t.key, preset });
-    });
-    const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats, colMeshes: o.colModel ? o.colModel.meshes : null });
-    const used = new Set(ydr.shaders.map(s => s.tex)), texs = [];
+    // o: {name, model:{meshes,mats}, colModel:{meshes}, texOf(matIndex) -> {key,w,h,rgba,glass}, x,y,z,heading,lodDist, stamp,
+    //     doors:[{model:{meshes,mats}, texOf, local:[x,y,z] (uy markaziga nisbatan ilgak nuqtasi), phi (yopiq holat yo'nalishi, gradus)}]}
+    const N = assetName(o.name), texByKey = new Map();
+    const matsOf = (model, texOf) => {
+        const usedM = new Set(); for (const me of model.meshes) if (me.tm) for (let t = 0; t < me.tm.length; t++) usedM.add(me.tm[t]);
+        return model.mats.map((m, i) => {
+            if (!usedM.has(i)) return { tex: '', preset: 'default' };
+            const t = texOf(i); let a0 = false, cut = true;
+            for (let k = 3; k < t.rgba.length; k += 4) { const a = t.rgba[k]; if (a < 250) { a0 = true; if (a > 5) cut = false; } }
+            if (!texByKey.has(t.key)) texByKey.set(t.key, t); return { tex: t.key, preset: t.glass || (a0 && !cut) ? 'alpha' : a0 ? 'cutout' : 'default' };
+        });
+    };
+    const bsR = y => Math.max(y.radius, Math.hypot(...[0, 1, 2].map(a => Math.max(Math.abs(y.bbMin[a] - y.center[a]), Math.abs(y.bbMax[a] - y.center[a])))));
+    const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats: matsOf(o.model, o.texOf), colMeshes: o.colModel ? o.colModel.meshes : null });
+    const lod = Math.max(20, Math.min(3000, +o.lodDist || 300)), pos = [+o.x || 0, +o.y || 0, +o.z || 0], hd = +o.heading || 0, hr = hd * Math.PI / 180, ch = Math.cos(hr), sh = Math.sin(hr);
+    const doors = [];
+    for (const [k, d] of (o.doors || []).entries()) {
+        const dn = N + '_d' + (k + 1), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+        for (const me of d.model.meshes) for (let i = 0; i < me.pos.length; i += 3) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], me.pos[i + a]); mx[a] = Math.max(mx[a], me.pos[i + a]); }
+        if (!isFinite(mn[0])) continue;
+        // fizik quti: ilgakdan 4 sm ichkarida va 1.6 sm qalin — burilganda teshik yon yuzasi va devorga tegmaydi (vizual panel o'zgarmaydi)
+        const W0 = mx[0] - mn[0], bmn = [mn[0] + Math.min(0.04, W0 * 0.1), -0.008, mn[2] + 0.02], bmx = [mx[0] - 0.005, 0.008, mx[2] - 0.01];
+        const dy = await buildYdr({ name: dn, meshes: d.model.meshes, mats: matsOf(d.model, d.texOf), boundBox: { min: bmn, max: bmx }, skeleton: true });
+        const L = d.local, wpos = [pos[0] + L[0] * ch - L[1] * sh, pos[1] + L[0] * sh + L[1] * ch, pos[2] + L[2]];
+        doors.push({ name: dn, ydr: dy, pos: wpos, heading: (((d.phi || 0) + hd) % 360 + 360) % 360, W: mx[0] - mn[0], H: mx[2] - mn[2] });
+    }
+    const used = new Set([ydr].concat(doors.map(x => x.ydr)).flatMap(y => y.shaders.map(s => s.tex))), texs = [];
     for (const [k, t] of texByKey) if (used.has(k)) texs.push({ name: k, enc: texEncode(t) });
     const ytd = await buildYtd(texs);
-    const lod = Math.max(20, Math.min(3000, +o.lodDist || 300));
-    const ytyp = await buildYtyp({ name: N, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: Math.max(ydr.radius, Math.hypot(...[0, 1, 2].map(a => Math.max(Math.abs(ydr.bbMin[a] - ydr.center[a]), Math.abs(ydr.bbMax[a] - ydr.center[a]))))), physics: !!ydr.bound, hdTextureDist: 60 });
-    const pos = [+o.x || 0, +o.y || 0, +o.z || 0], ym = await buildYmap({ name: N, archetype: N, pos, heading: +o.heading || 0, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, stamp: o.stamp });
-    const inner = await buildRpf({ dir: true, kids: [{ name: N + '.ydr', data: ydr.bytes, res: true }, { name: N + '.ytd', data: ytd.bytes, res: true }, { name: N + '.ytyp', data: ytyp, res: true }, { name: N + '.ymap', data: ym.bytes, res: true }] });
+    const ytyp = await buildYtyp(N, [{ name: N, txd: N, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: bsR(ydr), physics: !!ydr.bound, flags: 32 }]
+        .concat(doors.map(x => ({ name: x.name, txd: N, lodDist: lod, bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, bsCentre: x.ydr.center, bsRadius: bsR(x.ydr), physics: true, flags: DOOR_FLAGS, special: DOOR_SPECIAL }))));
+    const ym = await buildYmap({ name: N, stamp: o.stamp, entities: [{ archetype: N, pos, heading: hd, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax }]
+        .concat(doors.map(x => ({ archetype: x.name, pos: x.pos, heading: x.heading, lodDist: lod, bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, flags: 0x80000 | 0x100000 }))) });
+    const inner = await buildRpf({ dir: true, kids: [{ name: N + '.ydr', data: ydr.bytes, res: true }, { name: N + '.ytd', data: ytd.bytes, res: true }, { name: N + '.ytyp', data: ytyp, res: true }, { name: N + '.ymap', data: ym.bytes, res: true }]
+        .concat(doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes, res: true }))) });
     const X = dlcXml(N);
     const rpf = await buildRpf({ dir: true, kids: [{ name: 'content.xml', data: TEN.encode(X.content) }, { name: 'setup2.xml', data: TEN.encode(X.setup) },
         { dir: true, name: 'x64', kids: [{ dir: true, name: 'levels', kids: [{ dir: true, name: 'gta5', kids: [{ dir: true, name: N, kids: [{ name: N + '.rpf', data: inner, raw: true }] }] }] }] }] });
-    return { name: N, rpf, files: { ydr: ydr.bytes, ytd: ytd.bytes, ytyp, ymap: ym.bytes, innerRpf: inner }, xml: X, info: { tris: ydr.tris, verts: ydr.verts, geoms: ydr.geoms, shaders: ydr.shaders, textures: texs.length, bound: ydr.bound, size: [0, 1, 2].map(a => ydr.renderMax[a] - ydr.renderMin[a]), extents: ym.extents, lod } };
+    return { name: N, rpf, files: { ydr: ydr.bytes, ytd: ytd.bytes, ytyp, ymap: ym.bytes, innerRpf: inner }, doorFiles: doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes })), xml: X,
+        info: { tris: ydr.tris, verts: ydr.verts, geoms: ydr.geoms, shaders: ydr.shaders, textures: texs.length, bound: ydr.bound, size: [0, 1, 2].map(a => ydr.renderMax[a] - ydr.renderMin[a]), extents: ym.extents, lod,
+            doors: doors.map(x => ({ name: x.name, pos: x.pos, heading: x.heading, W: x.W, H: x.H })) } };
 }
 return { joaat, joaatCS, assetName, buildHouseDlc, _t: { buildYdr, buildYtd, buildYtyp, buildYmap, buildRpf, texEncode, prepGeoms, colTris, splitCol, bvhBuild, dlcXml, headingQuat, SI, EI } };
 }
@@ -5015,7 +5077,7 @@ function renderExportG5(box, E) {
       const rot = d => () => { E.g5rot = Math.round(((((E.g5rot || 0) + d) % 360) + 360) % 360 * 10) / 10; commit(); renderExport(); }; btn(rr, '⟲ 15°', rot(15)); btn(rr, '⟳ 15°', rot(-15)); btn(rr, '⟲ 90°', rot(90)); btn(rr, '⟳ 90°', rot(-90)); btn(rr, 'Tiklash', () => { E.g5rot = 0; commit(); renderExport(); }); }
     const r2 = rowOf(box); field(r2, 'Ko‘rinish masofasi (m)', E, 'g5draw', { min: 50, max: 1500, step: 10 }); field(r2, 'Tekstura maks. o‘lcham', E, 'g5tx', { type: 'sel', num: true, opts: [[256, '256'], [512, '512'], [1024, '1024'], [2048, '2048']] });
     const a = el('div', 'acts'); box.appendChild(a); const b = btn(a, 'GTA 5 paketi (.ZIP: dlc.rpf)', exportG5, 'pri'); b.id = 'g5btn'; b.style.flex = '1 1 100%'; b.style.height = '40px';
-    box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. Eshiklar o‘yinda ochiq o‘tish joyi bo‘ladi. Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
+    box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. «O‘yinda ochiladigan» deb belgilangan eshik va garajlar GTA 5 da <b>itarib ochiladigan</b> fizik eshik bo‘ladi (skript kerak emas). Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
 }
 /* uy + joylashtirilgan modlar -> bitta model (uy markazi 0,0 da; modlar 3D ko'rinishdagidek: joy, burilish, masshtab) */
 function g5Merge(X) {
@@ -5042,8 +5104,8 @@ function g5Merge(X) {
     return { model: Object.assign({}, X.model, { meshes, mats, tex }), colModel: Object.assign({}, colBase, { meshes: col }), nMods: n };
 }
 /* material -> tekstura (2 ning darajasi, <= maks.): rang teksturaga qo'shiladi (GTA 5 shaderida material rangi yo'q) */
-function g5TexOf(model, txMax) {
-    const reg = new Map(), names = new Set(), cache = new Map();
+function g5TexOf(model, txMax, sh) { // sh: uy va eshiklar uchun umumiy nomlar ro'yxati (bir xil nom — bir xil tekstura)
+    sh = sh || {}; const reg = sh.reg || (sh.reg = new Map()), names = sh.names || (sh.names = new Set()), cache = sh.cache || (sh.cache = new Map());
     const baseOf = (cv, key) => { let b = reg.get(cv); if (b) return b; b = String(key || 't').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20) || 't'; let nm = b, k = 1; while (names.has(nm)) nm = b.slice(0, 17) + '_' + (k++); names.add(nm); reg.set(cv, nm); return nm; };
     return i => {
         const m = model.mats[i] || {}, col = (m.color || [255, 255, 255, 255]).map(v => Math.max(0, Math.min(255, Math.round(v)))), t = m.tex && model.tex.get(m.tex), glass = m.tex === 'hb_glass' || col[3] < 255;
@@ -5065,7 +5127,8 @@ function g5Readme(R, E, nMods) {
     return ['GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', '================================================', '',
         'Nomi (o‘yinda): ' + N, 'Joy: X ' + f(E.g5x) + ', Y ' + f(E.g5y) + ', Z ' + f(E.g5z) + ', burilish ' + f(E.g5rot || 0) + '°', 'Ko‘rinish masofasi: ' + f(I.lod) + ' m',
         'Model: ' + I.tris + ' uchburchak, ' + I.geoms + ' geometriya, ' + I.textures + ' tekstura' + (nMods ? ', ' + nMods + ' ta mod qo‘shilgan' : ''),
-        'Kolliziya: ' + (I.bound ? I.bound.tris + ' uchburchak (YDR ichida)' : 'yo‘q'), 'O‘lcham (m): ' + I.size.map(v => v.toFixed(1)).join(' x '), '',
+        'Kolliziya: ' + (I.bound ? I.bound.tris + ' uchburchak (YDR ichida)' : 'yo‘q'), 'O‘lcham (m): ' + I.size.map(v => v.toFixed(1)).join(' x '),
+        'Ochiladigan eshiklar: ' + (I.doors.length ? I.doors.length + ' ta — ' + I.doors.map(d => d.name).join(', ') : 'yo‘q'), '',
         'O‘RNATISH (OpenIV, "mods" papkasi):',
         '1. OpenIV da ASI Loader va OpenIV.asi o‘rnatilgan bo‘lsin (Tools > ASI Manager), "Edit mode" ni yoqing.',
         '2. "' + N + '" papkasini (ichida dlc.rpf) shu joyga nusxalang:',
@@ -5075,10 +5138,12 @@ function g5Readme(R, E, nMods) {
         '      ' + R.xml.dlclist,
         '4. O‘yinni ishga tushiring va yuqoridagi koordinataga boring.', '',
         'PAKET ICHIDA (dlc.rpf):', '   content.xml, setup2.xml',
-        '   x64\\levels\\gta5\\' + N + '\\' + N + '.rpf -> ' + N + '.ydr (model + kolliziya), ' + N + '.ytd (tekstura), ' + N + '.ytyp, ' + N + '.ymap',
-        '"alohida" papkasida — xuddi shu 4 fayl (CodeWalker yoki o‘z custom_maps paketingizga qo‘lda qo‘shish uchun).', '',
+        '   x64\\levels\\gta5\\' + N + '\\' + N + '.rpf -> ' + N + '.ydr (model + kolliziya), ' + N + '.ytd (tekstura), ' + N + '.ytyp, ' + N + '.ymap' + (I.doors.length ? ', ' + I.doors.map(d => d.name + '.ydr').join(', ') + ' (eshiklar)' : ''),
+        '"alohida" papkasida — xuddi shu fayllar (CodeWalker yoki o‘z custom_maps paketingizga qo‘lda qo‘shish uchun).', '',
         'ESLATMALAR:',
-        '- Eshiklar o‘yinda ochiq o‘tish joyi bo‘ladi (ochiladigan eshik panellari GTA 5 paketiga qo‘shilmaydi).',
+        '- "O‘yinda ochiladigan" deb belgilangan eshik va garajlar GTA 5 da fizik eshik bo‘ladi: yurib borib itarsangiz (yoki mashina bilan) ochiladi, skript kerak emas.',
+        '  Garaj darvozasi ham yon ilgakli darvoza bo‘lib ochiladi (GTA 5 da skriptsiz ko‘tariladigan garaj yo‘q). Belgilanmagan eshik teshigi ochiq o‘tish joyi.',
+        '  Eshik ochilmasa: dlclist qatori va papka nomi to‘g‘riligini tekshiring; eshik yopiq turib qolsa, xabar bering.',
         '- Oyna (shisha) va shaffof teksturalar shaffof chiziladi (alpha), panjara kabi teshikli teksturalar — cutout.',
         '- Z — yer balandligi (pol shu balandlikda). Trainer ko‘rsatadigan Z odatda o‘yinchining beli (yerdan ~1 m yuqori): uy osilib qolsa Z ni ~1 ga kamaytiring.',
         '- Joyni o‘zgartirish: sahifada X/Y/Z ni o‘zgartirib qayta eksport qiling va eski papkani almashtiring.',
@@ -5090,11 +5155,12 @@ async function exportG5() {
         if (bt) bt.disabled = true; toast('GTA 5 paketi tayyorlanmoqda… (model, tekstura, kolliziya)'); await new Promise(r => setTimeout(r, 30));
         const X = await prepExport(); if (!X) return; const E = X.E; g5Defaults(E);
         const M = g5Merge(X), d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
-        const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx), x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
+        const tsh = {}, doors = (X.doors || []).map((dr, k) => { const lm = buildLeaf(S.P, dr, 'g5d' + (k + 1)); return lm ? { model: lm, texOf: g5TexOf(lm, E.g5tx, tsh), local: [dr.x - X.c[0], dr.y - X.c[1], dr.z], phi: dr.phi } : null; }).filter(Boolean);
+        const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx, tsh), doors, x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
-        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat(['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })));
+        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat(['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })), R.doorFiles.map(f => ({ name: 'alohida/' + f.name, data: f.data })));
         const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
-        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + R.name + ' — ' + R.info.tris + ' uchburchak, ' + R.info.textures + ' tekstura, kolliziya ' + (R.info.bound ? R.info.bound.tris : 0) + ' uchburchak' + (M.nMods ? ', ' + M.nMods + ' ta mod' : '') + '. Joy ' + E.g5x + ', ' + E.g5y + ', ' + E.g5z + '. dlclist.xml: ' + R.xml.dlclist + fontWarn(X), !!(X.bad && X.bad.length));
+        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + R.name + ' — ' + R.info.tris + ' uchburchak, ' + R.info.textures + ' tekstura, kolliziya ' + (R.info.bound ? R.info.bound.tris : 0) + ' uchburchak' + (M.nMods ? ', ' + M.nMods + ' ta mod' : '') + (R.info.doors.length ? ', ' + R.info.doors.length + ' ta ochiladigan eshik' : '') + '. Joy ' + E.g5x + ', ' + E.g5y + ', ' + E.g5z + '. dlclist.xml: ' + R.xml.dlclist + fontWarn(X), !!(X.bad && X.bad.length));
     } catch (e) { console.error(e); toast('GTA 5 eksportida xato: ' + e.message, true); }
     finally { if (bt) bt.disabled = false; }
 }
