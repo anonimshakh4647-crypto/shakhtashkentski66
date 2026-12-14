@@ -1261,6 +1261,16 @@ body.file-modal-active{overflow:hidden;}
 .ap-exp{margin:-4px 0 14px;padding:9px 12px;border-radius:10px;border:1px solid rgba(248,113,113,.4);background:rgba(248,113,113,.08);color:#fca5a5;font-size:12.5px;line-height:1.5}
 .ap-exp[hidden]{display:none !important}
 @media(max-width:420px){.ap-prow{flex-direction:column}.ap-pbtn{padding:11px}}
+#season-card{margin-top:18px;padding:20px;border:1px solid rgba(56,189,248,.18);border-radius:16px;background:rgba(4,10,18,.55);box-shadow:0 0 30px rgba(0,100,180,.08)}
+.ssn-row{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 10px}
+.ssn-row button{flex:1 1 120px;padding:12px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.03);color:#cbd5e1;font:700 12px monospace;letter-spacing:1.5px;cursor:pointer;transition:.2s}
+.ssn-row button:hover{border-color:rgba(56,189,248,.6);color:#fff}
+.ssn-row button:disabled{opacity:.55;cursor:default}
+.ssn-row button[data-ssn=winter].on{border-color:#a5d8ff;background:rgba(165,216,255,.14);color:#e7f5ff;box-shadow:0 0 16px rgba(165,216,255,.35)}
+.ssn-row button[data-ssn=spring].on{border-color:#f783ac;background:rgba(247,131,172,.14);color:#ffdeeb;box-shadow:0 0 16px rgba(247,131,172,.35)}
+.ssn-row button[data-ssn=summer].on{border-color:#ffd43b;background:rgba(255,212,59,.14);color:#fff3bf;box-shadow:0 0 16px rgba(255,212,59,.35)}
+.ssn-row button[data-ssn=autumn].on{border-color:#ff922b;background:rgba(255,146,43,.14);color:#ffe8cc;box-shadow:0 0 16px rgba(255,146,43,.35)}
+.ssn-row button[data-ssn=""].on{border-color:rgba(248,113,113,.6);background:rgba(248,113,113,.1);color:#fecaca}
 #promo-card{margin-top:18px;padding:20px;border:1px solid rgba(56,189,248,.18);border-radius:16px;background:rgba(4,10,18,.55);box-shadow:0 0 30px rgba(0,100,180,.08)}
 #promo-card .ip-row button.pr-save{background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.55);color:#34d399}
 #promo-card .ip-row button.pr-save:hover{background:rgba(52,211,153,.22)}
@@ -1596,6 +1606,124 @@ body.file-modal-active{overflow:hidden;}
  }
 })();
 </script>
+<script id="its-season-fx">
+/* ===== IT SHAKH — FASL EFFEKTI (admin panelidan tanlanadi: qish / bahor / yoz / kuz) =====
+   Butun ekran ustida shaffof <canvas> (bosishlarga xalaqit bermaydi). Fasl serverdan (sitestat → season) olinadi,
+   brauzerda keshlanadi (keyingi ochilishda darhol chiqadi). Sahifa ko'rinmay turganda to'xtaydi. */
+(function(){
+ 'use strict';
+ var KEY='it_shakh_season',SEASONS={winter:1,spring:1,summer:1,autumn:1};
+ var RM=false;try{RM=window.matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(e){}
+ var cv=null,ctx=null,W=0,H=0,DPR=1,cur='',parts=[],sprites={},raf=0,last=0,T=0,wind=0;
+ function rnd(a,b){return a+Math.random()*(b-a);}
+ function pick(a){return a[(Math.random()*a.length)|0];}
+ function mk(w,h,draw){var c=document.createElement('canvas');c.width=Math.ceil(w);c.height=Math.ceil(h);draw(c.getContext('2d'),c.width,c.height);return c;}
+ /* --- spritelar (bir marta chiziladi) --- */
+ function buildSprites(){
+  if(sprites.ok)return;sprites.ok=1;
+  sprites.flake=mk(32,32,function(g,w){var r=g.createRadialGradient(w/2,w/2,0,w/2,w/2,w/2);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.45,'rgba(255,255,255,.85)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,w,w);});
+  sprites.crystal=mk(48,48,function(g,w){g.translate(w/2,w/2);g.strokeStyle='rgba(235,248,255,.95)';g.lineWidth=1.6;g.lineCap='round';g.shadowColor='rgba(190,230,255,.9)';g.shadowBlur=4;
+   for(var i=0;i<6;i++){g.rotate(Math.PI/3);g.beginPath();g.moveTo(0,0);g.lineTo(0,-20);g.moveTo(0,-8);g.lineTo(-5,-13);g.moveTo(0,-8);g.lineTo(5,-13);g.moveTo(0,-14);g.lineTo(-3.5,-17.5);g.moveTo(0,-14);g.lineTo(3.5,-17.5);g.stroke();}});
+  var LEAF=['#e8590c','#d9480f','#f08c00','#c92a2a','#e67700','#b35c00','#a61e4d','#f59f00'];
+  sprites.leaves=LEAF.map(function(col,i){return mk(44,44,function(g,w){g.translate(w/2,w/2);
+   if(i%2===0){ // chinor (zarang) bargi
+    g.beginPath();var pts=[[0,-19],[4,-10],[11,-14],[9,-5],[18,-6],[12,2],[15,8],[6,6],[4,14],[0,9],[-4,14],[-6,6],[-15,8],[-12,2],[-18,-6],[-9,-5],[-11,-14],[-4,-10]];
+    g.moveTo(pts[0][0],pts[0][1]);for(var k=1;k<pts.length;k++)g.lineTo(pts[k][0],pts[k][1]);g.closePath();
+   }else{ // oddiy oval barg
+    g.beginPath();g.moveTo(0,-19);g.bezierCurveTo(13,-10,12,8,0,17);g.bezierCurveTo(-12,8,-13,-10,0,-19);g.closePath();}
+   var gr=g.createLinearGradient(-15,-18,15,18);gr.addColorStop(0,'#ffd8a8');gr.addColorStop(.25,col);gr.addColorStop(1,'rgba(150,50,10,.95)');g.fillStyle=gr;g.globalAlpha=.95;g.fill();
+   g.globalAlpha=.55;g.strokeStyle='rgba(255,230,170,.7)';g.lineWidth=1;g.beginPath();g.moveTo(0,-15);g.lineTo(0,18);g.stroke();
+   g.beginPath();g.moveTo(0,-2);g.lineTo(7,-8);g.moveTo(0,4);g.lineTo(-7,-2);g.moveTo(0,8);g.lineTo(6,3);g.stroke();});});
+  var PET=['#ffc9de','#ffb3cf','#fcc2d7','#ffdeeb','#f783ac','#fff0f6'];
+  sprites.petals=PET.map(function(col){return mk(30,30,function(g,w){g.translate(w/2,w/2);
+   g.beginPath();g.moveTo(0,12);g.bezierCurveTo(-11,4,-9,-9,-3,-12);g.quadraticCurveTo(0,-8,3,-12);g.bezierCurveTo(9,-9,11,4,0,12);g.closePath();
+   var gr=g.createRadialGradient(0,8,1,0,0,14);gr.addColorStop(0,'#fff');gr.addColorStop(.35,col);gr.addColorStop(1,col);g.fillStyle=gr;g.globalAlpha=.92;g.fill();
+   g.globalAlpha=.35;g.strokeStyle='#d6336c';g.lineWidth=.8;g.beginPath();g.moveTo(0,10);g.lineTo(0,-6);g.stroke();});});
+  sprites.green=mk(26,26,function(g,w){g.translate(w/2,w/2);g.beginPath();g.moveTo(0,-11);g.bezierCurveTo(8,-5,7,6,0,11);g.bezierCurveTo(-7,6,-8,-5,0,-11);g.fillStyle='#69db7c';g.globalAlpha=.85;g.fill();g.strokeStyle='#2b8a3e';g.globalAlpha=.6;g.beginPath();g.moveTo(0,-9);g.lineTo(0,10);g.stroke();});
+  sprites.mote=mk(40,40,function(g,w){var r=g.createRadialGradient(w/2,w/2,0,w/2,w/2,w/2);r.addColorStop(0,'rgba(255,246,200,1)');r.addColorStop(.3,'rgba(255,214,102,.75)');r.addColorStop(1,'rgba(255,190,60,0)');g.fillStyle=r;g.fillRect(0,0,w,w);});
+ }
+ /* --- zarrachalar --- */
+ function count(per,min,max){var n=Math.round(W*H/per);n=Math.max(min,Math.min(max,n));return RM?Math.ceil(n*.45):n;}
+ function spawn(p,top){
+  p.x=rnd(-30,W+30);p.y=top?rnd(-H*.15,-20):rnd(-20,H);p.ph=rnd(0,6.283);p.rot=rnd(0,6.283);
+  if(cur==='winter'){var big=Math.random()<.12;p.k=big?'c':'f';p.s=big?rnd(9,18):rnd(1.6,4.8);p.vy=big?rnd(28,48):p.s*rnd(9,15)+12;p.sw=rnd(8,26);p.fs=rnd(.6,1.6);p.a=big?rnd(.55,.85):rnd(.45,.95);p.vr=rnd(-.6,.6);}
+  else if(cur==='autumn'){p.img=pick(sprites.leaves);p.s=rnd(22,40);p.vy=rnd(38,72);p.sw=rnd(30,80);p.fs=rnd(.5,1.2);p.vr=rnd(-1.6,1.6);p.flip=rnd(1.2,3);p.a=rnd(.8,1);}
+  else if(cur==='spring'){var gr=Math.random()<.12;p.img=gr?sprites.green:pick(sprites.petals);p.s=gr?rnd(14,22):rnd(13,24);p.vy=rnd(26,52);p.sw=rnd(30,70);p.fs=rnd(.6,1.4);p.vr=rnd(-2,2);p.flip=rnd(1.5,3.5);p.a=rnd(.75,1);}
+  else{p.s=rnd(6,22);p.vy=-rnd(6,22);p.sw=rnd(12,40);p.fs=rnd(.2,.6);p.a=rnd(.25,.75);p.tw=rnd(1,3);if(top){p.y=rnd(H,H+40);}}
+  return p;
+ }
+ function build(){parts=[];if(!cur)return;var n=cur==='winter'?count(12000,45,170):cur==='autumn'?count(42000,12,38):cur==='spring'?count(30000,16,52):count(26000,18,60);for(var i=0;i<n;i++)parts.push(spawn({},false));}
+ /* --- yoz: quyosh --- */
+ function drawSun(){
+  var sx=W*.88,sy=-H*.04,R=Math.max(W,H)*.55;
+  var g=ctx.createRadialGradient(sx,sy,0,sx,sy,R);g.addColorStop(0,'rgba(255,236,160,.42)');g.addColorStop(.18,'rgba(255,200,90,.22)');g.addColorStop(.5,'rgba(255,170,60,.07)');g.addColorStop(1,'rgba(255,160,50,0)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.save();ctx.translate(sx,sy);ctx.rotate(T*.02);ctx.globalCompositeOperation='lighter';
+  var rg=ctx.createRadialGradient(0,0,0,0,0,R*1.05);rg.addColorStop(0,'rgba(255,236,170,.30)');rg.addColorStop(.3,'rgba(255,214,130,.12)');rg.addColorStop(.7,'rgba(255,200,110,.035)');rg.addColorStop(1,'rgba(255,190,100,0)');
+  ctx.fillStyle=rg;
+  for(var i=0;i<16;i++){ctx.rotate(Math.PI*2/16);var w=(i%3===0?.06:.035)*(1+.25*Math.sin(T*.5+i*2.3));ctx.globalAlpha=.55+.45*Math.sin(T*.37+i*1.7);
+   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(R*1.05,-R*w);ctx.lineTo(R*1.05,R*w);ctx.closePath();ctx.fill();}
+  ctx.globalAlpha=1;ctx.restore();
+  var c=ctx.createRadialGradient(sx,sy,0,sx,sy,Math.min(W,H)*.16);c.addColorStop(0,'rgba(255,255,235,.75)');c.addColorStop(.5,'rgba(255,230,150,.3)');c.addColorStop(1,'rgba(255,220,120,0)');ctx.fillStyle=c;ctx.beginPath();ctx.arc(sx,sy,Math.min(W,H)*.16,0,6.283);ctx.fill();
+ }
+ function frame(ts){
+  raf=0;if(!cur||!cv)return;
+  if(document.hidden){return;}
+  var dt=last?Math.min(.05,(ts-last)/1000):.016;last=ts;T+=dt;if(RM)dt*=.5;
+  wind=Math.sin(T*.13)*18+Math.sin(T*.041+1)*10;
+  ctx.clearRect(0,0,W,H);
+  if(cur==='summer')drawSun();
+  for(var i=0;i<parts.length;i++){var p=parts[i];p.ph+=dt*p.fs*2;
+   var dx=Math.sin(p.ph)*p.sw*dt+wind*dt*(cur==='summer'?.3:1);p.x+=dx;p.y+=p.vy*dt;
+   if(cur==='summer'){if(p.y<-40||p.x<-60||p.x>W+60)spawn(p,true);}
+   else if(p.y>H+30||p.x<-80||p.x>W+80)spawn(p,true);
+   if(cur==='winter'){
+    if(p.k==='f'){var d=p.s*2.4;ctx.globalAlpha=p.a;ctx.drawImage(sprites.flake,p.x-d/2,p.y-d/2,d,d);}
+    else{p.rot+=p.vr*dt;ctx.save();ctx.globalAlpha=p.a;ctx.translate(p.x,p.y);ctx.rotate(p.rot);ctx.drawImage(sprites.crystal,-p.s,-p.s,p.s*2,p.s*2);ctx.restore();}
+   }else if(cur==='summer'){
+    var tw=.55+.45*Math.sin(T*p.tw+p.ph*3);ctx.globalAlpha=p.a*tw;ctx.globalCompositeOperation='lighter';ctx.drawImage(sprites.mote,p.x-p.s/2,p.y-p.s/2,p.s,p.s);ctx.globalCompositeOperation='source-over';
+   }else{
+    p.rot+=p.vr*dt;var fx=Math.cos(T*p.flip+p.ph);if(Math.abs(fx)<.12)fx=fx<0?-.12:.12;
+    ctx.save();ctx.globalAlpha=p.a;ctx.translate(p.x,p.y);ctx.rotate(p.rot);ctx.scale(fx,1);ctx.drawImage(p.img,-p.s/2,-p.s/2,p.s,p.s);ctx.restore();
+   }
+  }
+  ctx.globalAlpha=1;
+  raf=requestAnimationFrame(frame);
+ }
+ function size(){if(!cv)return;DPR=Math.min(1.5,window.devicePixelRatio||1);W=window.innerWidth;H=window.innerHeight;cv.width=Math.round(W*DPR);cv.height=Math.round(H*DPR);ctx.setTransform(DPR,0,0,DPR,0,0);}
+ function ensure(){
+  if(cv)return;
+  cv=document.createElement('canvas');cv.id='its-season';cv.setAttribute('aria-hidden','true');
+  cv.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9990;display:block;opacity:1;visibility:visible'; // saytdagi umumiy canvas{opacity:0} qoidasi bekor
+  document.body.appendChild(cv);ctx=cv.getContext('2d');size();
+  window.addEventListener('resize',function(){var oW=W,oH=H;size();if(Math.abs(W*H-oW*oH)>W*H*.25)build();});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&cur&&!raf){last=0;raf=requestAnimationFrame(frame);}});
+ }
+ function set(s){
+  s=SEASONS[s]?s:'';
+  try{if(s)localStorage.setItem(KEY,s);else localStorage.removeItem(KEY);}catch(e){}
+  if(s===cur)return;
+  cur=s;
+  if(!s){if(raf)cancelAnimationFrame(raf);raf=0;if(cv){cv.remove();cv=null;ctx=null;}return;}
+  if(!document.body){document.addEventListener('DOMContentLoaded',function(){var k=cur;cur='';set(k);});return;}
+  buildSprites();ensure();build();last=0;if(!raf)raf=requestAnimationFrame(frame);
+ }
+ window.ItsSeason={set:set,get:function(){return cur;}};
+ var c0='';try{c0=localStorage.getItem(KEY)||'';}catch(e){}
+ if(c0)set(c0);
+ /* serverdan (ommaviy sitestat): yuklanganda va har 45 s da */
+ function poll(){
+  if(typeof USERS_API_URL==='undefined'||!USERS_API_URL)return;
+  var cb='ssn_cb_'+Date.now()+'_'+((Math.random()*1e6)|0),sc=document.createElement('script'),done=false;
+  function fin(){if(done)return;done=true;try{delete window[cb];}catch(e){window[cb]=undefined;}sc.remove();}
+  window[cb]=function(r){fin();if(r&&r.ok&&'season' in r)set(r.season||'');};
+  sc.onerror=fin;setTimeout(fin,15000);
+  sc.src=USERS_API_URL+(USERS_API_URL.indexOf('?')>=0?'&':'?')+'action=sitestat&callback='+cb+'&_='+Date.now();
+  document.head.appendChild(sc);
+ }
+ setTimeout(poll,1500);setInterval(function(){if(!document.hidden)poll();},45000);
+})();
+</script>
 
 <canvas id="matrixCanvas"></canvas>
 <div class="lion-bg"></div>
@@ -1792,6 +1920,17 @@ body.file-modal-active{overflow:hidden;}
     <div id="us-ad-oldwarn" hidden></div>
     <div id="us-ad-msg">Yuklanmoqda...</div>
     <div class="us-ad-wrap"><table class="us-ad-table"><thead><tr><th>#</th><th>Ism</th><th>Email</th><th>Ruxsat</th><th>Joylashuv</th><th>Davlat / shahar</th><th>IP</th><th>Qurilma</th><th>Brauzer</th><th>Holat</th><th>Faol vaqt</th><th>Oxirgi kirish</th><th>Kirish</th><th></th></tr></thead><tbody id="us-ad-body"></tbody></table></div>
+  </div>
+  <div id="season-card">
+    <div class="msg-h"><b>// SAYT FASLI — EFFEKT</b></div>
+    <div class="ssn-row" id="season-btns">
+      <button type="button" data-ssn="winter">❄ QISH</button>
+      <button type="button" data-ssn="spring">🌸 BAHOR</button>
+      <button type="button" data-ssn="summer">☀ YOZ</button>
+      <button type="button" data-ssn="autumn">🍂 KUZ</button>
+      <button type="button" data-ssn="">✕ O'CHIQ</button>
+    </div>
+    <div id="season-msg" class="sched-status">Yuklanmoqda...</div>
   </div>
   <div id="promo-card">
     <div class="msg-h"><b>// PROMO KOD — AVTOMATIK TASDIQLASH</b></div>
@@ -2153,7 +2292,7 @@ function usKm(a,b,c,d){const R=6371,t=x=>x*Math.PI/180,dl=t(c-a),dg=t(d-b),h=Mat
     schedOn=!!d.schedOn;schedActiveNow=!!d.schedActiveNow;
     if(d.schedStart)$('sched-start').value=d.schedStart;if(d.schedEnd)$('sched-end').value=d.schedEnd;
     renderSchedBtn();
-    promoLoad(d);
+    promoLoad(d);seasonLoad(d);
     headAdmin=(d.headAdmin===undefined)?true:!!d.headAdmin;adminsList=d.admins||[];applyRoleUI();
     try{localStorage.setItem('it_shakh_role_'+String(u.email).toLowerCase(),headAdmin?'head':'added');}catch(e){}
     render();loadMessages();}
@@ -2259,6 +2398,34 @@ function usKm(a,b,c,d){const R=6371,t=x=>x*Math.PI/180,dl=t(c-a),dg=t(d-b),h=Mat
   all.forEach(r=>{if(!r.isAdmin&&Number(r.approvedUntil)&&String(r.approved)==='1'&&aprLeft(r)<=0){r.approved='';r.expiredAt=r.approvedUntil;r.approvedUntil='';r.approvedVia='';}});
   render();if(curModal&&!$('us-modal').hidden){const r=all.find(x=>x.email===curModal);if(r){$('us-mhead').querySelector('b').innerHTML=esc(r.name)+' '+headTag(r);renderAprBtn(r);}}
  },15000);
+ /* ---------- SAYT FASLI (FAQAT bosh admin): qish — qor, bahor — gul barglari, yoz — quyosh, kuz — barglar ---------- */
+ let seasonCur=null; // null — yuklanmoqda; undefined — server eski
+ const SSN_N={winter:'❄ QISH — qor yog‘moqda',spring:'🌸 BAHOR — gul barglari uchmoqda',summer:'☀ YOZ — quyosh nuri',autumn:'🍂 KUZ — barglar to‘kilmoqda','':'✕ O‘CHIQ — effekt yo‘q'};
+ function seasonBtns(){return document.querySelectorAll('#season-btns button');}
+ function seasonLoad(d){seasonCur=('season' in d)?(d.season||''):undefined;renderSeason();}
+ function renderSeason(){
+  const m=$('season-msg');if(!m)return;
+  seasonBtns().forEach(b=>b.classList.toggle('on',typeof seasonCur==='string'&&b.dataset.ssn===seasonCur));
+  if(seasonCur===undefined){m.textContent='⚠ Serverda fasl sozlamasi yo‘q — Apps Script’dagi Code.gs ni yangi versiyaga almashtirib, "New version" deploy qiling.';return;}
+  if(seasonCur===null){m.textContent='Yuklanmoqda...';return;}
+  m.textContent='Hozir saytda: '+SSN_N[seasonCur]+'. Tanlangan fasl barcha kiruvchilarga bosh sahifada ko‘rinadi (ochiq turganlarga 1 daqiqa ichida).';
+ }
+ seasonBtns().forEach(b=>b.onclick=()=>{
+  const u=getGoogleUser();if(!u||!u.credential){reloginMsg('Google sessiyasi tugagan.');return;}
+  const want=b.dataset.ssn,m=$('season-msg'),prev=typeof seasonCur==='string'?seasonCur:'';
+  if(window.ItsSeason)ItsSeason.set(want); // o'zingizda darhol ko'rinadi
+  m.textContent='Saqlanmoqda...';seasonBtns().forEach(x=>x.disabled=true);
+  const send=n=>jsonp('action=seasonset&season='+encodeURIComponent(want)+'&credential='+encodeURIComponent(u.credential),d=>{
+   if(d&&!d.ok&&(d.error==='busy'||d.error==='server')&&n<2){setTimeout(()=>send(n+1),700);return;}
+   seasonBtns().forEach(x=>x.disabled=false);
+   if(d&&d.ok&&d.done==='seasonset'){seasonCur=d.season||'';renderSeason();return;}
+   if(window.ItsSeason)ItsSeason.set(prev); // saqlanmadi — oldingi holat
+   if(d&&d.error==='token'){m.textContent='';reloginMsg('Google sessiyasi eskirgan.');}
+   else if(d&&d.error==='forbidden')m.textContent='Faslni faqat bosh admin o‘zgartira oladi.';
+   else m.textContent='⚠ Server faslni saqlamadi'+(d&&d.error?' ('+d.error+')':'')+' — Apps Script’dagi Code.gs ni yangi versiyaga almashtirib, "New version" deploy qiling.';
+  },t=>{seasonBtns().forEach(x=>x.disabled=false);if(window.ItsSeason)ItsSeason.set(prev);m.textContent=t;});
+  send(0);
+ });
  /* ---------- PROMO KOD (FAQAT bosh admin) ---------- */
  function promoLoad(d){
   promoV=Number(d.promoV)||0;promoOn=!!d.promo;promoCode=d.promo||'';promoUsed=Number(d.promoUsed)||0;
@@ -2451,7 +2618,7 @@ function usKm(a,b,c,d){const R=6371,t=x=>x*Math.PI/180,dl=t(c-a),dg=t(d-b),h=Mat
  /* ---------- ROL: FAQAT BOSH ADMINGA TEGISHLI BO'LIMLARNI KO'RSATISH/YASHIRISH ---------- */
  function applyRoleUI(){
   ['us-ad-lock','us-ad-vpn'].forEach(id=>{const b=$(id);if(b)b.style.display=headAdmin?'':'none';});
-  ['sched-card','admins-card','promo-card'].forEach(id=>{const c=$(id);if(c)c.style.display=headAdmin?'':'none';});
+  ['sched-card','admins-card','promo-card','season-card'].forEach(id=>{const c=$(id);if(c)c.style.display=headAdmin?'':'none';});
   if(headAdmin)renderAdminsList();
  }
  /* ---------- QO'SHIMCHA ADMINLAR (FAQAT bosh admin ko'radi/boshqaradi) ---------- */
