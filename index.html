@@ -1199,6 +1199,27 @@ tr.us-blkrow td{background:rgba(248,113,113,.07)}tr.us-blkrow td:last-child{colo
   .math-question{font-size:28px !important;}
 }
 </style>
+<style id="its-relogin-css">
+/* ===== SESSIYA TUGADI — "Qayta kirish" (Admin bilan bog'lanish yonida) ===== */
+.relogin-btn{display:inline-flex;align-items:center;gap:8px;margin:4px 0 0 10px;padding:11px 20px;border-radius:999px;border:1px solid rgba(251,191,36,.75);background:rgba(251,191,36,.12);color:#fcd34d;font:700 14px Inter,system-ui,sans-serif;cursor:pointer;box-shadow:0 0 0 0 rgba(251,191,36,.45);animation:rlPulse 2s ease-in-out infinite;vertical-align:top}
+.relogin-btn:hover{background:rgba(251,191,36,.22);color:#fff}
+.relogin-btn[hidden],.relogin-note[hidden]{display:none !important}
+@keyframes rlPulse{50%{box-shadow:0 0 0 7px rgba(251,191,36,0)}}
+.relogin-note{margin-top:10px;font:12px/1.5 ui-monospace,Consolas,monospace;color:#fbbf24;opacity:.9}
+@media(max-width:850px){.relogin-btn{margin:10px 0 0 0}.relogin-note{text-align:center}}
+#rl-modal{position:fixed;inset:0;z-index:100500;background:rgba(0,0,0,.74);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:16px}
+#rl-modal[hidden]{display:none !important}
+.rl-box{position:relative;width:min(420px,100%);background:#06101c;border:1px solid rgba(251,191,36,.5);border-radius:16px;padding:26px 22px 20px;text-align:center;box-shadow:0 0 50px rgba(251,191,36,.18);box-sizing:border-box;color:#e2e8f0;font-family:Inter,system-ui,sans-serif}
+.rl-x{position:absolute;top:10px;right:10px;width:32px;height:32px;border-radius:9px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.04);color:#cbd5e1;cursor:pointer;font-size:14px}
+.rl-ic{font-size:38px;line-height:1.2}
+.rl-box h3{margin:8px 0 8px;font-size:19px;color:#fbbf24}
+.rl-box p{margin:0 0 16px;font-size:13px;line-height:1.55;color:#cbd5e1}
+#rl-gbtn{display:flex;justify-content:center;min-height:44px}
+.rl-msg{min-height:18px;margin-top:10px;font:12px/1.4 ui-monospace,Consolas,monospace;color:#94a3b8}
+.rl-msg.ok{color:#34d399}.rl-msg.err{color:#f87171}
+.rl-alt{margin-top:12px;padding:8px 14px;border-radius:9px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:#94a3b8;font:600 12px Inter,system-ui,sans-serif;cursor:pointer}
+.rl-alt:hover{color:#fff;border-color:rgba(56,189,248,.6)}
+</style>
 <style id="its-banner-css">
 /* ===== IT SHAKH — SAYT E'LONI (sana/vaqt qatori ostida, admin yozadi) ===== */
 :root{--bn-h:0px}
@@ -1961,7 +1982,8 @@ html.its-banner-on #its-banner{display:block}
         <div class="hero-text">
             <h1>IT SHAKH<br><span>HACKING</span></h1>
             <p>IT sohasida yuqori darajadagi yechimlar va professional raqamli xavfsizlik. IT olamiga xush kelibsiz.</p>
-            <button type="button" id="contact-admin-open" class="contact-btn">✉ Admin bilan bog‘lanish</button>
+            <button type="button" id="contact-admin-open" class="contact-btn">✉ Admin bilan bog‘lanish</button><button type="button" id="relogin-btn" class="relogin-btn" hidden>🔑 Qayta kirish</button>
+            <div id="relogin-note" class="relogin-note" hidden>⚠ Google sessiyangiz tugadi — davom etish uchun qayta kiring.</div>
         </div>
         <div class="logo-wrap">
             <div class="logo-ring">
@@ -3294,6 +3316,59 @@ function usKm(a,b,c,d){const R=6371,t=x=>x*Math.PI/180,dl=t(c-a),dg=t(d-b),h=Mat
 })();
 </script>
 
+<script id="its-relogin">
+/* ===== SESSIYA TUGADI: oddiy foydalanuvchiga ham "Qayta kirish" ("Admin bilan bog'lanish" yonida) =====
+   Google tokeni ~1 soatda tugaydi. Tugaganda tugma chiqadi; bosilsa Google oynasi ochiladi va yangi token sahifani
+   qayta yuklamasdan saqlanadi (boshqa akkaunt tanlansa — sahifa yangilanadi). Google oynasi yuklanmasa — eski usul. */
+(function(){
+ const $=id=>document.getElementById(id);
+ const CLIENT_ID='506134860126-v75qmbti4m8b0l5ms7h96hhejlj2q1jm.apps.googleusercontent.com';
+ const btn=$('relogin-btn'),note=$('relogin-note');if(!btn)return;
+ function user(){try{return JSON.parse(localStorage.getItem('it_shakh_google_user')||'null');}catch(e){return null;}}
+ function dec(t){try{return JSON.parse(decodeURIComponent(escape(atob(String(t).split('.')[1].replace(/-/g,'+').replace(/_/g,'/')))));}catch(e){try{return JSON.parse(atob(String(t).split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));}catch(x){return null;}}}
+ function expired(u){if(!u||!u.email)return false;const p=u.credential?dec(u.credential):null;return !p||!p.exp||p.exp*1000<Date.now()+60000;}
+ function check(){const show=expired(user());btn.hidden=!show;note.hidden=!show;}
+ let modal=null;
+ function say(t,c){const m=modal&&modal.querySelector('.rl-msg');if(m){m.textContent=t||'';m.className='rl-msg'+(c?' '+c:'');}}
+ function fallback(){try{localStorage.removeItem('it_shakh_google_user');}catch(e){}location.reload();}
+ function onCred(r){
+  const p=r&&r.credential?dec(r.credential):null;if(!p||!p.email){say('Kirish bajarilmadi. Qayta urinib ko‘ring.','err');return;}
+  const old=user(),same=old&&String(old.email||'').toLowerCase()===String(p.email).toLowerCase();
+  try{localStorage.setItem('it_shakh_google_user',JSON.stringify({name:p.name||'',email:p.email||'',picture:p.picture||'',credential:r.credential}));}catch(e){}
+  if(!same){try{sessionStorage.removeItem('it_shakh_system_started');sessionStorage.removeItem('it_shakh_math_verified');}catch(e){}location.reload();return;}
+  try{if(window.registerLogin){localStorage.setItem('it_shakh_user_reg',new Date().toISOString().slice(0,10));window.registerLogin(r.credential);}}catch(e){}
+  say('✓ Qayta kirildi. Sessiya yangilandi.','ok');check();
+  try{if(window.__itsAprTick)window.__itsAprTick();}catch(e){}
+  setTimeout(close,900);
+ }
+ function build(){
+  if(modal)return modal;
+  modal=document.createElement('div');modal.id='rl-modal';modal.hidden=true;modal.setAttribute('role','dialog');
+  modal.innerHTML='<div class="rl-box"><button type="button" class="rl-x" aria-label="Yopish">✕</button><div class="rl-ic">🔑</div><h3>Sessiya tugadi</h3><p>Xavfsizlik uchun Google sessiyasi taxminan 1 soatda tugaydi. Davom etish uchun Google hisobingiz bilan qayta kiring.</p><div id="rl-gbtn"></div><div class="rl-msg"></div><button type="button" class="rl-alt">Google tugmasi chiqmasa — sahifani yangilab kirish</button></div>';
+  document.body.appendChild(modal);
+  modal.querySelector('.rl-x').onclick=close;modal.querySelector('.rl-alt').onclick=fallback;
+  modal.addEventListener('click',e=>{if(e.target===modal)close();});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modal&&!modal.hidden)close();});
+  return modal;
+ }
+ function close(){if(modal)modal.hidden=true;}
+ let tries=0;
+ function renderG(){
+  const box=$('rl-gbtn');if(!box)return;
+  if(!(window.google&&google.accounts&&google.accounts.id)){if(++tries<25){setTimeout(renderG,200);}else say('Google oynasi yuklanmadi — pastdagi tugma orqali kiring.','err');return;}
+  try{
+   google.accounts.id.initialize({client_id:CLIENT_ID,callback:onCred,auto_select:false,cancel_on_tap_outside:true,context:'signin'});
+   box.innerHTML='';google.accounts.id.renderButton(box,{type:'standard',theme:'filled_black',size:'large',text:'signin_with',shape:'pill',logo_alignment:'left',width:Math.min(320,Math.max(220,box.clientWidth||300))});
+  }catch(e){say('Google oynasi ochilmadi — pastdagi tugma orqali kiring.','err');}
+ }
+ function open(){build();modal.hidden=false;say('');tries=0;renderG();}
+ btn.onclick=open;
+ window.ItsRelogin={open:open,check:check,isExpired:()=>expired(user())};
+ check();setInterval(check,15000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)check();});
+ window.addEventListener('storage',check);
+})();
+</script>
 <script>
 /* ===== ADMINGA XABAR YOZISH =====
    Tizimga kirgan va bloklanmagan har qanday foydalanuvchi adminga qisqa xabar yuborishi mumkin.
@@ -3314,7 +3389,7 @@ function usKm(a,b,c,d){const R=6371,t=x=>x*Math.PI/180,dl=t(c-a),dg=t(d-b),h=Mat
  function setMsg(t,cls){const m=$('ct-msg');if(!m)return;m.textContent=t||'';m.className=cls||'';}
  function open_(){
   const u=getGoogleUser();
-  if(!u||!u.credential||expMs(u.credential)<Date.now()+10000){alert('Xabar yuborish uchun avval Google orqali tizimga kiring.');return;}
+  if(!u||!u.credential||expMs(u.credential)<Date.now()+10000){if(u&&u.email&&window.ItsRelogin){ItsRelogin.open();return;}alert('Xabar yuborish uchun avval Google orqali tizimga kiring.');return;}
   $('ct-text').value='';$('ct-cnt-n').textContent='0';setMsg('');$('ct-send').disabled=false;
   $('ct-modal').hidden=false;document.body.style.overflow='hidden';setTimeout(()=>$('ct-text').focus(),50);
  }
