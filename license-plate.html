@@ -1747,6 +1747,24 @@ function drawOfficialFlag(ctx, isoCode, x, y, w, h) {
     ctx.restore();
 }
 
+// Telefon tuzatishi: shrift metrikasi (ascent/descent) Android va Windows da har xil o'qiladi, shuning uchun
+// textBaseline='middle' ba'zi qurilmada harflarni yuqoriga surib, plastinadan chiqarib yuboradi. Bu yerda harfning
+// haqiqiy "siyoh" chegarasi o'lchanadi; siljish katta bo'lsa (> 0.12 em) -- harflar o'z markaziga qaytariladi.
+// Kompyuterda (metrika to'g'ri) siljish kichik -- hech narsa o'zgarmaydi.
+function plateInkOffset(profile) {
+    try {
+        textLayerCtx.save();
+        textLayerCtx.font = `${profile.weight} 100px ${profile.family}`;
+        textLayerCtx.textBaseline = 'middle';
+        const m = textLayerCtx.measureText('0');
+        textLayerCtx.restore();
+        const a = m && m.actualBoundingBoxAscent, d = m && m.actualBoundingBoxDescent;
+        if (!isFinite(a) || !isFinite(d) || a + d < 20) return 0;
+        const r = (d - a) / 200;
+        return Math.abs(r) < 0.12 ? 0 : r;
+    } catch (e) { return 0; }
+}
+
 // ==================== ORIGINAL ZAVOD SHRIFTI + TOZA 3D SHTAMP ENGINE ====================
 function drawAuthenticPlateText(targetCtx, text, centerX, centerY, baseSize, fillColor, bgFillColor, fontKey, maxTotalWidth = null, forceUniformHeight = false) {
     if (!text) return;
@@ -1762,6 +1780,7 @@ function drawAuthenticPlateText(targetCtx, text, centerX, centerY, baseSize, fil
     const chars = Array.from(text);
     const glyphItems = [];
     let totalWidth = 0;
+    const inkOff = plateInkOffset(profile);
 
     textLayerCtx.save();
     for (let i = 0; i < chars.length; i++) {
@@ -1831,11 +1850,12 @@ function drawAuthenticPlateText(targetCtx, text, centerX, centerY, baseSize, fil
                 ctxPass.font = `${profile.weight} ${item.charFontSize}px ${profile.family}`;
                 ctxPass.textAlign = 'center';
                 ctxPass.textBaseline = 'middle';
-                ctxPass.fillText(item.ch, 0, 0);
+                const oy = -inkOff * item.charFontSize;
+                ctxPass.fillText(item.ch, 0, oy);
                 if (profile.strokeBoost > 0) {
                     ctxPass.lineWidth = item.charFontSize * profile.strokeBoost;
                     ctxPass.lineJoin = 'round';
-                    ctxPass.strokeText(item.ch, 0, 0);
+                    ctxPass.strokeText(item.ch, 0, oy);
                 }
             }
             ctxPass.restore();
