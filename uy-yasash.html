@@ -7281,7 +7281,7 @@ async function buildYtyp(mapName, list) { // list: [{name, txd, lodDist, bbMin, 
     const mb = new MetaB(); mb.addBlock('CMapTypes');
     const ptrs = list.map(a => {
         const A = sbuf(144), h = joaat(a.name), t = joaat(a.txd || a.name);
-        W.f(A.d, 8, a.lodDist); W.u32(A.d, 12, a.flags == null ? 32 : a.flags); W.u32(A.d, 16, a.special || 0); W.v3(A.d, 32, a.bbMin); W.v3(A.d, 48, a.bbMax); W.v3(A.d, 64, a.bsCentre); W.f(A.d, 80, a.bsRadius); W.f(A.d, 84, a.hdTextureDist || 60);
+        W.f(A.d, 8, a.lodDist); W.u32(A.d, 12, a.flags == null ? 32 : a.flags); W.u32(A.d, 16, a.special || 0); W.v3(A.d, 32, a.bbMin); W.v3(A.d, 48, a.bbMax); W.v3(A.d, 64, a.bsCentre); W.f(A.d, 80, a.bsRadius); W.f(A.d, 84, a.hdTextureDist || 150);
         W.u32(A.d, 88, h); W.u32(A.d, 92, t); W.u32(A.d, 96, 0); W.u32(A.d, 100, 0); W.u32(A.d, 104, a.physics ? h : 0); W.i32(A.d, 108, 2); W.u32(A.d, 112, h);
         return mb.add('CBaseArchetypeDef', A.u).ptr;
     });
@@ -7302,13 +7302,13 @@ async function buildYmap(a) { // a: {name, entities:[{archetype, pos, heading, l
         const E = sbuf(128), q = headingQuat(e.heading), X = entityExtents(e.pos, e.heading, e.bbMin, e.bbMax, e.lodDist);
         for (let k = 0; k < 3; k++) { emn[k] = Math.min(emn[k], X.emn[k]); emx[k] = Math.max(emx[k], X.emx[k]); smn[k] = Math.min(smn[k], X.smn[k]); smx[k] = Math.max(smx[k], X.smx[k]); }
         const guid = ((joaat(e.archetype) ^ Math.imul(ei + 1, 0x9e3779b1)) >>> 0) || 1;
-        W.u32(E.d, 8, joaat(e.archetype)); W.u32(E.d, 12, e.flags == null ? (32 | 0x80000 | 0x100000) : e.flags); W.u32(E.d, 16, guid); W.v3(E.d, 32, e.pos); W.v4(E.d, 48, q); W.f(E.d, 64, 1); W.f(E.d, 68, 1); W.i32(E.d, 72, -1);
-        W.f(E.d, 76, e.lodDist); W.f(E.d, 80, 0); W.i32(E.d, 84, 5); W.u32(E.d, 88, 0); W.i32(E.d, 92, 0); W.i32(E.d, 112, 255); W.i32(E.d, 116, 255); W.u32(E.d, 120, 0);
+        W.u32(E.d, 8, joaat(e.archetype)); W.u32(E.d, 12, e.flags == null ? 0x180000 : e.flags); W.u32(E.d, 16, guid); W.v3(E.d, 32, e.pos); W.v4(E.d, 48, q); W.f(E.d, 64, 1); W.f(E.d, 68, 1); W.i32(E.d, 72, e.parentIndex == null ? -1 : e.parentIndex);
+        W.f(E.d, 76, e.lodDist); W.f(E.d, 80, e.childLodDist || 0); W.i32(E.d, 84, e.lodLevel == null ? 5 : e.lodLevel); W.u32(E.d, 88, e.numChildren || 0); W.i32(E.d, 92, 0); W.i32(E.d, 112, 255); W.i32(E.d, 116, 255); W.u32(E.d, 120, 0);
         return mb.add('CEntityDef', E.u).ptr;
     });
     const pa = sbuf(ptrs.length * 8); ptrs.forEach((v, i) => W.u32(pa.d, i * 8, v)); const arr = mb.add(7, pa.u);
     const sN = mb.str(a.name), sE = mb.str('IT SHAKH uy-yasash'), sT = mb.str(a.stamp || '01 January 2026 00:00'), M = sbuf(512);
-    W.u32(M.d, 8, joaat(a.name)); W.u32(M.d, 16, 0); W.u32(M.d, 20, 1); W.v3(M.d, 32, smn); W.v3(M.d, 48, smx); W.v3(M.d, 64, emn); W.v3(M.d, 80, emx);
+    W.u32(M.d, 8, joaat(a.name)); W.u32(M.d, 12, a.parent ? joaat(a.parent) : 0); W.u32(M.d, 16, a.flags || 0); W.u32(M.d, 20, a.contentFlags == null ? 1 : a.contentFlags); W.v3(M.d, 32, smn); W.v3(M.d, 48, smx); W.v3(M.d, 64, emn); W.v3(M.d, 80, emx);
     W.u32(M.d, 96, arr.ptr); W.u16(M.d, 104, ptrs.length); W.u16(M.d, 106, ptrs.length);
     const cp = (o, s) => { W.u32(M.d, o, s.ptr); W.u16(M.d, o + 8, s.len); W.u16(M.d, o + 10, s.len); };
     cp(440 + 8, sN); cp(440 + 24, sE); cp(440 + 56, sT);
@@ -7361,22 +7361,33 @@ const YMF_PSCH = new Uint32Array([
     0x2c325290, 0x38767a8f, 0x0d000050, 0x0000000a,
     0x01000001, 0x21569096, 0x00000000
 ]);
-function buildManifestYmf(imapName, itypNames) {
-    const ityps = (itypNames && itypNames.length ? itypNames : [imapName]).map(x => typeof x === 'number' ? (x >>> 0) : joaat(x));
-    const k = ityps.length, psinLen = 16 + 4 * k + 24 + 96, pmapLen = 64, total = psinLen + pmapLen + YMF_PSCH.byteLength;
-    const out = new Uint8Array(total), dv = dvOf(out);
+function buildManifestYmf(imapNames, itypNames) {
+    const list = Array.isArray(imapNames) && typeof imapNames[0] === 'object'
+        ? imapNames
+        : (Array.isArray(imapNames) ? imapNames : [imapNames]).map(im => ({ imap: im, ityps: itypNames && itypNames.length ? itypNames : [im] }));
+    const hOf = x => typeof x === 'number' ? (x >>> 0) : joaat(x);
+    const flat = [];
+    const recs = list.map(r => {
+        const off = flat.length * 4, hs = (r.ityps || []).map(hOf);
+        flat.push(...hs);
+        return { imap: hOf(r.imap), off, cnt: hs.length };
+    });
+    const hLen = flat.length * 4, mLen = recs.length * 24, psinLen = 16 + hLen + mLen + 96, pmapLen = 64;
+    const out = new Uint8Array(psinLen + pmapLen + YMF_PSCH.byteLength), dv = dvOf(out);
     const w32 = (o, v) => dv.setUint32(o, v >>> 0, false), w16 = (o, v) => dv.setUint16(o, v & 0xFFFF, false);
     w32(0, 0x5053494E); w32(4, psinLen); // PSIN (Big-Endian PSO)
-    ityps.forEach((h, i) => w32(16 + i * 4, h)); // Block 1: itypDepArray
-    const b2 = 16 + 4 * k; // Block 2: CImapDependencies
-    w32(b2, typeof imapName === 'number' ? (imapName >>> 0) : joaat(imapName));
-    w32(b2 + 8, 1); w16(b2 + 16, k); w16(b2 + 18, k);
-    const b3 = b2 + 24; // Block 3: CPackFileMetaData
-    w32(b3 + 0x30, 2); w16(b3 + 0x38, 1); w16(b3 + 0x3A, 1);
+    flat.forEach((h, i) => w32(16 + i * 4, h)); // Block 1: itypDepArray
+    const b2 = 16 + hLen; // Block 2: CImapDependencies
+    recs.forEach((r, i) => {
+        const q = b2 + i * 24;
+        w32(q, r.imap); w32(q + 8, ((r.off << 12) | 1) >>> 0); w16(q + 16, r.cnt); w16(q + 18, r.cnt);
+    });
+    const b3 = b2 + mLen; // Block 3: CPackFileMetaData
+    w32(b3 + 0x30, 2); w16(b3 + 0x38, recs.length); w16(b3 + 0x3A, recs.length);
     const pm = psinLen; // PMAP
     w32(pm, 0x504D4150); w32(pm + 4, pmapLen); w32(pm + 8, 3); w16(pm + 12, 3); w16(pm + 14, 0x7070);
-    w32(pm + 16, 6); w32(pm + 20, 16); w32(pm + 28, 4 * k);
-    w32(pm + 32, 0xC11F3EE1); w32(pm + 36, b2); w32(pm + 44, 24);
+    w32(pm + 16, 6); w32(pm + 20, 16); w32(pm + 28, hLen);
+    w32(pm + 32, 0xC11F3EE1); w32(pm + 36, b2); w32(pm + 44, mLen);
     w32(pm + 48, 0x93A68A2F); w32(pm + 52, b3); w32(pm + 60, 96);
     const ps = pm + pmapLen; // PSCH
     for (let i = 0; i < YMF_PSCH.length; i++) w32(ps + i * 4, YMF_PSCH[i]);
@@ -7508,8 +7519,14 @@ async function buildHouseDlc(o) {
         });
     };
     const bsR = y => Math.max(y.radius, Math.hypot(...[0, 1, 2].map(a => Math.max(Math.abs(y.bbMin[a] - y.center[a]), Math.abs(y.bbMax[a] - y.center[a])))));
-    const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats: matsOf(o.model, o.texOf), colMeshes: o.colModel ? o.colModel.meshes : null });
-    const lod = Math.max(20, Math.min(3000, +o.lodDist || 300)), pos = [+o.x || 0, +o.y || 0, +o.z || 0], hd = +o.heading || 0, hr = hd * Math.PI / 180, ch = Math.cos(hr), sh = Math.sin(hr);
+    const houseMats = matsOf(o.model, o.texOf);
+    const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats: houseMats, colMeshes: o.colModel ? o.colModel.meshes : null });
+    const ydrLod = await buildYdr({ name: N + '_lod', meshes: o.model.meshes, mats: houseMats, colMeshes: null });
+    const ydrSlod = await buildYdr({ name: N + '_slod', meshes: o.model.meshes, mats: houseMats, colMeshes: null });
+    const lod = Math.max(50, Math.min(4000, +o.lodDist || 1500)), pos = [+o.x || 0, +o.y || 0, +o.z || 0], hd = +o.heading || 0, hr = hd * Math.PI / 180, ch = Math.cos(hr), sh = Math.sin(hr);
+    const hdLod = Math.min(350, Math.max(150, Math.round(lod * 0.25)));
+    const midLod = Math.max(hdLod + 50, Math.round((hdLod + lod) / 2));
+    const slodLod = Math.max(midLod + 50, lod);
     const doors = [];
     for (const [k, d] of (o.doors || []).entries()) {
         const dn = N + '_d' + (k + 1), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
@@ -7524,19 +7541,38 @@ async function buildHouseDlc(o) {
     const used = new Set([ydr].concat(doors.map(x => x.ydr)).flatMap(y => y.shaders.map(s => s.tex))), texs = [];
     for (const [k, t] of texByKey) if (used.has(k)) texs.push({ name: k, enc: texEncode(t) });
     const ytd = await buildYtd(texs);
-    const ytyp = await buildYtyp(N, [{ name: N, txd: N, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: bsR(ydr), physics: !!ydr.bound, flags: 32 }]
-        .concat(doors.map(x => ({ name: x.name, txd: N, lodDist: lod, bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, bsCentre: x.ydr.center, bsRadius: bsR(x.ydr), physics: true, flags: DOOR_FLAGS, special: DOOR_SPECIAL }))));
-    const ym = await buildYmap({ name: N, stamp: o.stamp, entities: [{ archetype: N, pos, heading: hd, lodDist: lod, bbMin: ydr.bbMin, bbMax: ydr.bbMax }]
-        .concat(doors.map(x => ({ archetype: x.name, pos: x.pos, heading: x.heading, lodDist: lod, bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, flags: 0x80000 | 0x100000 }))) });
-    const ymf = buildManifestYmf(N, [N]);
-    const inner = await buildRpf({ dir: true, kids: [{ name: N + '.ydr', data: ydr.bytes, res: true }, { name: N + '.ytd', data: ytd.bytes, res: true }]
-        .concat(doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes, res: true }))) });
-    const metaInner = await buildRpf({ dir: true, kids: [{ name: '_manifest.ymf', data: ymf }, { name: N + '.ytyp', data: ytyp, res: true }, { name: N + '.ymap', data: ym.bytes, res: true }] });
+    const rad = bsR(ydr), hdTexD = Math.min(180, hdLod);
+    const ytyp = await buildYtyp(N, [
+        { name: N, txd: N, lodDist: hdLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: !!ydr.bound, flags: 32 },
+        { name: N + '_lod', txd: N, lodDist: midLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: false, flags: 0 },
+        { name: N + '_slod', txd: N, lodDist: slodLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: false, flags: 0 }
+    ].concat(doors.map(x => ({ name: x.name, txd: N, lodDist: Math.min(hdLod, 150), bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, bsCentre: x.ydr.center, bsRadius: bsR(x.ydr), physics: true, flags: DOOR_FLAGS, special: DOOR_SPECIAL }))));
+    const lodMapName = N + '_lod';
+    const ymLod = await buildYmap({ name: lodMapName, flags: 2, contentFlags: 18, stamp: o.stamp, entities: [
+        { archetype: N + '_slod', pos, heading: hd, lodDist: slodLod, childLodDist: midLod, lodLevel: 2, numChildren: 1, parentIndex: -1, flags: 0x180000, bbMin: ydr.bbMin, bbMax: ydr.bbMax },
+        { archetype: N + '_lod', pos, heading: hd, lodDist: midLod, childLodDist: hdLod, lodLevel: 1, numChildren: 1, parentIndex: 0, flags: 0x180000, bbMin: ydr.bbMin, bbMax: ydr.bbMax }
+    ] });
+    const ym = await buildYmap({ name: N, parent: lodMapName, flags: 0, contentFlags: 1, stamp: o.stamp, entities: [
+        { archetype: N, pos, heading: hd, lodDist: hdLod, childLodDist: 0, lodLevel: 0, numChildren: 0, parentIndex: 1, flags: 0x180008, bbMin: ydr.bbMin, bbMax: ydr.bbMax }
+    ].concat(doors.map(x => ({ archetype: x.name, pos: x.pos, heading: x.heading, lodDist: Math.min(hdLod, 150), lodLevel: 5, parentIndex: -1, flags: 0x180000, bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax }))) });
+    const ymf = buildManifestYmf([{ imap: lodMapName, ityps: [N] }, { imap: N, ityps: [N] }]);
+    const inner = await buildRpf({ dir: true, kids: [
+        { name: N + '.ydr', data: ydr.bytes, res: true },
+        { name: N + '_lod.ydr', data: ydrLod.bytes, res: true },
+        { name: N + '_slod.ydr', data: ydrSlod.bytes, res: true },
+        { name: N + '.ytd', data: ytd.bytes, res: true }
+    ].concat(doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes, res: true }))) });
+    const metaInner = await buildRpf({ dir: true, kids: [
+        { name: '_manifest.ymf', data: ymf },
+        { name: N + '.ytyp', data: ytyp, res: true },
+        { name: lodMapName + '.ymap', data: ymLod.bytes, res: true },
+        { name: N + '.ymap', data: ym.bytes, res: true }
+    ] });
     const X = dlcXml(N);
     const rpf = await buildRpf({ dir: true, kids: [{ name: 'content.xml', data: TEN.encode(X.content) }, { name: 'setup2.xml', data: TEN.encode(X.setup) },
         { dir: true, name: 'x64', kids: [{ dir: true, name: 'levels', kids: [{ dir: true, name: 'gta5', kids: [{ dir: true, name: N, kids: [{ name: N + '.rpf', data: inner, raw: true }, { name: N + '_metadata.rpf', data: metaInner, raw: true }] }] }] }] }] });
-    return { name: N, rpf, files: { ydr: ydr.bytes, ytd: ytd.bytes, ytyp, ymap: ym.bytes, ymf, innerRpf: inner, metaRpf: metaInner }, doorFiles: doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes })), xml: X,
-        info: { tris: ydr.tris, verts: ydr.verts, geoms: ydr.geoms, shaders: ydr.shaders, textures: texs.length, bound: ydr.bound, size: [0, 1, 2].map(a => ydr.renderMax[a] - ydr.renderMin[a]), extents: ym.extents, lod,
+    return { name: N, rpf, files: { ydr: ydr.bytes, ydrLod: ydrLod.bytes, ydrSlod: ydrSlod.bytes, ytd: ytd.bytes, ytyp, ymap: ym.bytes, ymapLod: ymLod.bytes, ymf, innerRpf: inner, metaRpf: metaInner }, doorFiles: doors.map(x => ({ name: x.name + '.ydr', data: x.ydr.bytes })), xml: X,
+        info: { tris: ydr.tris, verts: ydr.verts, geoms: ydr.geoms, shaders: ydr.shaders, textures: texs.length, bound: ydr.bound, size: [0, 1, 2].map(a => ydr.renderMax[a] - ydr.renderMin[a]), extents: ymLod.extents, lod: slodLod,
             doors: doors.map(x => ({ name: x.name, pos: x.pos, heading: x.heading, W: x.W, H: x.H })) } };
 }
 return { joaat, joaatCS, assetName, buildHouseDlc, _t: { buildYdr, buildYtd, buildYtyp, buildYmap, buildManifestYmf, buildRpf, texEncode, prepGeoms, colTris, splitCol, bvhBuild, dlcXml, headingQuat, SI, EI } };
@@ -7545,8 +7581,8 @@ return { joaat, joaatCS, assetName, buildHouseDlc, _t: { buildYdr, buildYtd, bui
 let G5H = null;
 async function g5Deflate(u8) { if (typeof CompressionStream === 'undefined') return null; const cs = new CompressionStream('deflate-raw'), w = cs.writable.getWriter(); w.write(u8).catch(() => {}); w.close().catch(() => {}); return new Uint8Array(await new Response(cs.readable).arrayBuffer()); }
 const g5Api = () => G5H || (G5H = makeG5House({ encodeDxt, deflateRaw: g5Deflate }));
-const G5DEF = { g5x: -1336, g5y: -3044, g5z: 13.9, g5rot: 0, g5draw: 300, g5tx: 1024 };
-function g5Defaults(E) { for (const k in G5DEF) if (typeof E[k] !== 'number' || !isFinite(E[k])) E[k] = G5DEF[k]; }
+const G5DEF = { g5x: -1336, g5y: -3044, g5z: 13.9, g5rot: 0, g5draw: 1500, g5tx: 1024 };
+function g5Defaults(E) { if (!E.g5v2 && E.g5draw === 300) { E.g5draw = 1500; E.g5v2 = 1; } else if (!E.g5v2 && typeof E.g5draw === 'number') E.g5v2 = 1; for (const k in G5DEF) if (typeof E[k] !== 'number' || !isFinite(E[k])) E[k] = G5DEF[k]; }
 function renderExportG5(box, E) {
     g5Defaults(E);
     box.appendChild(el('div', 'h', 'GTA 5 xaritasi (addon — dlc.rpf)'));
@@ -7555,7 +7591,7 @@ function renderExportG5(box, E) {
     { const rr = el('div', 'acts'); rr.style.margin = '2px 0 4px'; box.appendChild(rr); const lt = el('span', 'note', 'Burilish: <b>' + (E.g5rot || 0) + '°</b>'); lt.style.alignSelf = 'center'; rr.appendChild(lt);
       const rot = d => () => { E.g5rot = Math.round(((((E.g5rot || 0) + d) % 360) + 360) % 360 * 10) / 10; commit(); renderExport(); }; btn(rr, '⟲ 15°', rot(15)); btn(rr, '⟳ 15°', rot(-15)); btn(rr, '⟲ 90°', rot(90)); btn(rr, '⟳ 90°', rot(-90)); btn(rr, 'Tiklash', () => { E.g5rot = 0; commit(); renderExport(); }); }
     { const a = el('div', 'acts'); a.style.margin = '2px 0 8px'; box.appendChild(a); const mb = btn(a, '📍 GTA 5 xaritasidan joy tanlash (2D / 3D)', () => openMap(G5UI.ready ? 'g5-3d' : 'g5-2d', 'g5'), 'pri'); mb.style.flex = '1 1 100%'; mb.style.height = '36px'; }
-    const r2 = rowOf(box); field(r2, 'Ko‘rinish masofasi (m)', E, 'g5draw', { min: 50, max: 1500, step: 10 }); field(r2, 'Tekstura maks. o‘lcham', E, 'g5tx', { type: 'sel', num: true, opts: [[256, '256'], [512, '512'], [1024, '1024'], [2048, '2048']] });
+    const r2 = rowOf(box); field(r2, 'Ko‘rinish masofasi (m)', E, 'g5draw', { min: 100, max: 3000, step: 50 }); field(r2, 'Tekstura maks. o‘lcham', E, 'g5tx', { type: 'sel', num: true, opts: [[256, '256'], [512, '512'], [1024, '1024'], [2048, '2048']] });
     const a = el('div', 'acts'); box.appendChild(a); const b = btn(a, 'GTA 5 paketi (.ZIP: dlc.rpf)', exportG5, 'pri'); b.id = 'g5btn'; b.style.flex = '1 1 100%'; b.style.height = '40px';
     box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. «O‘yinda ochiladigan» deb belgilangan eshik va garajlar GTA 5 da <b>itarib ochiladigan</b> fizik eshik bo‘ladi (skript kerak emas). Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
 }
@@ -7618,8 +7654,8 @@ function g5Readme(R, E, nMods) {
         '      ' + R.xml.dlclist,
         '4. O‘yinni ishga tushiring va yuqoridagi koordinataga boring.', '',
         'PAKET ICHIDA (dlc.rpf):', '   content.xml, setup2.xml',
-        '   x64\\levels\\gta5\\' + N + '\\' + N + '.rpf -> ' + N + '.ydr (model + kolliziya), ' + N + '.ytd (tekstura)' + (I.doors.length ? ', ' + I.doors.map(d => d.name + '.ydr').join(', ') + ' (eshiklar)' : ''),
-        '   x64\\levels\\gta5\\' + N + '\\' + N + '_metadata.rpf -> _manifest.ymf, ' + N + '.ytyp, ' + N + '.ymap',
+        '   x64\\levels\\gta5\\' + N + '\\' + N + '.rpf -> ' + N + '.ydr (HD + kolliziya), ' + N + '_lod.ydr, ' + N + '_slod.ydr, ' + N + '.ytd (tekstura)' + (I.doors.length ? ', ' + I.doors.map(d => d.name + '.ydr').join(', ') + ' (eshiklar)' : ''),
+        '   x64\\levels\\gta5\\' + N + '\\' + N + '_metadata.rpf -> _manifest.ymf, ' + N + '.ytyp, ' + N + '_lod.ymap, ' + N + '.ymap',
         '"alohida" papkasida — xuddi shu fayllar (CodeWalker yoki o‘z custom_maps paketingizga qo‘lda qo‘shish uchun).', '',
         'ESLATMALAR:',
         '- "O‘yinda ochiladigan" deb belgilangan eshik va garajlar GTA 5 da fizik eshik bo‘ladi: yurib borib itarsangiz (yoki mashina bilan) ochiladi, skript kerak emas.',
@@ -7639,7 +7675,7 @@ async function exportG5() {
         const tsh = {}, doors = (X.doors || []).map((dr, k) => { const lm = buildLeaf(S.P, dr, 'g5d' + (k + 1)); return lm ? { model: lm, texOf: g5TexOf(lm, E.g5tx, tsh), local: [dr.x - X.c[0], dr.y - X.c[1], dr.z], phi: dr.phi } : null; }).filter(Boolean);
         const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx, tsh), doors, x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
-        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })), R.doorFiles.map(f => ({ name: 'alohida/' + f.name, data: f.data })));
+        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })), R.doorFiles.map(f => ({ name: 'alohida/' + f.name, data: f.data })));
         const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
         toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + R.name + ' — ' + R.info.tris + ' uchburchak, ' + R.info.textures + ' tekstura, kolliziya ' + (R.info.bound ? R.info.bound.tris : 0) + ' uchburchak' + (M.nMods ? ', ' + M.nMods + ' ta mod' : '') + (R.info.doors.length ? ', ' + R.info.doors.length + ' ta ochiladigan eshik' : '') + '. Joy ' + E.g5x + ', ' + E.g5y + ', ' + E.g5z + '. dlclist.xml: ' + R.xml.dlclist + fontWarn(X), !!(X.bad && X.bad.length));
     } catch (e) { console.error(e); toast('GTA 5 eksportida xato: ' + e.message, true); }
