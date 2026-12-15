@@ -6394,11 +6394,18 @@ function modHouseBox() { const m = S.model; if (m && m.bb) return m.bb; return {
 function updateMods() {
     if (!V3.r) return; if (!V3.mods) { V3.mods = new THREE.Group(); V3.mods.rotation.x = -Math.PI / 2; V3.scene.add(V3.mods); }
     const grp = V3.mods; while (grp.children.length) grp.remove(grp.children[0]); let far = 0;
+    const sky = (X && X.env && X.env.sky) || 'default', showNight = sky !== 'day' && sky !== 'mist';
     for (const it of modInst()) {
         if (it.on === false) continue; let m; try { m = modLoad(it.id); } catch (e) { console.error(e); continue; } if (!m) continue;
-        const g = new THREE.Group(); g.position.set(it.x, it.y, it.z); g.rotation.z = (it.rz || 0) * Math.PI / 180; g.scale.setScalar(modK(it));
-        for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); } grp.add(g);
-        far = Math.max(far, Math.hypot(it.x, it.y) + Math.hypot(m.size[0], m.size[1], m.size[2]) * modK(it));
+        const g = new THREE.Group(); g.position.set(it.x, it.y, it.z); g.rotation.z = (it.rz || 0) * Math.PI / 180; const k = modK(it); g.scale.setScalar(k);
+        const G = MOD_GLOW[it.id] && modSolo(it.id).glow !== false;
+        if (G && showNight && typeof modThreeNight === 'function') {
+            for (const me of modThreeNight(m, k)) { me.frustumCulled = false; g.add(me); }
+        } else {
+            for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); }
+        }
+        grp.add(g);
+        far = Math.max(far, Math.hypot(it.x, it.y) + Math.hypot(m.size[0], m.size[1], m.size[2]) * k);
     }
     V3.modL = far; V3.cam.far = far > 0 ? Math.max(800, far * 3) : 800; V3.cam.near = far > 300 ? 0.5 : 0.1; V3.cam.updateProjectionMatrix(); if (V3.ground) { const k = Math.max(1, far / 100); V3.ground.scale.set(k, k, 1); }
     if (V3.scene.fog && far > 0) { V3.scene.fog.near = Math.max(V3.scene.fog.near, far * 1.5); V3.scene.fog.far = Math.max(V3.scene.fog.far, far * 4); } V3.need = true;
@@ -6418,7 +6425,7 @@ function drawModsPlan() {
 /* --- GTA paketi uchun --- */
 const modColOf = (m, k, name, id) => exportCol({ name, meshes: modScaled(m, k).meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
 const modColPart = (m, k, p, name, id) => exportCol({ name, meshes: p.meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
-const modDraw = (def, k) => Math.round(Math.min(3000, Math.max(100, def.draw * k)));
+const modDraw = (def, k) => def.realH ? Math.round(Math.min(3000, Math.max(900, def.draw * Math.max(k, 0.75)))) : Math.round(Math.min(3000, Math.max(100, def.draw * k)));
 function modQuat(rz) { const h = (rz || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)].map(v => String(Math.round(v * 10000) / 10000)).join(', '); }
 const fmtN = v => String(Math.round(v * 10000) / 10000);
 async function exportModPack(id, k, pos) {
@@ -6426,68 +6433,219 @@ async function exportModPack(id, k, pos) {
         k = k > 0 ? k : 1; const m = modLoad(id), E = pos ? Object.assign({}, S.P.exp, pos) : S.P.exp, def = m.def, fn = def.file + kName(k), z = E.z - m.mn[2] * k, dr = modDraw(def, k), parts = modParts(m, k), np = parts.length, pn = a => modPartName(m, k, a, np), pid = a => Math.min(19999, E.id + a);
         const po = { name: fn, txd: def.file, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z, draw: dr, flags: 0, interior: 0, parts: parts.map((p, a) => ({ name: pn(a), id: pid(a), dx: 0, dy: 0, dz: 0 })) };
         const glow = pos && pos.glow ? sanGlow(m, k, parts, pid(np), dr, E.txMax) : null;
+        const dffsOut = glow && glow.parts ? glow.parts : parts.map((p, a) => glow && a === glow.pi ? glow.dff : p.dff);
         const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); if (glow) colBs.push(glow.col); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
-        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: glow && a === glow.pi ? glow.dff : p.dff })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : []));
+        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: dffsOut[a] })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : []));
         const sz = modSize(m, k), colInfo = Array.from(new Set(colBs.map(c => c.info))).join('; '), rd = mapReadme(Object.assign({ colInfo, txdInfo: 'TXD asl fayl (o‘zgartirilmagan).' }, po)) + '\r\nMOD: ' + def.name + ' — hajm ×' + fmtN(k) + ', model o‘lchami ' + sz.map(v => v.toFixed(0)).join(' × ') + ' m. Joy Z = ' + fmtN(z) + ' (pastki qismi yerga tegadi). Teksturalar: ' + def.file + '.txd.' + (np > 1 ? ' GTA bitta DFF dan faqat birinchi qismni ko‘rsatgani uchun mod ' + np + ' ta modelga (qismga) ajratildi — hammasi bir nuqtada turadi.' : '') + '\r\n'
-            + (glow ? '\r\nKECHKI YORITISH: kechasi minorada ' + glow.n + ' ta oltin chiroq (korona) yonadi (' + pn(glow.pi) + ' modelida), soat 20:00 dan 06:00 gacha esa minora ustida oltin rangli yorug\' qobiq ko\'rinadi: ' + glow.name + ' (ID ' + glow.id + ', IDE da "tobj" bo\'limi, TXD: ' + glow.name + '.txd). Shu sabab bu paket ' + (np + 1) + ' ta ID ishlatadi.\r\n' : '');
+            + (glow ? '\r\nKECHKI YORITISH: minoraning barcha ' + np + ' qismiga Kun/Tun vertex ranglari (0x0253F2F9) yozildi + ' + glow.n + ' ta rangli 2DFX korona (' + pn(glow.pi) + ' modelida) va soat 20:00 dan 06:00 gacha yonadigan real chiroq qatlami: ' + glow.name + ' (ID ' + glow.id + ', IDE da "tobj" bo\'limi, TXD: ' + glow.name + '.txd).\r\n' : '');
         const z0 = zipStore([{ name: fn + '.img', data: img }, { name: fn + '.col', data: colAll }, { name: fn + '.ide', data: TE.encode(exportIde(po) + (glow ? glow.ide : '')) }, { name: fn + '.ipl', data: TE.encode(exportIpl(glow ? Object.assign({}, po, { parts: po.parts.concat([{ name: glow.name, id: glow.id, dx: 0, dy: 0, dz: 0 }]) }) : po)) }, { name: 'README.txt', data: TE.encode(rd) }]);
-        dlFile(z0, fn + '_gta_xarita.zip'); toast('Mod paketi saqlandi (' + (z0.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' ×' + fmtN(k) + ' (' + sz.map(v => v.toFixed(0)).join(' × ') + ' m), ID ' + parts.map((p, a) => pid(a)).join(', ') + ', joy ' + E.x + ', ' + E.y + ', ' + fmtN(z) + '. COL: ' + colInfo + '.' + (glow ? ' 🌙 Kechki yoritish: ' + glow.n + ' korona + oltin qobiq (ID ' + glow.id + ').' : ''));
+        dlFile(z0, fn + '_gta_xarita.zip'); toast('Mod paketi saqlandi (' + (z0.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' ×' + fmtN(k) + ' (' + sz.map(v => v.toFixed(0)).join(' × ') + ' m), ID ' + parts.map((p, a) => pid(a)).join(', ') + ', joy ' + E.x + ', ' + E.y + ', ' + fmtN(z) + '. COL: ' + colInfo + '.' + (glow ? ' 🌙 Real kechki yoritish: ' + glow.n + ' korona + tungi chiroqlar (ID ' + glow.id + ').' : ''));
     } catch (e) { console.error(e); toast('Mod eksportida xato: ' + e.message, true); }
 }
-/* uy paketiga qo'shiladigan modlar: {files, col, ide, ipl, info, ids} */
+/* uy paketiga qo'shiladigan modlar: {files, col, ide, ipl, tobj, info, ids} */
 function modsForPack(E, c, firstId) {
-    const list = modInst().filter(i => i.on !== false); if (!list.length) return null; const used = new Map(), txdDone = new Set(), files = [], cols = [], ideL = [], iplL = [], info = []; let next = firstId;
+    const list = modInst().filter(i => i.on !== false); if (!list.length) return null; const used = new Map(), txdDone = new Set(), files = [], cols = [], ideL = [], iplL = [], tobjL = [], info = []; let next = firstId;
     for (const it of list) {
         const m = modLoad(it.id); if (!m) continue; const k = modK(it), fn = m.def.file + kName(k), key = it.id + '@' + k.toFixed(4); let u = used.get(key);
         if (!u) {
-            const parts = modParts(m, k), np = parts.length; u = { ids: parts.map(() => Math.min(19999, next++)), np, m, fn }; used.set(key, u);
-            const cor = MOD_GLOW[it.id] && modSolo(it.id).glow !== false ? saCoronas(m, k, parts, modDraw(m.def, k)) : null; // 🌙 kechki koronalar (uy paketida ham)
-            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: cor && a === cor.pi ? cor.dff : p.dff }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, u.ids[a])); ideL.push([u.ids[a], pn, m.def.file, modDraw(m.def, k), 0].join(', ')); });
+            const parts = modParts(m, k), np = parts.length, ids = parts.map(() => Math.min(19999, next++));
+            const dr = modDraw(m.def, k), glowOn = MOD_GLOW[it.id] && modSolo(it.id).glow !== false;
+            const glow = glowOn ? sanGlow(m, k, parts, Math.min(19999, next++), dr, E.txMax) : null;
+            u = { ids, np, m, fn, glow }; used.set(key, u);
+            const dffsOut = glow && glow.parts ? glow.parts : parts.map(p => p.dff);
+            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: dffsOut[a] }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, ids[a])); ideL.push([ids[a], pn, m.def.file, dr, 0].join(', ')); });
+            if (glow) { files.push({ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }); cols.push(glow.col); tobjL.push([glow.id, glow.name, glow.name, dr, 0, 20, 6].join(', ')); ids.push(glow.id); }
             if (!txdDone.has(it.id)) { txdDone.add(it.id); files.push({ name: m.def.file + '.txd', data: m.txd }); }
         }
         const ar = (E.rot || 0) * Math.PI / 180, ca = Math.cos(ar), sa = Math.sin(ar), mx = it.x - c[0], my = it.y - c[1], X = E.x + mx * ca - my * sa, Y = E.y + mx * sa + my * ca, Z = E.z + it.z;
-        u.ids.forEach((pid, a) => iplL.push([pid, modPartName(m, k, a, u.np), 0, fmtN(X), fmtN(Y), fmtN(Z), modQuat((it.rz || 0) + (E.rot || 0)), -1].join(', ')));
+        const rotQ = modQuat((it.rz || 0) + (E.rot || 0));
+        u.ids.slice(0, u.np).forEach((pid, a) => iplL.push([pid, modPartName(m, k, a, u.np), 0, fmtN(X), fmtN(Y), fmtN(Z), rotQ, -1].join(', ')));
+        if (u.glow) iplL.push([u.glow.id, u.glow.name, 0, fmtN(X), fmtN(Y), fmtN(Z), rotQ, -1].join(', '));
         info.push(m.def.name + ' ×' + fmtN(k) + ' → ' + fn + (u.np > 1 ? ' (' + u.np + ' qism: ID ' + u.ids.join(', ') + ')' : ' (ID ' + u.ids[0] + ')') + ' X ' + fmtN(X) + ' Y ' + fmtN(Y) + ' Z ' + fmtN(Z));
     }
-    return { files, cols, ide: ideL, ipl: iplL, info, ids: Array.from(used.values()).flatMap(u => u.ids), n: used.size };
+    return { files, cols, ide: ideL, ipl: iplL, tobj: tobjL, info, ids: Array.from(used.values()).flatMap(u => u.ids), n: used.size };
 }
-/* --- KECHKI YORITISH (Toshkent teleminorasi): xom model koordinatasida (o'q: x=-36.03, y=0; balandlik -542..542).
-   [x, y, z, o'lcham] — o'lcham ham xom birlikda (eksportda masshtab bilan birga kichrayadi/kattalashadi).
-   sa: GTA SA 2DFX chiroqlari (korona) — o'yin bir vaqtda ~64 ta koronani chizadi, shuning uchun 44 ta;
-   g5: GTA 5 dagi yonib turadigan "lampochka"lar (zich halqalar va chiziqlar). --- */
+const TV_AX = -36.03, TV_AY = 0;
+function tvZoneAt(x, y, z) {
+    const r = Math.hypot(x - TV_AX, y - TV_AY);
+    // 1. Uchta beton oyoq va pastki qadah: oyoqlar tabiiy qorong'i, faqat yer tagida yengil iliq projektor va pastki halqa
+    if (z < -475) {
+        if (z < -508 || r < 22) {
+            const f = Math.max(0, Math.min(1, (-475 - z) / 68));
+            return { zone: 1, rgb: [Math.round(92 + 125 * f), Math.round(70 + 68 * f), Math.round(62 + 10 * f)], em: 1.8 };
+        }
+        return { zone: 0, rgb: [54, 58, 70], em: 0 };
+    }
+    if (z < -286) return { zone: 0, rgb: [56, 62, 74], em: 0 }; // beton oyoqlar va qadah — tunda tabiiy qorong'i siluet
+    // 2. Pastki kuzatuv/restoran barabani (-286..-204): pastki oltin kosacha rimi + o'rta sovuq oq ichki oyna + oltin panjara ustki toji + qoramtir konussimon tom (rasmdagidek!)
+    if (z < -204) {
+        if (z < -268) return { zone: 0, rgb: [72, 66, 64], em: 0 };
+        if (z < -254) return { zone: 2, rgb: [255, 190, 44], em: 7.6 };
+        if (z < -230) {
+            if (r < 41.2) return { zone: 3, rgb: [222, 245, 255], em: 6.6 };
+            return { zone: 0, rgb: [64, 58, 56], em: 0 };
+        }
+        if (z < -217) return { zone: 2, rgb: [255, 202, 48], em: 8.2 };
+        return { zone: 0, rgb: [48, 54, 66], em: 0 };
+    }
+    // 3. O'rta po'lat shaxta va 3 ta yon antenna qanoti (-204..+66)
+    if (z < 66) {
+        if (r >= 60) return { zone: 2, rgb: [248, 172, 50], em: 4.5 }; // faqat antenna qanot uchlari
+        if (r >= 32) return { zone: 0, rgb: [44, 50, 64], em: 0 };
+        if (z < -166 || z >= 26) return { zone: 2, rgb: [248, 176, 48], em: 5.2 }; // shaxta tagi va tepa projektorlari
+        return { zone: 0, rgb: [38, 44, 56], em: 0 }; // o'rta qorong'i metall (oq LEDlar porlashi uchun)
+    }
+    // 4. Tepa texnik baraban (+66..+128): faqat pastki halqa va ustki oltin toj yonadi, o'rta devor to'q qoladi (rasmdagidek!)
+    if (z < 128) {
+        if (z >= 84 && z < 109) return { zone: 0, rgb: [52, 56, 68], em: 0 };
+        return { zone: 2, rgb: [255, z >= 109 ? 202 : 180, 48], em: 8.6 };
+    }
+    // 5. Shpil asosining yorqin tillarang mash'alasi (+128..+268)
+    if (z < 268) return { zone: 4, rgb: [255, 224, 62], em: 12.0 };
+    // 6. Shpil 1- va 2-qanot belbog'lari (+268..+298, +428..+458) va yuqori igna
+    if (z < 298 || (z >= 428 && z < 458)) return { zone: 2, rgb: [255, 206, 56], em: 10.5 };
+    if (z <= 535) return { zone: 4, rgb: [255, 198, 54], em: 9.0 };
+    return { zone: 4, rgb: [255, 232, 160], em: 12.0 };
+}
 const MOD_GLOW = { tvtower: (() => {
-    const AX = -36.03, AY = 0, D = Math.PI / 180;
-    const ring = (z, r, n, ph, sz) => Array.from({ length: n }, (_, i) => { const a = (i / n + (ph || 0)) * Math.PI * 2; return [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1]; });
-    const line = (z0, z1, step, r, angs, sz) => { const o = []; for (let z = z0; z <= z1 + 1e-6; z += step) for (const a of angs) o.push([AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1]); return o; };
-    const sa = [].concat(ring(-258, 48.5, 9, 0, 7), ring(-232, 48.5, 9, 0.5 / 9, 7), ring(92, 40, 9, 0.25 / 9, 6.5), line(-150, 30, 90, 20.5, [45 * D, 225 * D], 6), ring(270, 31, 4, 0.125, 6), ring(430, 31, 3, 0, 6), line(160, 380, 110, 13, [90 * D], 5), [[AX, AY, 545, 12]]);
-    const g5 = [].concat(ring(-330, 48.5, 24, 0, 1), ring(-262, 47.6, 28, 0, 1), ring(-245, 47.6, 28, 0.5 / 28, 1), ring(-228, 47.6, 28, 0, 1), ring(70, 39, 22, 0, 1), ring(90, 39, 22, 0.5 / 22, 1), ring(110, 39, 22, 0, 1),
-        line(-205, 55, 10, 19.5, [45 * D, 135 * D, 225 * D, 315 * D], 1), ...Array.from({ length: 13 }, (_, i) => ring(140 + i * 20, 12.3, 6, (i % 2) / 12, 1)), ring(270, 30.2, 14, 0, 1.2), ring(430, 30.2, 14, 0, 1.2), [[AX, AY, 546, 3]]);
+    const AX = TV_AX, AY = TV_AY, D = Math.PI / 180, FINS = [0, 118 * D, 238 * D];
+    const ring = (z, r, n, ph, sz, kind, col, rng) => Array.from({ length: n }, (_, i) => {
+        const a = (i / n + (ph || 0)) * Math.PI * 2;
+        return [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'gold', col || [255, 196, 56, 255], rng || 0];
+    });
+    const angPts = (z, r, angs, sz, kind, col, rng) => angs.map(a => [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'amber', col || [255, 186, 56, 255], rng || 0]);
+    const line = (z0, z1, step, r, angs, sz, kind, col, rng) => {
+        const o = [];
+        for (let z = z0; z <= z1 + 1e-6; z += step) for (const a of angs) o.push([AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'white', col || [234, 248, 255, 255], rng || 0]);
+        return o;
+    };
+    const WCOL = [228, 246, 255, 255], GCOL = [255, 198, 52, 255], ACOL = [255, 168, 54, 255], YCOL = [255, 224, 72, 255], RCOL = [255, 56, 36, 255];
+    // GTA SA: 54 ta korona (<64 o'yin limiti) — oltin panjara, sovuq oq oynalar, oq shaxta LEDlari, tillarang shpil, qizil mayoq
+    const sa = [].concat(
+        ring(-272, 46.8, 6, 0, 6.2, 'gold', GCOL, 0),
+        ring(-242, 47.0, 6, 0.5 / 6, 6.5, 'gold', GCOL, 0),
+        ring(-220, 39.2, 6, 0.25 / 6, 4.6, 'white', WCOL, 0),
+        [[AX + 16, AY + 16, -195, 6.0, 'amber', ACOL, 22], [AX - 16, AY - 16, -195, 6.0, 'amber', ACOL, 22],
+         [AX - 16, AY + 16, 48, 6.0, 'amber', ACOL, 22], [AX + 16, AY - 16, 48, 6.0, 'amber', ACOL, 22]],
+        line(-165, -45, 60, 20.5, [45 * D, 225 * D], 3.4, 'white', WCOL, 0),
+        line(-135, 15, 60, 20.5, [135 * D, 315 * D], 3.4, 'white', WCOL, 0),
+        ring(74, 38.4, 6, 0, 6.0, 'gold', GCOL, 0),
+        ring(116, 38.4, 6, 0.5 / 6, 6.4, 'gold', GCOL, 0),
+        [[AX + 12.2, AY, 168, 6.2, 'gold', YCOL, 0], [AX - 12.2, AY, 218, 6.2, 'gold', YCOL, 0], [AX, AY + 12.2, 255, 6.0, 'gold', YCOL, 0]],
+        angPts(280, 29.0, FINS, 5.6, 'gold', GCOL, 0),
+        [[AX, AY, 365, 5.2, 'gold', YCOL, 0]],
+        angPts(442, 29.0, FINS, 5.6, 'gold', GCOL, 0),
+        [[AX, AY, 502, 5.0, 'gold', YCOL, 0], [AX, AY, 535, 7.2, 'gold', [255, 226, 120, 255], 0], [AX, AY, 546, 13.5, 'red', RCOL, 0]]
+    );
+    // GTA 5 va 3D ko'rinish: aniq geometriyaga yopishgan zich LED va halqalar (havoda osilib qoladigan halqa yo'q)
+    const g5 = [].concat(
+        angPts(-520, 128, FINS, 1.0, 'amber', ACOL),               // 3 ta beton oyoq tagidagi yer projektorlari
+        ring(-510, 18.5, 6, 0, 0.75, 'amber', ACOL),               // oyoqlar orasidagi shaxta pastki yorug'i
+        ring(-272, 46.8, 28, 0, 0.72, 'gold', GCOL),               // pastki panjara ostki halqasi
+        ring(-248, 46.8, 28, 0.5 / 28, 0.75, 'gold', GCOL),        // panjara o'rta arkasi
+        ring(-221, 39.2, 24, 0, 0.62, 'white', WCOL),              // panjara yuqori qator oq derazalari
+        ring(-211, 38.5, 22, 0.5 / 22, 0.68, 'gold', GCOL),        // pastki baraban tepa oltin halqasi
+        line(-195, 45, 15, 20.5, [45 * D, 135 * D, 225 * D, 315 * D], 0.52, 'white', WCOL), // shaxta 4 burchagida oq LEDlar
+        line(-185, 35, 30, 17.5, [0, 90 * D, 180 * D, 270 * D], 0.48, 'white', WCOL),       // shaxta o'rta oq uchqunlar
+        line(-196, -170, 26, 15.0, [45 * D, 225 * D], 0.9, 'amber', ACOL),                  // shaxta tagi amber projektor
+        line(28, 52, 24, 15.0, [135 * D, 315 * D], 0.9, 'amber', ACOL),                     // shaxta tepa amber projektor
+        angPts(-175, 69.5, FINS, 0.65, 'amber', ACOL),             // 1-qanot uchlari
+        angPts(-80, 69.5, FINS, 0.65, 'amber', ACOL),              // 2-qanot uchlari
+        angPts(5, 69.5, FINS, 0.65, 'amber', ACOL),                // 3-qanot uchlari
+        ring(74, 38.2, 24, 0, 0.72, 'gold', GCOL),                 // tepa baraban pastki oltin halqa
+        ring(116, 38.2, 24, 0.5 / 24, 0.75, 'gold', GCOL),         // tepa baraban ustki oltin toj
+        ...Array.from({ length: 8 }, (_, i) => ring(138 + i * 17, 11.4, 6, (i % 2) / 12, 0.72, 'gold', YCOL)), // yorqin tillarang shpil asosi
+        angPts(280, 15.0, FINS, 0.72, 'gold', GCOL), angPts(280, 29.0, FINS, 0.75, 'gold', GCOL),               // shpil 1-qanot belbog'i (aniq 3 qanotga!)
+        ...Array.from({ length: 4 }, (_, i) => ring(306 + i * 18, 11.3, 4, (i % 2) / 8, 0.6, 'gold', YCOL)),
+        ...Array.from({ length: 3 }, (_, i) => ring(380 + i * 18, 2.3, 3, (i % 2) / 6, 0.55, 'gold', YCOL)),
+        angPts(442, 15.0, FINS, 0.72, 'gold', GCOL), angPts(442, 29.0, FINS, 0.75, 'gold', GCOL),               // shpil 2-qanot belbog'i
+        ...Array.from({ length: 4 }, (_, i) => ring(468 + i * 19, 1.5, 3, (i % 2) / 6, 0.55, 'gold', YCOL)),
+        [[AX, AY, 535, 1.15, 'gold', [255, 228, 120, 255]], [AX, AY, 546, 2.35, 'red', RCOL]]
+    );
     return { sa, g5 };
 })() };
-const GLOW_GOLD = [255, 178, 72], GLOW_BULB = [255, 214, 140, 255], GLOW_EM_SHELL = 14, GLOW_EM_BULB = 16; // GTA 5: nur = (vertex ko'k / 16) × emissiveMultiplier — oq vertexda 16 = to'liq yorug'lik
-/* GTA 5: modning (minoraning) kechki yorug' qismlari — o'z koordinatasida (masshtab k, pastki nuqta oz); mats ga yangi materiallar qo'shiladi */
-function g5GlowParts(m, id, k, oz, mats, tex) {
-    const base = mats.length, keyOf = new Map(), out = [];
-    for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const t = m.texs.get(texKey(mt.tex)); if (t) { if (!keyOf.has(t)) { const kk = 'glow_' + id + '_' + (keyOf.size + 1); keyOf.set(t, kk); if (!tex.has(kk)) tex.set(kk, { canvas: glowTint(t.canvas), alpha: t.alpha }); } key = keyOf.get(t); } } mats.push({ name: 'nt_' + mt.name, color: [255, 255, 255, 255], tex: key, spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_SHELL }); }
-    const local = m.r.meshes.map(me => { const p = new Float32Array(me.pos.length); for (let i = 0; i < p.length; i += 3) { p[i] = me.pos[i] * k; p[i + 1] = me.pos[i + 1] * k; p[i + 2] = me.pos[i + 2] * k + oz; } return { name: me.name, pos: p, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: me.tm }; });
-    for (const sh of glowShell(local, 0.25, v => v + base)) out.push(sh);
-    const bm = mats.length; mats.push({ name: 'glow_bulb', color: GLOW_BULB.slice(), tex: '', spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_BULB }); out.push(glowBulbs(MOD_GLOW[id].g5, k, oz, 1.6, bm));
+const TV_ZONES_META = [
+    null,
+    { key: 'collar', col: [255, 168, 72, 255], em: 2.3 },
+    { key: 'crown',  col: [255, 194, 46, 255], em: 8.0 },
+    { key: 'win',    col: [220, 244, 255, 255], em: 6.4 },
+    { key: 'spire',  col: [255, 224, 62, 255], em: 12.0 }
+];
+/* Yoritiladigan zonalar qobig'i: faqat zona 1..4 uchburchaklarini oladi (oyoqlar va qora shaxta ochiq qoladi!) */
+function tvZoneMeshes(meshes, k, oz, off, matByZone, makeCol) {
+    const out = [];
+    for (const me of meshes) {
+        const P = me.pos, nV = P.length / 3, nT = me.idx.length / 3; let N = me.nrm;
+        if (!N) { N = new Float32Array(nV * 3); for (let t = 0; t < nT; t++) { const a = me.idx[t * 3], b = me.idx[t * 3 + 1], c = me.idx[t * 3 + 2], e1 = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], e2 = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]], f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; for (const v of [a, b, c]) for (let q = 0; q < 3; q++) N[v * 3 + q] += f[q]; } }
+        const vmap = new Map(), vs = [], idx = [], tm = [];
+        for (let t = 0; t < nT; t++) {
+            const a = me.idx[t * 3], b = me.idx[t * 3 + 1], c = me.idx[t * 3 + 2];
+            const rx = (P[a * 3] + P[b * 3] + P[c * 3]) / (3 * k), ry = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / (3 * k), rz = ((P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3 - oz) / k;
+            const zv = tvZoneAt(rx, ry, rz); if (!zv.zone) continue;
+            const mat = matByZone ? matByZone(zv.zone, me.tm ? me.tm[t] : 0) : 0;
+            for (const v of [a, b, c]) {
+                let ni = vmap.get(v);
+                if (ni === undefined) { ni = vs.length; vmap.set(v, ni); vs.push(v); }
+                idx.push(ni);
+            }
+            tm.push(mat);
+        }
+        if (!idx.length) continue;
+        const nv = vs.length, pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), uv = me.uv ? new Float32Array(nv * 2) : null;
+        const vc = makeCol ? new Uint8Array(nv * 4) : null;
+        for (let i = 0; i < nv; i++) {
+            const v = vs[i]; let nx = N[v * 3], ny = N[v * 3 + 1], nz = N[v * 3 + 2]; const L = Math.hypot(nx, ny, nz) || 1;
+            nx /= L; ny /= L; nz /= L;
+            pos[i * 3] = P[v * 3] + nx * off; pos[i * 3 + 1] = P[v * 3 + 1] + ny * off; pos[i * 3 + 2] = P[v * 3 + 2] + nz * off;
+            nrm[i * 3] = nx; nrm[i * 3 + 1] = ny; nrm[i * 3 + 2] = nz;
+            if (uv) { uv[i * 2] = me.uv[v * 2]; uv[i * 2 + 1] = me.uv[v * 2 + 1]; }
+            if (vc) {
+                const zv = tvZoneAt(P[v * 3] / k, P[v * 3 + 1] / k, (P[v * 3 + 2] - oz) / k);
+                const rgb = zv.zone ? zv.rgb : [255, 196, 60];
+                vc[i * 4] = rgb[0]; vc[i * 4 + 1] = rgb[1]; vc[i * 4 + 2] = rgb[2]; vc[i * 4 + 3] = 255;
+            }
+        }
+        out.push({ name: (me.name || 'm') + '_nt', pos, nrm, uv, col: vc, idx: Uint32Array.from(idx), tm: Uint32Array.from(tm) });
+    }
     return out;
 }
-/* teksturaning oltin rangli nusxasi (yorug'ligi bo'yicha) */
-function glowTint(cv) {
-    const w = cv.width, h = cv.height, c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); x.drawImage(cv, 0, 0);
-    const im = x.getImageData(0, 0, w, h), d = im.data; for (let i = 0; i < d.length; i += 4) { const L = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255, f = 0.45 + 0.55 * L; d[i] = GLOW_GOLD[0] * f; d[i + 1] = GLOW_GOLD[1] * f; d[i + 2] = GLOW_GOLD[2] * f; }
-    x.putImageData(im, 0, 0); return c2;
-}
-/* yorug' "qobiq": model yuzalari normal bo'yicha biroz tashqariga surilgan nusxa (asl yuza bilan miltillab ustma-ust tushmasin) */
-function glowShell(meshes, off, matOf) {
-    return meshes.map(me => {
-        const n = me.pos.length / 3, P = me.pos, pos = new Float32Array(n * 3); let N = me.nrm;
-        if (!N) { N = new Float32Array(n * 3); for (let t = 0; t < me.idx.length; t += 3) { const a = me.idx[t], b = me.idx[t + 1], c = me.idx[t + 2], e1 = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], e2 = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]], f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; for (const v of [a, b, c]) for (let q = 0; q < 3; q++) N[v * 3 + q] += f[q]; } }
-        for (let i = 0; i < n; i++) { const L = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; for (let q = 0; q < 3; q++) pos[i * 3 + q] = P[i * 3 + q] + N[i * 3 + q] / L * off; }
-        return { name: (me.name || 'm') + '_nt', pos, nrm: Float32Array.from(N), uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm, matOf) };
+/* GTA 5: modning (minoraning) kechki yorug' zonalari + rangli LED lampochkalar */
+function g5GlowParts(m, id, k, oz, mats, tex) {
+    const ntKey = 'glow_nt_' + id;
+    if (!tex.has(ntKey)) {
+        const firstT = m.texs.values().next().value;
+        if (firstT) tex.set(ntKey, { canvas: glowBright(firstT.canvas), alpha: false });
+    }
+    const zMats = [0, 1, 2, 3, 4].map(z => {
+        if (!z) return -1;
+        const zm = TV_ZONES_META[z], idx = mats.length;
+        mats.push({ name: 'nt_' + zm.key, color: zm.col.slice(), tex: tex.has(ntKey) ? ntKey : '', spec: 0, g5preset: 'nightglow', g5em: zm.em });
+        return idx;
     });
+    const local = m.r.meshes.map(me => {
+        const p = new Float32Array(me.pos.length);
+        for (let i = 0; i < p.length; i += 3) { p[i] = me.pos[i] * k; p[i + 1] = me.pos[i + 1] * k; p[i + 2] = me.pos[i + 2] * k + oz; }
+        return { name: me.name, pos: p, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: me.tm };
+    });
+    const off = Math.max(0.035, Math.min(0.08, 0.09 * k));
+    const out = tvZoneMeshes(local, k, oz, off, zone => zMats[zone], false);
+    const groups = { gold: [], white: [], amber: [], red: [] };
+    for (const pt of MOD_GLOW[id].g5) (groups[pt[4]] || groups.gold).push(pt);
+    const cfg = { gold: ['glow_g', [255, 200, 56, 255], 15], white: ['glow_w', [232, 248, 255, 255], 14], amber: ['glow_a', [255, 168, 52, 255], 13], red: ['glow_r', [255, 58, 36, 255], 16] };
+    for (const kind of Object.keys(groups)) {
+        if (!groups[kind].length) continue;
+        const c = cfg[kind], bm = mats.length;
+        mats.push({ name: c[0], color: c[1], tex: '', spec: 0, g5preset: 'nightglow', g5em: c[2] });
+        out.push(glowBulbs(groups[kind], k, oz, 1.35, bm));
+    }
+    return out;
+}
+/* tekstura asosiy relefini saqlab yorqin neytral oq qiladi (har zona o'z rangini aniq bersin) */
+function glowBright(cv) {
+    const w = cv.width, h = cv.height, c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); x.drawImage(cv, 0, 0);
+    const im = x.getImageData(0, 0, w, h), d = im.data;
+    for (let i = 0; i < d.length; i += 4) { const L = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11, v = Math.round(165 + 90 * (L / 255)); d[i] = d[i + 1] = d[i + 2] = v; }
+    x.putImageData(im, 0, 0); return c2;
 }
 /* GTA 5 uchun "lampochka"lar: har nuqtada kichik oktaedr (ikki tomonlama) */
 function glowBulbs(pts, k, oz, rad, mat) {
@@ -6495,35 +6653,68 @@ function glowBulbs(pts, k, oz, rad, mat) {
     for (const [x, y, z, s] of pts) { const b = pos.length / 3, r = rad * (s || 1) * k; for (const v of V) { pos.push(x * k + v[0] * r, y * k + v[1] * r, z * k + oz + v[2] * r); nrm.push(v[0], v[1], v[2]); } for (const f of F) { idx.push(b + f[0], b + f[1], b + f[2], b + f[0], b + f[2], b + f[1]); } }
     return { name: 'glow_bulbs', pos: Float32Array.from(pos), nrm: Float32Array.from(nrm), uv: new Float32Array(pos.length / 3 * 2), idx: Uint32Array.from(idx), tm: new Uint32Array(idx.length / 3).fill(mat) };
 }
-/* GTA SA: koronalar (2DFX) bitta qismga + kechasi ko'rinadigan oltin qobiq (tobj, 20:00–06:00) */
-function saCoronas(m, k, parts, dr) {
-    const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
-    let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
-    const lights = G.sa.map(([x, y, z, s]) => ({ pos: [x * k, y * k, z * k], color: [255, 186, 80, 255], size: s * k, range: 0, farClip: Math.max(300, Math.round(dr * 1.3)), shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
-    const roots = C.parseChunks(parts[pi].dff, 0, parts[pi].dff.length), cl = roots.find(c => c.type === T.CLUMP), geo = C.childs(C.child(cl, T.GEOLIST), T.GEOMETRY)[0];
-    let ext = C.child(geo, T.EXT); if (!ext) { ext = { type: T.EXT, ver: geo.ver, children: [], tail: null }; geo.children.push(ext); }
-    ext.children = (ext.children || []).filter(c => c.type !== T.FX2D); ext.children.push({ type: T.FX2D, ver: geo.ver, data: C.build2dfx(lights) });
-    return { pi, dff: C.serialize(roots), n: lights.length };
+/* GTA SA DFF qismlariga Kun + Tun vertex ranglari (0x0253F2F9 ExtraVertColour) + ixtiyoriy 2DFX qo'shish */
+function saBakePartDff(partDff, k, lightsOrNull) {
+    const C = CVDFF, p = C.parseDff(partDff);
+    const geoms = p.geoms.map((g, gi) => {
+        const a = p.atomics.find(x => x.geom === gi), fp = a && p.frames[a.frame] ? p.frames[a.frame].pos : [0, 0, 0];
+        const nV = g.nV, day = new Uint8Array(nV * 4), night = new Uint8Array(nV * 4);
+        for (let i = 0; i < nV; i++) {
+            const wx = (g.pos[i * 3] + (fp[0] || 0)) / k, wy = (g.pos[i * 3 + 1] + (fp[1] || 0)) / k, wz = (g.pos[i * 3 + 2] + (fp[2] || 0)) / k;
+            const dShade = Math.max(198, Math.min(242, Math.round(210 + (wz + 542) / 1084 * 28)));
+            day[i * 4] = dShade; day[i * 4 + 1] = dShade; day[i * 4 + 2] = Math.min(248, dShade + 4); day[i * 4 + 3] = 255;
+            const zv = tvZoneAt(wx, wy, wz);
+            night[i * 4] = zv.rgb[0]; night[i * 4 + 1] = zv.rgb[1]; night[i * 4 + 2] = zv.rgb[2]; night[i * 4 + 3] = 255;
+        }
+        return { pos: g.pos, nrm: g.nrm, uv: g.uvs && g.uvs[0] ? g.uvs[0] : null, day, night, tris: g.tris, materials: g.materials, fx2d: lightsOrNull ? C.build2dfx(lightsOrNull) : g.fx2d, extra: g.extra, skinData: g.skinData };
+    });
+    const clump = C.buildClump({ frames: p.frames, geoms, atomics: p.atomics }, p.stamp);
+    return C.serialize([clump]);
 }
 function sanGlow(m, k, parts, shellId, dr, txMax) {
-    const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
+    const G = MOD_GLOW[m.def.id]; if (!G) return null;
     let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
-    const lights = G.sa.map(([x, y, z, s]) => ({ pos: [x * k, y * k, z * k], color: [255, 186, 80, 255], size: s * k, range: 0, farClip: Math.max(300, Math.round(dr * 1.3)), shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
-    const roots = C.parseChunks(parts[pi].dff, 0, parts[pi].dff.length), cl = roots.find(c => c.type === T.CLUMP), geo = C.childs(C.child(cl, T.GEOLIST), T.GEOMETRY)[0];
-    let ext = C.child(geo, T.EXT); if (!ext) { ext = { type: T.EXT, ver: geo.ver, children: [], tail: null }; geo.children.push(ext); }
-    ext.children = (ext.children || []).filter(c => c.type !== T.FX2D); ext.children.push({ type: T.FX2D, ver: geo.ver, data: C.build2dfx(lights) });
-    const dff = C.serialize(roots);
-    // kechki qobiq
-    const name = m.def.file + '_nt' + kName(k), tex = new Map(), keyOf = new Map(), mats = m.r.mats.map((mt, i) => { let key = ''; if (mt.tex) { const t = m.texs.get(texKey(mt.tex)); if (t) { if (!keyOf.has(t)) { keyOf.set(t, 'tvnt_' + (keyOf.size + 1)); tex.set(keyOf.get(t), { canvas: glowTint(t.canvas), alpha: t.alpha }); } key = keyOf.get(t); } } return { name: 'nt' + i, color: [255, 255, 255, 255], tex: key, spec: 0 }; });
-    const sc = modScaled(m, k).meshes, shell = glowShell(sc, 0.25, v => v).map(me => { const n = me.pos.length / 3, col = new Uint8Array(n * 4); for (let i = 0; i < n; i++) col.set([255, 214, 150, 255], i * 4); return Object.assign(me, { col }); });
+    const farClip = Math.max(950, Math.round(dr * 2.2));
+    const lights = G.sa.map(([x, y, z, s, , col, rng]) => ({ pos: [x * k, y * k, z * k], color: col || [255, 194, 56, 255], size: s * k, range: (rng || 0) * k, farClip, shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
+    const bakedParts = parts.map((p, a) => saBakePartDff(p.dff, k, a === pi ? lights : null));
+    const dff = bakedParts[pi];
+    const name = m.def.file + '_nt' + kName(k), tex = new Map(), firstT = m.texs.values().next().value;
+    if (firstT) tex.set('tvnt_1', { canvas: glowBright(firstT.canvas), alpha: firstT.alpha });
+    const cw = document.createElement('canvas'); cw.width = cw.height = 8; { const cx0 = cw.getContext('2d'); cx0.fillStyle = '#fff'; cx0.fillRect(0, 0, 8, 8); }
+    tex.set('tvnt_w', { canvas: cw, alpha: false });
+    const mats = [{ name: 'nt_z', color: [255, 255, 255, 255], tex: tex.has('tvnt_1') ? 'tvnt_1' : 'tvnt_w', spec: 0 }, { name: 'nt_l', color: [255, 255, 255, 255], tex: 'tvnt_w', spec: 0 }];
+    const sc = modScaled(m, k).meshes, off = Math.max(0.03, Math.min(0.07, 0.08 * k));
+    const shell = tvZoneMeshes(sc, k, 0, off, () => 0, true);
+    const bulbs = glowBulbs(G.g5, k, 0, 1.25, 1);
+    { const bCol = new Uint8Array(bulbs.pos.length / 3 * 4); let vi = 0; for (const pt of G.g5) { const c = pt[5] || [255, 200, 56, 255]; for (let v = 0; v < 6; v++) { bCol.set(c, vi * 4); vi++; } } bulbs.col = bCol; shell.push(bulbs); }
     const sd = exportDff({ name, meshes: shell, mats, tex }, { single: true, prelit: true });
     const txd = buildTxd({ tex }, Array.from(tex.keys()), { fmt: 'dxt', pot: true, maxSize: txMax || 512 });
-    // qobiq kolliziyasi: faqat ikkita mitti kub (minora ichida) — chegarasi pastdan tepagacha, o'yinchiga to'siq bo'lmaydi
     let z0 = Infinity, z1 = -Infinity; for (const me of sc) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); }
-    const ax = -36.03 * k, cube = (cz, h) => { const q = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]].map(v => [ax + v[0], v[1], cz + v[2]]), F = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]; return { pos: Float32Array.from(q.flat()), idx: Uint32Array.from(F), tm: new Uint32Array(12) }; };
+    const ax = TV_AX * k, cube = (cz, h) => { const q = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]].map(v => [ax + v[0], v[1], cz + v[2]]), F = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]; return { pos: Float32Array.from(q.flat()), idx: Uint32Array.from(F), tm: new Uint32Array(12) }; };
     const cm = { name, meshes: [cube(z0 + 1, 0.1), cube(z1 - 3 * k, 0.1)], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map() }; cm.bb = { min: [ax - 0.1, -0.1, z0 + 0.9], max: [ax + 0.1, 0.1, z1 - 3 * k + 0.1] };
     const col = exportCol(cm, { name, id: shellId, mode: 'mesh', minSize: 0, maxTris: 100, surface: 0 });
-    return { pi, dff, n: lights.length, name, id: shellId, sdff: sd.bytes, txd: txd.bytes, col, ide: 'tobj\r\n' + [shellId, name, name, dr, 0, 20, 6].join(', ') + '\r\nend\r\n' };
+    return { pi, dff, parts: bakedParts, n: lights.length, name, id: shellId, sdff: sd.bytes, txd: txd.bytes, col, ide: 'tobj\r\n' + [shellId, name, name, dr, 0, 20, 6].join(', ') + '\r\nend\r\n' };
+}
+function modThreeNight(m, k) {
+    const parts = modThree(m), out = parts.map(p => new THREE.Mesh(p.g, p.mats));
+    if (!MOD_GLOW[m.def.id]) return out;
+    const zMats = [null, ...TV_ZONES_META.slice(1).map(zm => new THREE.MeshBasicMaterial({ color: new THREE.Color(zm.col[0] / 255, zm.col[1] / 255, zm.col[2] / 255), transparent: true, opacity: zm.key === 'collar' ? 0.42 : 0.85, blending: THREE.AdditiveBlending, depthWrite: false }))];
+    const zGeoms = tvZoneMeshes(m.r.meshes, 1, 0, 0.25, z => z, false);
+    for (const gm of zGeoms) {
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(gm.pos, 3)); g.setIndex(new THREE.BufferAttribute(gm.idx, 1));
+        const per = new Map(); for (let t = 0; t < gm.tm.length; t++) { const z = gm.tm[t]; if (!per.has(z)) per.set(z, []); per.get(z).push(gm.idx[t * 3], gm.idx[t * 3 + 1], gm.idx[t * 3 + 2]); }
+        per.forEach((idxs, z) => { const sg = new THREE.BufferGeometry(); sg.setAttribute('position', g.getAttribute('position')); sg.setIndex(idxs); out.push(new THREE.Mesh(sg, zMats[z])); });
+    }
+    const pts = MOD_GLOW[m.def.id].g5, pos = new Float32Array(pts.length * 3), col = new Float32Array(pts.length * 3);
+    pts.forEach((pt, i) => { pos[i * 3] = pt[0]; pos[i * 3 + 1] = pt[1]; pos[i * 3 + 2] = pt[2]; const c = pt[5] || [255, 200, 56]; col[i * 3] = c[0] / 255; col[i * 3 + 1] = c[1] / 255; col[i * 3 + 2] = c[2] / 255; });
+    const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); pg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    if (!MOD_GLOW._dotTex) {
+        const cv = document.createElement('canvas'); cv.width = cv.height = 64; const cx = cv.getContext('2d'), gr = cx.createRadialGradient(32, 32, 2, 32, 32, 31);
+        gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.28, 'rgba(255,255,255,0.85)'); gr.addColorStop(0.6, 'rgba(255,255,255,0.22)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        cx.fillStyle = gr; cx.fillRect(0, 0, 64, 64); MOD_GLOW._dotTex = new THREE.CanvasTexture(cv);
+    }
+    out.push(new THREE.Points(pg, new THREE.PointsMaterial({ size: 3.4, sizeAttenuation: true, map: MOD_GLOW._dotTex, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })));
+    return out;
 }
 /* --- mod ALOHIDA (uysiz): o'z koordinatasi bilan GTA SA / GTA 5 paketi --- */
 function modSolo(id) {
@@ -6544,7 +6735,7 @@ function modSoloUI(card, def, m) {
     w.appendChild(el('b', '', '📍 Faqat ' + esc(def.name) + ' — alohida joylashtirish'));
     w.appendChild(el('div', 'note', 'Uysiz, o‘zining koordinatasiga qo‘yiladi (uy qayerda turishiga bog‘liq emas). X, Y, Z ni o‘yinda trainer ko‘rsatadi; Z — yer balandligi (minora pastki qismi shu balandlikda turadi).'));
     modScaleCtl(w, m, () => c.k, k => { c.k = k; commit(); S.dirty = true; });
-    if (MOD_GLOW[def.id]) { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.glow !== false; ci.addEventListener('change', () => { c.glow = ci.checked; commit(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🌙 Kechasi oltin rangda yonib tursin (GTA 5 va GTA SA)')); w.appendChild(lb); }
+    if (MOD_GLOW[def.id]) { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.glow !== false; ci.addEventListener('change', () => { c.glow = ci.checked; commit(); if (typeof updateMods === 'function') updateMods(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🌙 Kechasi real chiroqlari bilan yonib tursin (GTA 5 va GTA SA)')); w.appendChild(lb); }
     w.appendChild(el('div', 'solohd', 'GTA 5'));
     const g = rowOf(w, 'three'); soloNum(g, 'X', c, 'gx', 1); soloNum(g, 'Y', c, 'gy', 1); soloNum(g, 'Z (yer)', c, 'gz', 0.1);
     const g2 = rowOf(w, 'one'); soloNum(g2, 'Burilish (°)', c, 'grot', 5);
@@ -6577,7 +6768,7 @@ async function exportModSoloG5(id, bt) {
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const rd = g5Readme(R, { g5x: +c.gx || 0, g5y: +c.gy || 0, g5z: +c.gz || 0, g5rot: +c.grot || 0, g5gar: 'in' }, 0).split('\r\n').filter(l => !/eshik|Eshik|garaj|Garaj/.test(l))
             .join('\r\n').replace('GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', 'GTA 5 — ' + def.name + ' (alohida addon, uysiz) — IT SHAKH').replace('uy osilib qolsa', 'minora osilib qolsa')
-            + (c.glow !== false && MOD_GLOW[id] ? '\r\nKECHKI YORITISH: kechasi minora oltin rangda yonadi (oltin qobiq + ' + MOD_GLOW[id].g5.length + ' ta chiroq, shader: emissivenight_geomnightonly — kunduzi ko‘rinmaydi).\r\n' : '');
+            + (c.glow !== false && MOD_GLOW[id] ? '\r\nKECHKI YORITISH: kechasi minora real ko‘p rangli chiroqlar bilan yonadi (oltin panjara toji, sovuq oq ichki oynalar, oq shaxta LEDlari, tillarang shpil, uchidagi qizil mayoq — ' + MOD_GLOW[id].g5.length + ' ta chiroq, shader: emissivenight_geomnightonly — kunduzi ko‘rinmaydi).\r\n' : '');
         const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(rd) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(q => ({ name: 'alohida/' + R.name + '.' + q, data: R.files[q] })));
         const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
         toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' alohida — ' + R.info.tris + ' uchburchak, balandligi ' + (m.size[2] * k).toFixed(0) + ' m.' + (c.glow !== false && MOD_GLOW[id] ? ' 🌙 Kechasi oltin rangda yonadi.' : '') + ' Joy ' + c.gx + ', ' + c.gy + ', ' + c.gz + '. dlclist.xml: ' + R.xml.dlclist);
@@ -6987,7 +7178,7 @@ async function exportPack() {
         if (keys.length) { const t = buildTxd({ tex: texAll }, keys, { fmt: 'dxt', pot: true, maxSize: E.txMax }); imgFiles.push({ name: name + '.txd', data: t.bytes }); txdKB = t.bytes.length / 1024; txdInfo = 'TXD ' + (txdKB / 1024).toFixed(2) + ' MB (DXT, tekstura ≤ ' + E.txMax + ' px).'; }
         const flags = E.glassFlag && model.mats.some(m => m.tex === 'hb_glass' || m.color[3] < 255 || (getTex(m.tex) && getTex(m.tex).alpha)) ? 4 : 0;
         const po = { name, txd: name, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z: E.z, draw: Math.max(20, E.draw | 0), flags, interior: 0, parts: parts.map((q, k) => ({ name: q.name, id: ids[k], dx: q.dx || 0, dy: q.dy || 0, dz: q.dz || 0 })) };
-        let ide = exportIde(po); if (dls.length) ide = ide.replace(/end\r\n$/, dls.map(d => [d.model, d.name, name, po.draw, 0].join(', ')).join('\r\n') + '\r\nend\r\n'); if (MP) ide = ide.replace(/end\r\n$/, MP.ide.join('\r\n') + '\r\nend\r\n'); let ipl = exportIpl(po); if (MP) ipl = ipl.replace(/end\r\n$/, MP.ipl.join('\r\n') + '\r\nend\r\n');
+        let ide = exportIde(po); if (dls.length) ide = ide.replace(/end\r\n$/, dls.map(d => [d.model, d.name, name, po.draw, 0].join(', ')).join('\r\n') + '\r\nend\r\n'); if (MP) ide = ide.replace(/end\r\n$/, MP.ide.join('\r\n') + '\r\nend\r\n'); if (MP && MP.tobj && MP.tobj.length) ide += 'tobj\r\n' + MP.tobj.join('\r\n') + '\r\nend\r\n'; let ipl = exportIpl(po); if (MP) ipl = ipl.replace(/end\r\n$/, MP.ipl.join('\r\n') + '\r\nend\r\n');
         const files = [{ name: name + '.img', data: buildImg(imgFiles) }, { name: name + '.col', data: colAll }, { name: name + '.ide', data: TE.encode(ide) }, { name: name + '.ipl', data: TE.encode(ipl) },
             { name: 'README.txt', data: TE.encode(mapReadme(Object.assign({ colInfo: Array.from(new Set(colParts.map(c => c.info))).join('; '), txdInfo }, po)) + (dls.length ? doorReadme(name, dls) : '') + (MP ? '\r\nMODLAR (paket ichida, IMG/IDE/IPL/COL ga qo‘shilgan):\r\n  ' + MP.info.join('\r\n  ') + '\r\n' : '')) }];
         if (dls.length) { files.push({ name: name + '_eshik.lua', data: TE.encode(genDoorLua(name, dls)) }, { name: name + '_eshik.inc', data: TE.encode(genDoorPawn(name, dls)) }); }
@@ -8213,7 +8404,7 @@ function applyEnv() {
     }
     if (V3.ground) { V3.ground.material.color.setHex(GRD[E.ground] || GRD.default); V3.ground.visible = E.groundOn !== false; }
     const gh = sc.children.find(o => o.isGridHelper); if (gh) gh.visible = !!E.grid; V3.cam.fov = E.fov; V3.cam.updateProjectionMatrix();
-    V3.ctrl.autoRotate = !!E.rot; V3.ctrl.autoRotateSpeed = E.rotSpeed; V3.need = true;
+    V3.ctrl.autoRotate = !!E.rot; V3.ctrl.autoRotateSpeed = E.rotSpeed; if (typeof modInst === 'function' && modInst().length && typeof updateMods === 'function') updateMods(); V3.need = true;
 }
 function camPreset(k) {
     if (!V3.r) return; const m = S.model; if (!m) return; const bb = m.bb, c = [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, (bb.min[2] + bb.max[2]) / 2], L = Math.max(m.L, 4), d = Math.max(L * 1.7, 10), tx = c[0], ty = c[2], tz = -c[1];
