@@ -2558,17 +2558,14 @@ function buildHouse(P, o) {
         }
     }
     /* ---------- plitalar ---------- */
+    const AH = autoStairHoles(P);
     for (const s of P.slabs) {
         if (s.lv > maxLv) continue; const zb = lvZ(P, s.lv), z1 = zb + (s.dz || 0), z0 = z1 - s.t, x1 = Math.min(s.x1, s.x2), x2 = Math.max(s.x1, s.x2), y1 = Math.min(s.y1, s.y2), y2 = Math.max(s.y1, s.y2);
         if (x2 - x1 < 0.05 || y2 - y1 < 0.05) continue;
         const sm = [s.mS, s.mS, s.mS, s.mS, s.mB, s.mT], sk = z0 < -0.01 ? 'c-' : '';
-        if (s.hole && s.hole[2] - s.hole[0] > 0.05) {
-            const hx1 = clamp(Math.min(s.hole[0], s.hole[2]), x1, x2), hx2 = clamp(Math.max(s.hole[0], s.hole[2]), x1, x2), hy1 = clamp(Math.min(s.hole[1], s.hole[3]), y1, y2), hy2 = clamp(Math.max(s.hole[1], s.hole[3]), y1, y2);
-            if (hy1 > y1 + 0.01) box(AX, x1, x2, y1, hy1, z0, z1, sm, sk);
-            if (hy2 < y2 - 0.01) box(AX, x1, x2, hy2, y2, z0, z1, sm, sk);
-            if (hx1 > x1 + 0.01) box(AX, x1, hx1, hy1, hy2, z0, z1, sm, sk);
-            if (hx2 < x2 - 0.01) box(AX, hx2, x2, hy1, hy2, z0, z1, sm, sk);
-        } else box(AX, x1, x2, y1, y2, z0, z1, sm, sk);
+        const hs = slabHoles(s, x1, y1, x2, y2, AH); // qo'lda ochilgan tuynuk + zinalar ustidagi avtomatik tuynuklar
+        if (hs.length) { for (const r of rectMinus(x1, y1, x2, y2, hs)) box(AX, r[0], r[2], r[1], r[3], z0, z1, sm, sk); }
+        else box(AX, x1, x2, y1, y2, z0, z1, sm, sk);
     }
     /* ---------- zinalar ---------- */
     for (const st of P.stairs) {
@@ -2625,7 +2622,7 @@ function buildHouse(P, o) {
 /* ochiladigan eshik panjarasi: model markazi = ilgak (pastki nuqta), panjara +X bo'ylab yopiq holatda */
 function buildLeaf(P, dr, nm) {
     const g = makeGeo(P, nm), AXL = { o: [0, 0, 0], a: [1, 0, 0], b: [0, 1, 0], c: [0, 0, 1] };
-    const th = dr.th || 0.025; g.box(AXL, 0, dr.W, -th, th, 0, dr.Ht, dr.mat); return g.finish();
+    const th = dr.th || 0.025, x0 = dr.center ? -dr.W / 2 : 0; g.box(AXL, x0, x0 + dr.W, -th, th, 0, dr.Ht, dr.mat); return g.finish(); // center: GTA 5 garaj eshigi (koordinata boshi — pastki markaz)
 }
 
 /* ===== Ochiladigan eshik va garajlar: skript va yo'riqnoma generatorlari ===== */
@@ -2855,6 +2852,29 @@ function addRoom(x1, y1, x2, y2, lv, o) {
     return ws;
 }
 function stairRect(st) { const v = (st.dir | 0) % 2 === 0 ? [st.w, st.len] : [st.len, st.w]; return [st.x - v[0] / 2, st.y - v[1] / 2, st.x + v[0] / 2, st.y + v[1] / 2]; }
+/* Zina yuqori qavatga olib chiqsa — yuqori qavat plitasida AVTOMATIK tuynuk (foydalanuvchi "tuynuk ochish" ni bosmagan,
+   qavatni nusxalagan yoki zina ikki xona plitasi chegarasida turgan bo'lsa ham). Ko'rinishda, eksportda va kolliziyada bir xil. */
+function stairNeedsHole(P, st) { if (!(st.lv < P.levels.length - 1)) return false; return !(st.rise > 0) || st.rise >= lvH(P, st.lv) - 0.35; }
+function autoStairHoles(P) { const m = {}; for (const st of (P.stairs || [])) if (stairNeedsHole(P, st)) { const r = stairRect(st); (m[st.lv + 1] = m[st.lv + 1] || []).push([r[0] - 0.05, r[1] - 0.05, r[2] + 0.05, r[3] + 0.05]); } return m; }
+const slabIsFloor = s => Math.abs(s.dz || 0) < 0.3;
+function slabHoles(s, x1, y1, x2, y2, AH) {
+    const out = [], add = h => { const a = [Math.max(x1, Math.min(h[0], h[2])), Math.max(y1, Math.min(h[1], h[3])), Math.min(x2, Math.max(h[0], h[2])), Math.min(y2, Math.max(h[1], h[3]))]; if (a[2] - a[0] > 0.05 && a[3] - a[1] > 0.05) out.push(a); };
+    if (s.hole) add(s.hole); if (AH && slabIsFloor(s)) for (const h of (AH[s.lv] || [])) add(h); return out;
+}
+/* to'rtburchakdan bir nechta tuynukni ayirish -> to'rtburchaklar (qatorlar bo'yicha birlashtirilgan) */
+function rectMinus(x1, y1, x2, y2, hs) {
+    const q = v => Math.round(v * 1e4) / 1e4, xs = [x1, x2], ys = [y1, y2]; for (const h of hs) { xs.push(h[0], h[2]); ys.push(h[1], h[3]); }
+    const ux = [...new Set(xs.map(q))].sort((a, b) => a - b), uy = [...new Set(ys.map(q))].sort((a, b) => a - b), inH = (x, y) => hs.some(h => x > h[0] && x < h[2] && y > h[1] && y < h[3]);
+    let prev = []; const out = [];
+    for (let j = 0; j < uy.length - 1; j++) {
+        const ya = uy[j], yb = uy[j + 1]; if (yb - ya < 1e-4) continue; const ym = (ya + yb) / 2, runs = [];
+        for (let i = 0; i < ux.length - 1; i++) { const xa = ux[i], xb = ux[i + 1]; if (xb - xa < 1e-4 || inH((xa + xb) / 2, ym)) continue; const l = runs[runs.length - 1]; if (l && Math.abs(l[2] - xa) < 1e-6) l[2] = xb; else runs.push([xa, ya, xb, yb]); }
+        const next = [];
+        for (const r of runs) { const p = prev.find(t => Math.abs(t[0] - r[0]) < 1e-6 && Math.abs(t[2] - r[2]) < 1e-6 && Math.abs(t[3] - r[1]) < 1e-6); if (p) { p[3] = r[3]; next.push(p); } else { out.push(r); next.push(r); } }
+        prev = next;
+    }
+    return out.filter(r => r[2] - r[0] > 0.01 && r[3] - r[1] > 0.01);
+}
 function cutStairHole(st) { // yuqori qavat plitasida zina uchun tuynuk
     const r = stairRect(st), P = S.P; let n = 0;
     for (const s of P.slabs) if (s.lv === st.lv + 1) { const x1 = Math.min(s.x1, s.x2), x2 = Math.max(s.x1, s.x2), y1 = Math.min(s.y1, s.y2), y2 = Math.max(s.y1, s.y2); if (r[0] > x1 && r[2] < x2 && r[1] > y1 && r[3] < y2) { s.hole = [round(r[0] - 0.05), round(r[1] - 0.05), round(r[2] + 0.05), round(r[3] + 0.05)]; n++; } }
@@ -3349,6 +3369,7 @@ function drawPlan() {
         const sel = isS('slab', s.id); drawRectObj(s, 'rgba(139,108,255,.10)', sel ? '#1fd6f5' : isH('slab', s.id) ? '#8b6cff' : 'rgba(139,108,255,.55)', 0, sel ? 2 : 1);
         if (s.hole) { c.setLineDash([4, 3]); poly2([[s.hole[0], s.hole[1]], [s.hole[2], s.hole[1]], [s.hole[2], s.hole[3]], [s.hole[0], s.hole[3]]], 'rgba(10,17,34,.9)', 'rgba(143,163,192,.7)', 1); c.setLineDash([]); }
     }
+    { const ah = autoStairHoles(P)[lv] || []; if (ah.length) { c.setLineDash([4, 3]); for (const s of P.slabs) if (s.lv === lv && slabIsFloor(s)) { const x1 = Math.min(s.x1, s.x2), x2 = Math.max(s.x1, s.x2), y1 = Math.min(s.y1, s.y2), y2 = Math.max(s.y1, s.y2); for (const h of ah) { const a = [Math.max(x1, h[0]), Math.max(y1, h[1]), Math.min(x2, h[2]), Math.min(y2, h[3])]; if (a[2] - a[0] > 0.05 && a[3] - a[1] > 0.05) poly2([[a[0], a[1]], [a[2], a[1]], [a[2], a[3]], [a[0], a[3]]], 'rgba(10,17,34,.9)', 'rgba(255,184,107,.75)', 1); } } c.setLineDash([]); } }
     for (const st of P.stairs) if (st.lv === lv) {
         const r = stairRect(st), sel = isS('stair', st.id), n = Math.max(2, Math.round((st.rise > 0 ? st.rise : lvH(P, st.lv)) / 0.18)), dv = [[0, 1], [1, 0], [0, -1], [-1, 0]][((st.dir | 0) % 4 + 4) % 4];
         poly2([[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]], 'rgba(255,184,107,.13)', sel ? '#1fd6f5' : isH('stair', st.id) ? '#8b6cff' : '#ffb86b', sel ? 2 : 1.2);
@@ -6491,7 +6512,7 @@ const HINTS = {
     room: 'Xona: ikki burchakni bosing (yoki sudrang) — 4 ta devor va pol plitasi hosil bo‘ladi.',
     door: 'Eshik: devor ustiga olib boring va bosing. Keyin tanlash asbobi bilan devor bo‘ylab suring.', window: 'Oyna: devor ustiga olib boring va bosing.', garage: 'Garaj eshigi: keng teshik — devor ustiga bosing.',
     slab: 'Plita (pol/shift): sudrab to‘rtburchak chizing yoki bir marta bosing — joriy qavat bo‘yicha avtomatik.', roof: 'Tom: sudrab chizing yoki bir marta bosing — joriy qavat devorlari ustiga avtomatik qo‘yiladi.',
-    stair: 'Zina: joyini bosing. R — yo‘nalishini aylantirish; keyin yuqori qavat plitasida tuynuk oching.', col: 'Ustun: joyini bosing.', logo: 'Logo: devorning tashqi (A) yoki ichki (B) yuzasiga bosing, keyin o‘ng panelda o‘z rasmingizni (PNG/JPG, shaffof PNG bo‘lsa yaxshi) tanlang.', text: 'Yozuv: devorning tashqi (A) yoki ichki (B) yuzasiga bosing. Keyin o‘ng panelda matn, shrift (100 ta), rang, o‘lcham va fonni sozlang. Tanlangan yozuvni ←→↑↓ bilan suring.', pan: 'Rejani surish uchun sudrang. G‘ildirak yoki ikki barmoq — masshtab.'
+    stair: 'Zina: joyini bosing. R — yo‘nalishini aylantirish; yuqori qavat plitasida tuynuk avtomatik ochiladi.', col: 'Ustun: joyini bosing.', logo: 'Logo: devorning tashqi (A) yoki ichki (B) yuzasiga bosing, keyin o‘ng panelda o‘z rasmingizni (PNG/JPG, shaffof PNG bo‘lsa yaxshi) tanlang.', text: 'Yozuv: devorning tashqi (A) yoki ichki (B) yuzasiga bosing. Keyin o‘ng panelda matn, shrift (100 ta), rang, o‘lcham va fonni sozlang. Tanlangan yozuvni ←→↑↓ bilan suring.', pan: 'Rejani surish uchun sudrang. G‘ildirak yoki ikki barmoq — masshtab.'
 };
 function renderTools() {
     const box = $('tools'); box.innerHTML = '';
@@ -7504,7 +7525,7 @@ function dlcXml(N) {
 function assetName(s) { let n = String(s || '').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, ''); if (!n) n = 'uy'; n = 'itsh_' + n; return n.slice(0, 24).replace(/_+$/, ''); }
 
 /* ---------- hammasi: uy -> dlc.rpf ---------- */
-const DOOR_FLAGS = (131072 | 67108864) >>> 0, DOOR_SPECIAL = 7; // Dynamic + Enable Door Physics; 7 = oddiy (itarib ochiladigan) eshik
+const DOOR_FLAGS = (131072 | 67108864) >>> 0, DOOR_SPECIAL = 7, DOOR_SPECIAL_GARAGE = 5; // Dynamic + Enable Door Physics; 7 = oddiy (itarib ochiladigan) eshik; 5 = garaj eshigi (yuqoriga ko'tariladi)
 async function buildHouseDlc(o) {
     // o: {name, model:{meshes,mats}, colModel:{meshes}, texOf(matIndex) -> {key,w,h,rgba,glass}, x,y,z,heading,lodDist, stamp,
     //     doors:[{model:{meshes,mats}, texOf, local:[x,y,z] (uy markaziga nisbatan ilgak nuqtasi), phi (yopiq holat yo'nalishi, gradus)}]}
@@ -7533,10 +7554,11 @@ async function buildHouseDlc(o) {
         for (const me of d.model.meshes) for (let i = 0; i < me.pos.length; i += 3) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], me.pos[i + a]); mx[a] = Math.max(mx[a], me.pos[i + a]); }
         if (!isFinite(mn[0])) continue;
         // fizik quti: ilgakdan 4 sm ichkarida va 1.6 sm qalin — burilganda teshik yon yuzasi va devorga tegmaydi (vizual panel o'zgarmaydi)
-        const W0 = mx[0] - mn[0], bmn = [mn[0] + Math.min(0.04, W0 * 0.1), -0.008, mn[2] + 0.02], bmx = [mx[0] - 0.005, 0.008, mx[2] - 0.01];
+        const W0 = mx[0] - mn[0], G = !!d.garage; // garaj: kolliziya qutisi har tomondan biroz ichkarida (ko'tarilganda devorga ilinmasin)
+        const bmn = G ? [mn[0] + 0.03, -0.012, mn[2] + 0.02] : [mn[0] + Math.min(0.04, W0 * 0.1), -0.008, mn[2] + 0.02], bmx = G ? [mx[0] - 0.03, 0.012, mx[2] - 0.04] : [mx[0] - 0.005, 0.008, mx[2] - 0.01];
         const dy = await buildYdr({ name: dn, meshes: d.model.meshes, mats: matsOf(d.model, d.texOf), boundBox: { min: bmn, max: bmx }, skeleton: true });
         const L = d.local, wpos = [pos[0] + L[0] * ch - L[1] * sh, pos[1] + L[0] * sh + L[1] * ch, pos[2] + L[2]];
-        doors.push({ name: dn, ydr: dy, pos: wpos, heading: (((d.phi || 0) + hd) % 360 + 360) % 360, W: mx[0] - mn[0], H: mx[2] - mn[2] });
+        doors.push({ name: dn, ydr: dy, pos: wpos, heading: (((d.phi || 0) + hd) % 360 + 360) % 360, W: mx[0] - mn[0], H: mx[2] - mn[2], garage: G });
     }
     const used = new Set([ydr].concat(doors.map(x => x.ydr)).flatMap(y => y.shaders.map(s => s.tex))), texs = [];
     for (const [k, t] of texByKey) if (used.has(k)) texs.push({ name: k, enc: texEncode(t) });
@@ -7546,7 +7568,7 @@ async function buildHouseDlc(o) {
         { name: N, txd: N, lodDist: hdLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: !!ydr.bound, flags: 32 },
         { name: N + '_lod', txd: N, lodDist: midLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: false, flags: 0 },
         { name: N + '_slod', txd: N, lodDist: slodLod, hdTextureDist: hdTexD, bbMin: ydr.bbMin, bbMax: ydr.bbMax, bsCentre: ydr.center, bsRadius: rad, physics: false, flags: 0 }
-    ].concat(doors.map(x => ({ name: x.name, txd: N, lodDist: Math.min(hdLod, 150), bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, bsCentre: x.ydr.center, bsRadius: bsR(x.ydr), physics: true, flags: DOOR_FLAGS, special: DOOR_SPECIAL }))));
+    ].concat(doors.map(x => ({ name: x.name, txd: N, lodDist: Math.min(hdLod, 150), bbMin: x.ydr.bbMin, bbMax: x.ydr.bbMax, bsCentre: x.ydr.center, bsRadius: bsR(x.ydr), physics: true, flags: DOOR_FLAGS, special: x.garage ? DOOR_SPECIAL_GARAGE : DOOR_SPECIAL }))));
     const lodMapName = N + '_lod';
     const ymLod = await buildYmap({ name: lodMapName, flags: 2, contentFlags: 18, stamp: o.stamp, entities: [
         { archetype: N + '_slod', pos, heading: hd, lodDist: slodLod, childLodDist: midLod, lodLevel: 2, numChildren: 1, parentIndex: -1, flags: 0x180000, bbMin: ydr.bbMin, bbMax: ydr.bbMax },
@@ -7592,8 +7614,10 @@ function renderExportG5(box, E) {
       const rot = d => () => { E.g5rot = Math.round(((((E.g5rot || 0) + d) % 360) + 360) % 360 * 10) / 10; commit(); renderExport(); }; btn(rr, '⟲ 15°', rot(15)); btn(rr, '⟳ 15°', rot(-15)); btn(rr, '⟲ 90°', rot(90)); btn(rr, '⟳ 90°', rot(-90)); btn(rr, 'Tiklash', () => { E.g5rot = 0; commit(); renderExport(); }); }
     { const a = el('div', 'acts'); a.style.margin = '2px 0 8px'; box.appendChild(a); const mb = btn(a, '📍 GTA 5 xaritasidan joy tanlash (2D / 3D)', () => openMap(G5UI.ready ? 'g5-3d' : 'g5-2d', 'g5'), 'pri'); mb.style.flex = '1 1 100%'; mb.style.height = '36px'; }
     const r2 = rowOf(box); field(r2, 'Ko‘rinish masofasi (m)', E, 'g5draw', { min: 100, max: 3000, step: 50 }); field(r2, 'Tekstura maks. o‘lcham', E, 'g5tx', { type: 'sel', num: true, opts: [[256, '256'], [512, '512'], [1024, '1024'], [2048, '2048']] });
+    if (['in', 'out', 'swing'].indexOf(E.g5gar) < 0) E.g5gar = 'in';
+    { const r3 = rowOf(box, 'one'); field(r3, 'Garaj eshiklari (GTA 5)', E, 'g5gar', { type: 'sel', opts: [['in', 'Yuqoriga ko‘tariladi (yaqinlashganda o‘zi ochiladi)'], ['out', 'Yuqoriga ko‘tariladi — yo‘nalishi teskari'], ['swing', 'Eski usul: yon ilgakli darvoza']] }); }
     const a = el('div', 'acts'); box.appendChild(a); const b = btn(a, 'GTA 5 paketi (.ZIP: dlc.rpf)', exportG5, 'pri'); b.id = 'g5btn'; b.style.flex = '1 1 100%'; b.style.height = '40px';
-    box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. «O‘yinda ochiladigan» deb belgilangan eshik va garajlar GTA 5 da <b>itarib ochiladigan</b> fizik eshik bo‘ladi (skript kerak emas). Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
+    box.appendChild(el('div', 'note', 'ZIP ichida: <b>itsh_…</b> papkasi (ichida <b>dlc.rpf</b>), <b>README.txt</b> va <b>alohida</b> papkasi (YDR, YTD, YTYP, YMAP — CodeWalker uchun). O‘rnatish: papkani <b>mods\\update\\x64\\dlcpacks</b> ga qo‘ying, <b>dlclist.xml</b> ga README dagi qatorni qo‘shing. «O‘yinda ochiladigan» deb belgilangan eshiklar GTA 5 da <b>itarib ochiladigan</b> fizik eshik, garaj eshiklari esa yaqinlashganda <b>o‘zi yuqoriga ko‘tariladigan</b> garaj eshigi bo‘ladi (skript kerak emas). Trainer’dagi Z odatda yerdan ~1 m yuqori — uy osilib qolsa Z ni kamaytiring.'));
 }
 /* uy + joylashtirilgan modlar -> bitta model (uy markazi 0,0 da; modlar 3D ko'rinishdagidek: joy, burilish, masshtab) */
 function g5Merge(X) {
@@ -7659,7 +7683,9 @@ function g5Readme(R, E, nMods) {
         '"alohida" papkasida — xuddi shu fayllar (CodeWalker yoki o‘z custom_maps paketingizga qo‘lda qo‘shish uchun).', '',
         'ESLATMALAR:',
         '- "O‘yinda ochiladigan" deb belgilangan eshik va garajlar GTA 5 da fizik eshik bo‘ladi: yurib borib itarsangiz (yoki mashina bilan) ochiladi, skript kerak emas.',
-        '  Garaj darvozasi ham yon ilgakli darvoza bo‘lib ochiladi (GTA 5 da skriptsiz ko‘tariladigan garaj yo‘q). Belgilanmagan eshik teshigi ochiq o‘tish joyi.',
+        (E.g5gar === 'swing' ? '  Garaj eshiklari (siz tanlagan eski usul) yon ilgakli darvoza bo‘lib ochiladi.' : '  Garaj eshiklari GTA 5 ning o‘z garaj eshigi turida: yaqiniga borsangiz (piyoda yoki mashinada) o‘zi yuqoriga ko‘tarilib ochiladi, uzoqlashsangiz yopiladi.'),
+        (E.g5gar === 'swing' ? '' : '  Agar garaj eshigi uyning tashqarisi tomonga ko‘tarilsa: sahifada «Garaj eshiklari (GTA 5)» ni «yo‘nalishi teskari» ga o‘zgartirib qayta eksport qiling.'),
+        '  Belgilanmagan eshik teshigi ochiq o‘tish joyi.',
         '  Eshik ochilmasa: dlclist qatori va papka nomi to‘g‘riligini tekshiring; eshik yopiq turib qolsa, xabar bering.',
         '- Oyna (shisha) va shaffof teksturalar shaffof chiziladi (alpha), panjara kabi teshikli teksturalar — cutout.',
         '- Z — yer balandligi (pol shu balandlikda). Trainer ko‘rsatadigan Z odatda o‘yinchining beli (yerdan ~1 m yuqori): uy osilib qolsa Z ni ~1 ga kamaytiring.',
@@ -7672,7 +7698,13 @@ async function exportG5() {
         if (bt) bt.disabled = true; toast('GTA 5 paketi tayyorlanmoqda… (model, tekstura, kolliziya)'); await new Promise(r => setTimeout(r, 30));
         const X = await prepExport(); if (!X) return; const E = X.E; g5Defaults(E);
         const M = g5Merge(X), d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
-        const tsh = {}, doors = (X.doors || []).map((dr, k) => { const lm = buildLeaf(S.P, dr, 'g5d' + (k + 1)); return lm ? { model: lm, texOf: g5TexOf(lm, E.g5tx, tsh), local: [dr.x - X.c[0], dr.y - X.c[1], dr.z], phi: dr.phi } : null; }).filter(Boolean);
+        const gm = E.g5gar === 'out' || E.g5gar === 'swing' ? E.g5gar : 'in';
+        // garaj: GTA 5 ning o'z garaj eshigi turi (yaqinlashganda o'zi yuqoriga ko'tariladi); koordinata boshi — eshik pastki markazi
+        const tsh = {}, doors = (X.doors || []).map((dr, k) => {
+            const gar = dr.kind !== 'swing' && gm !== 'swing', lm = buildLeaf(S.P, gar ? Object.assign({}, dr, { center: true }) : dr, 'g5d' + (k + 1)); if (!lm) return null;
+            const pr = dr.phi * Math.PI / 180, off = gar ? dr.W / 2 : 0;
+            return { model: lm, texOf: g5TexOf(lm, E.g5tx, tsh), local: [dr.x + Math.cos(pr) * off - X.c[0], dr.y + Math.sin(pr) * off - X.c[1], dr.z], phi: dr.phi + (gar && gm === 'out' ? 180 : 0), garage: gar };
+        }).filter(Boolean);
         const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx, tsh), doors, x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })), R.doorFiles.map(f => ({ name: 'alohida/' + f.name, data: f.data })));
