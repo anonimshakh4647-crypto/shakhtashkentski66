@@ -6441,7 +6441,8 @@ function modsForPack(E, c, firstId) {
         const m = modLoad(it.id); if (!m) continue; const k = modK(it), fn = m.def.file + kName(k), key = it.id + '@' + k.toFixed(4); let u = used.get(key);
         if (!u) {
             const parts = modParts(m, k), np = parts.length; u = { ids: parts.map(() => Math.min(19999, next++)), np, m, fn }; used.set(key, u);
-            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: p.dff }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, u.ids[a])); ideL.push([u.ids[a], pn, m.def.file, modDraw(m.def, k), 0].join(', ')); });
+            const cor = MOD_GLOW[it.id] && modSolo(it.id).glow !== false ? saCoronas(m, k, parts, modDraw(m.def, k)) : null; // 🌙 kechki koronalar (uy paketida ham)
+            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: cor && a === cor.pi ? cor.dff : p.dff }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, u.ids[a])); ideL.push([u.ids[a], pn, m.def.file, modDraw(m.def, k), 0].join(', ')); });
             if (!txdDone.has(it.id)) { txdDone.add(it.id); files.push({ name: m.def.file + '.txd', data: m.txd }); }
         }
         const ar = (E.rot || 0) * Math.PI / 180, ca = Math.cos(ar), sa = Math.sin(ar), mx = it.x - c[0], my = it.y - c[1], X = E.x + mx * ca - my * sa, Y = E.y + mx * sa + my * ca, Z = E.z + it.z;
@@ -6463,7 +6464,16 @@ const MOD_GLOW = { tvtower: (() => {
         line(-205, 55, 10, 19.5, [45 * D, 135 * D, 225 * D, 315 * D], 1), ...Array.from({ length: 13 }, (_, i) => ring(140 + i * 20, 12.3, 6, (i % 2) / 12, 1)), ring(270, 30.2, 14, 0, 1.2), ring(430, 30.2, 14, 0, 1.2), [[AX, AY, 546, 3]]);
     return { sa, g5 };
 })() };
-const GLOW_GOLD = [255, 178, 72], GLOW_BULB = [255, 214, 140, 255];
+const GLOW_GOLD = [255, 178, 72], GLOW_BULB = [255, 214, 140, 255], GLOW_EM_SHELL = 14, GLOW_EM_BULB = 16; // GTA 5: nur = (vertex ko'k / 16) × emissiveMultiplier — oq vertexda 16 = to'liq yorug'lik
+/* GTA 5: modning (minoraning) kechki yorug' qismlari — o'z koordinatasida (masshtab k, pastki nuqta oz); mats ga yangi materiallar qo'shiladi */
+function g5GlowParts(m, id, k, oz, mats, tex) {
+    const base = mats.length, keyOf = new Map(), out = [];
+    for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const t = m.texs.get(texKey(mt.tex)); if (t) { if (!keyOf.has(t)) { const kk = 'glow_' + id + '_' + (keyOf.size + 1); keyOf.set(t, kk); if (!tex.has(kk)) tex.set(kk, { canvas: glowTint(t.canvas), alpha: t.alpha }); } key = keyOf.get(t); } } mats.push({ name: 'nt_' + mt.name, color: [255, 255, 255, 255], tex: key, spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_SHELL }); }
+    const local = m.r.meshes.map(me => { const p = new Float32Array(me.pos.length); for (let i = 0; i < p.length; i += 3) { p[i] = me.pos[i] * k; p[i + 1] = me.pos[i + 1] * k; p[i + 2] = me.pos[i + 2] * k + oz; } return { name: me.name, pos: p, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: me.tm }; });
+    for (const sh of glowShell(local, 0.25, v => v + base)) out.push(sh);
+    const bm = mats.length; mats.push({ name: 'glow_bulb', color: GLOW_BULB.slice(), tex: '', spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_BULB }); out.push(glowBulbs(MOD_GLOW[id].g5, k, oz, 1.6, bm));
+    return out;
+}
 /* teksturaning oltin rangli nusxasi (yorug'ligi bo'yicha) */
 function glowTint(cv) {
     const w = cv.width, h = cv.height, c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); x.drawImage(cv, 0, 0);
@@ -6486,6 +6496,15 @@ function glowBulbs(pts, k, oz, rad, mat) {
     return { name: 'glow_bulbs', pos: Float32Array.from(pos), nrm: Float32Array.from(nrm), uv: new Float32Array(pos.length / 3 * 2), idx: Uint32Array.from(idx), tm: new Uint32Array(idx.length / 3).fill(mat) };
 }
 /* GTA SA: koronalar (2DFX) bitta qismga + kechasi ko'rinadigan oltin qobiq (tobj, 20:00–06:00) */
+function saCoronas(m, k, parts, dr) {
+    const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
+    let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
+    const lights = G.sa.map(([x, y, z, s]) => ({ pos: [x * k, y * k, z * k], color: [255, 186, 80, 255], size: s * k, range: 0, farClip: Math.max(300, Math.round(dr * 1.3)), shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
+    const roots = C.parseChunks(parts[pi].dff, 0, parts[pi].dff.length), cl = roots.find(c => c.type === T.CLUMP), geo = C.childs(C.child(cl, T.GEOLIST), T.GEOMETRY)[0];
+    let ext = C.child(geo, T.EXT); if (!ext) { ext = { type: T.EXT, ver: geo.ver, children: [], tail: null }; geo.children.push(ext); }
+    ext.children = (ext.children || []).filter(c => c.type !== T.FX2D); ext.children.push({ type: T.FX2D, ver: geo.ver, data: C.build2dfx(lights) });
+    return { pi, dff: C.serialize(roots), n: lights.length };
+}
 function sanGlow(m, k, parts, shellId, dr, txMax) {
     const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
     let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
@@ -6551,11 +6570,7 @@ async function exportModSoloG5(id, bt) {
             meshes.push({ name: me.name, pos, nrm: me.nrm ? Float32Array.from(me.nrm) : null, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm) }); col.push({ pos, idx: me.idx });
         }
         if (c.glow !== false && MOD_GLOW[id]) { // 🌙 kechasi: oltin qobiq + lampochkalar (emissivenight_geomnightonly — kunduzi ko'rinmaydi)
-            const base = mats.length, keyOf = new Map();
-            for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const t = m.texs.get(texKey(mt.tex)); if (t) { if (!keyOf.has(t)) { const kk = 'glow_' + id + '_' + (keyOf.size + 1); keyOf.set(t, kk); tex.set(kk, { canvas: glowTint(t.canvas), alpha: t.alpha }); } key = keyOf.get(t); } } mats.push({ name: 'nt_' + mt.name, color: [255, 255, 255, 255], tex: key, spec: 0, g5preset: 'nightglow', g5em: 2 }); }
-            for (const sh of glowShell(meshes.slice(), 0.25, v => v + base)) meshes.push(sh);
-            const bm = mats.length; mats.push({ name: 'glow_bulb', color: GLOW_BULB.slice(), tex: '', spec: 0, g5preset: 'nightglow', g5em: 12 });
-            meshes.push(glowBulbs(MOD_GLOW[id].g5, k, oz, 1.6, bm));
+            for (const gm of g5GlowParts(m, id, k, oz, mats, tex)) meshes.push(gm);
         }
         const model = { name: def.file, meshes, mats, tex }, tsh = {}, d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
         const R = await g5Api().buildHouseDlc({ name: def.file, model, colModel: { meshes: col }, texOf: g5TexOf(model, E.g5tx, tsh), doors: [], x: +c.gx || 0, y: +c.gy || 0, z: +c.gz || 0, heading: +c.grot || 0, lodDist: Math.max(3000, modDraw(def, k) * 2),
@@ -7775,6 +7790,13 @@ function g5Merge(X) {
                 if (nrm) { const nx = me.nrm[i * 3], ny = me.nrm[i * 3 + 1]; nrm[i * 3] = nx * ca - ny * sa; nrm[i * 3 + 1] = nx * sa + ny * ca; nrm[i * 3 + 2] = me.nrm[i * 3 + 2]; }
             }
             const tm = Uint32Array.from(me.tm, v => v + base); meshes.push({ name: me.name, pos, nrm, uv: me.uv, idx: me.idx, tm }); col.push({ pos, idx: me.idx });
+        }
+        if (MOD_GLOW[it.id] && modSolo(it.id).glow !== false) { // 🌙 uy paketidagi minora ham kechasi oltin rangda yonadi (kolliziyaga qo'shilmaydi)
+            for (const gm of g5GlowParts(m, it.id, k, 0, mats, tex)) {
+                const nV = gm.pos.length / 3, pos = new Float32Array(nV * 3), nrm = new Float32Array(nV * 3);
+                for (let i = 0; i < nV; i++) { const x = gm.pos[i * 3], y = gm.pos[i * 3 + 1]; pos[i * 3] = x * ca - y * sa + ox; pos[i * 3 + 1] = x * sa + y * ca + oy; pos[i * 3 + 2] = gm.pos[i * 3 + 2] + oz; const nx = gm.nrm[i * 3], ny = gm.nrm[i * 3 + 1]; nrm[i * 3] = nx * ca - ny * sa; nrm[i * 3 + 1] = nx * sa + ny * ca; nrm[i * 3 + 2] = gm.nrm[i * 3 + 2]; }
+                meshes.push({ name: gm.name, pos, nrm, uv: gm.uv, idx: gm.idx, tm: gm.tm });
+            }
         }
         n++;
     }
