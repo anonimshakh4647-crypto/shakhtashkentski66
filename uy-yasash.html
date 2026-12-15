@@ -408,6 +408,7 @@ textarea.in { font-family: inherit; line-height: 1.35; }
 #modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; width: min(560px, 100%); max-height: 90vh; overflow: auto; }
 #modal .box.wide { width: min(1100px, 100%); } .tplbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0 8px; } .tplq { flex: 1 1 200px; min-width: 0; background: var(--panel2); border: 1px solid var(--line); color: var(--text, #e9eefc); border-radius: 10px; padding: 8px 10px; font: inherit; } .tplcnt { color: var(--muted); font-size: 12px; } .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; } .chip { background: var(--panel2); border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 5px 11px; font: inherit; font-size: 12px; cursor: pointer; } .chip.on { border-color: var(--cyan); color: var(--cyan); } .tpl canvas { width: 100%; height: auto; display: block; margin-bottom: 8px; background: rgba(255,255,255,.03); border-radius: 8px; } .tpl b { font-size: 13px; } .rnd { white-space: nowrap; }
 .modcard .modimg { width: 100%; height: auto; border-radius: 10px; margin-bottom: 8px; display: block; background: #0a1122; max-height: 260px; object-fit: contain; }
+.modsolo { margin-top: 12px; padding-top: 10px; border-top: 1px dashed rgba(143,163,192,.3); } .modsolo .solohd { margin: 10px 0 4px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
 .modsc { margin: 8px 0; } .modsc .lbl { font-size: 11px; color: var(--muted); margin-bottom: 4px; letter-spacing: .04em; text-transform: uppercase; } .scrow { display: flex; gap: 6px; align-items: center; } .scrow .in { flex: 1 1 70px; min-width: 0; text-align: center; }
 #modal h3 { margin: 0 0 4px; font-size: 16px; } .tpls { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 14px 0; }
 .tpl { padding: 14px 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; text-align: left; } .tpl:hover { border-color: var(--cyan); } .tpl b { display: block; margin-bottom: 4px; } .tpl small { color: var(--muted); font-size: 11px; line-height: 1.4; display: block; }
@@ -6408,9 +6409,9 @@ const modColPart = (m, k, p, name, id) => exportCol({ name, meshes: p.meshes, ma
 const modDraw = (def, k) => Math.round(Math.min(3000, Math.max(100, def.draw * k)));
 function modQuat(rz) { const h = (rz || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)].map(v => String(Math.round(v * 10000) / 10000)).join(', '); }
 const fmtN = v => String(Math.round(v * 10000) / 10000);
-async function exportModPack(id, k) {
+async function exportModPack(id, k, pos) {
     try {
-        k = k > 0 ? k : 1; const m = modLoad(id), E = S.P.exp, def = m.def, fn = def.file + kName(k), z = E.z - m.mn[2] * k, dr = modDraw(def, k), parts = modParts(m, k), np = parts.length, pn = a => modPartName(m, k, a, np), pid = a => Math.min(19999, E.id + a);
+        k = k > 0 ? k : 1; const m = modLoad(id), E = pos ? Object.assign({}, S.P.exp, pos) : S.P.exp, def = m.def, fn = def.file + kName(k), z = E.z - m.mn[2] * k, dr = modDraw(def, k), parts = modParts(m, k), np = parts.length, pn = a => modPartName(m, k, a, np), pid = a => Math.min(19999, E.id + a);
         const po = { name: fn, txd: def.file, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z, draw: dr, flags: 0, interior: 0, parts: parts.map((p, a) => ({ name: pn(a), id: pid(a), dx: 0, dy: 0, dz: 0 })) };
         const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
         const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: p.dff })).concat([{ name: def.file + '.txd', data: m.txd }]));
@@ -6434,6 +6435,58 @@ function modsForPack(E, c, firstId) {
         info.push(m.def.name + ' ×' + fmtN(k) + ' → ' + fn + (u.np > 1 ? ' (' + u.np + ' qism: ID ' + u.ids.join(', ') + ')' : ' (ID ' + u.ids[0] + ')') + ' X ' + fmtN(X) + ' Y ' + fmtN(Y) + ' Z ' + fmtN(Z));
     }
     return { files, cols, ide: ideL, ipl: iplL, info, ids: Array.from(used.values()).flatMap(u => u.ids), n: used.size };
+}
+/* --- mod ALOHIDA (uysiz): o'z koordinatasi bilan GTA SA / GTA 5 paketi --- */
+function modSolo(id) {
+    const E = S.P.exp; g5Defaults(E); const all = E.modSolo = E.modSolo || {}; let c = all[id];
+    if (!c) {
+        const m = modLoad(id), it = modInst().find(i => i.id === id);
+        const k = it ? modK(it) : (m && m.def.realH && m.size[2] > 0 ? Math.round(m.def.realH / m.size[2] * 1000) / 1000 : 1);
+        c = all[id] = { k, gx: +E.g5x || 0, gy: +E.g5y || 0, gz: +E.g5z || 0, grot: 0, sx: +E.x || 0, sy: +E.y || 0, sz: +E.z || 0, srot: 0, sid: Math.min(19999, (Math.round(+E.id) || 18631) + 50) };
+    }
+    return c;
+}
+function soloNum(parent, label, o, key, step) {
+    const w = el('label', 'f', '<span>' + esc(label) + '</span>'), i = el('input', 'in'); i.type = 'number'; i.step = step; i.value = +(+o[key] || 0).toFixed(3);
+    i.addEventListener('change', () => { const v = parseFloat(i.value); o[key] = isFinite(v) ? v : 0; commit(); S.dirty = true; }); w.appendChild(i); parent.appendChild(w); return i;
+}
+function modSoloUI(card, def, m) {
+    const c = modSolo(def.id), w = el('div', 'modsolo'); card.appendChild(w);
+    w.appendChild(el('b', '', '📍 Faqat ' + esc(def.name) + ' — alohida joylashtirish'));
+    w.appendChild(el('div', 'note', 'Uysiz, o‘zining koordinatasiga qo‘yiladi (uy qayerda turishiga bog‘liq emas). X, Y, Z ni o‘yinda trainer ko‘rsatadi; Z — yer balandligi (minora pastki qismi shu balandlikda turadi).'));
+    modScaleCtl(w, m, () => c.k, k => { c.k = k; commit(); S.dirty = true; });
+    w.appendChild(el('div', 'solohd', 'GTA 5'));
+    const g = rowOf(w, 'three'); soloNum(g, 'X', c, 'gx', 1); soloNum(g, 'Y', c, 'gy', 1); soloNum(g, 'Z (yer)', c, 'gz', 0.1);
+    const g2 = rowOf(w, 'one'); soloNum(g2, 'Burilish (°)', c, 'grot', 5);
+    const a1 = el('div', 'acts'); w.appendChild(a1); const b5 = btn(a1, 'GTA 5 paketi — faqat minora (.ZIP)', () => exportModSoloG5(def.id, b5), 'pri'); b5.style.flex = '1 1 100%';
+    w.appendChild(el('div', 'solohd', 'GTA SA'));
+    const s1 = rowOf(w, 'three'); soloNum(s1, 'X', c, 'sx', 1); soloNum(s1, 'Y', c, 'sy', 1); soloNum(s1, 'Z (yer)', c, 'sz', 0.1);
+    const s2 = rowOf(w); soloNum(s2, 'Burilish (°)', c, 'srot', 5); soloNum(s2, 'ID (bo‘sh ID)', c, 'sid', 1);
+    const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat minora (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)) }), 'pri'); bs.style.flex = '1 1 100%';
+    w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi).'));
+}
+async function exportModSoloG5(id, bt) {
+    if (bt && bt.disabled) return;
+    try {
+        if (bt) bt.disabled = true; const m = modLoad(id), def = m.def, c = modSolo(id), E = S.P.exp, k = c.k > 0 ? c.k : 1; g5Defaults(E);
+        toast('GTA 5 paketi tayyorlanmoqda: ' + def.name + ' (alohida)…'); await new Promise(r => setTimeout(r, 30));
+        const mats = [], tex = new Map(), meshes = [], col = [], oz = -m.mn[2] * k; // pastki qismi Z = 0 (yer)
+        for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const tk = texKey(mt.tex), t = m.texs.get(tk); if (t) { key = 'mod_' + id + '_' + tk; tex.set(key, t); } } mats.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 }); }
+        for (const me of m.r.meshes) {
+            const nV = me.pos.length / 3, pos = new Float32Array(nV * 3);
+            for (let i = 0; i < nV; i++) { pos[i * 3] = me.pos[i * 3] * k; pos[i * 3 + 1] = me.pos[i * 3 + 1] * k; pos[i * 3 + 2] = me.pos[i * 3 + 2] * k + oz; }
+            meshes.push({ name: me.name, pos, nrm: me.nrm ? Float32Array.from(me.nrm) : null, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm) }); col.push({ pos, idx: me.idx });
+        }
+        const model = { name: def.file, meshes, mats, tex }, tsh = {}, d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
+        const R = await g5Api().buildHouseDlc({ name: def.file, model, colModel: { meshes: col }, texOf: g5TexOf(model, E.g5tx, tsh), doors: [], x: +c.gx || 0, y: +c.gy || 0, z: +c.gz || 0, heading: +c.grot || 0, lodDist: Math.max(3000, modDraw(def, k) * 2),
+            stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
+        const rd = g5Readme(R, { g5x: +c.gx || 0, g5y: +c.gy || 0, g5z: +c.gz || 0, g5rot: +c.grot || 0, g5gar: 'in' }, 0).split('\r\n').filter(l => !/eshik|Eshik|garaj|Garaj/.test(l))
+            .join('\r\n').replace('GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', 'GTA 5 — ' + def.name + ' (alohida addon, uysiz) — IT SHAKH').replace('uy osilib qolsa', 'minora osilib qolsa');
+        const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(rd) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(q => ({ name: 'alohida/' + R.name + '.' + q, data: R.files[q] })));
+        const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
+        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' alohida — ' + R.info.tris + ' uchburchak, balandligi ' + (m.size[2] * k).toFixed(0) + ' m. Joy ' + c.gx + ', ' + c.gy + ', ' + c.gz + '. dlclist.xml: ' + R.xml.dlclist);
+    } catch (e) { console.error(e); toast('GTA 5 eksportida xato: ' + e.message, true); }
+    finally { if (bt) bt.disabled = false; }
 }
 /* --- panel --- */
 function modNum(parent, label, it, key, step, after) {
@@ -6478,6 +6531,7 @@ function renderMods() {
         if (m) card.appendChild(el('div', 'stat', m.r.meshes.length + ' qism · ' + m.tris.toLocaleString() + ' △ · ' + m.texs.size + ' tekstura · o‘lcham ' + m.size.map(v => v.toFixed(0)).join(' × ') + ' m · DFF ' + (m.dff.length / 1024).toFixed(0) + ' KB, TXD ' + (m.txd.length / 1024).toFixed(0) + ' KB'));
         const a = el('div', 'acts'); card.appendChild(a); const have = modInst().some(i => i.id === def.id), add = btn(a, have ? '👁 Loyihada bor — ko‘rish' : '＋ Loyihaga qo‘shish', () => modAdd(def.id), 'pri'); add.style.flex = '1 1 100%'; if (have) btn(a, '＋ Yana bitta', () => modAdd(def.id, true));
         btn(a, 'GTA paketi (alohida)', () => exportModPack(def.id, modK(modInst().find(i => i.id === def.id)))); btn(a, 'DFF', () => { dlFile(m.dff, def.file + '.dff'); const na = modParts(m, 1).length; if (na > 1) toast('DFF saqlandi. ⚠ Unda ' + na + ' atomik bor — GTA faqat birinchisini ko‘rsatadi. Xaritaga qo‘yish uchun “GTA paketi (alohida)” yoki “Loyihaga qo‘shish” + paket eksportidan foydalaning (u qismlarga ajratadi).', true); }); btn(a, 'TXD', () => dlFile(m.txd, def.file + '.txd')); box.appendChild(card);
+        if (m) modSoloUI(card, def, m);
     }
     box.appendChild(el('div', 'h', 'Loyihadagi modlar'));
     const list = modInst(); if (!list.length) box.appendChild(el('div', 'note', 'Hozircha yo‘q.'));
