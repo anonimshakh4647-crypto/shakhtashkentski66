@@ -3838,8 +3838,10 @@ function gmClearGroup(gr) { while (gr.children.length) { const c = gr.children[0
 
 /* uy modeli xarita uchun: XY markazga keltirilgan, Z = birinchi qavat poli */
 const MP = { model: null, c: [0, 0], open: false, game: 'sa', img: null, hover: null, url: null, g5img: null, g5hover: null, g5url: null, g5draw2d: null };
+function mpObj() { return MP.solo ? MP.solo.obj : S.P.exp; } // xaritada tanlangan joy qayerga yoziladi: uy yoki alohida mod (minora)
 function mpState() {
     const g5 = MP.game === 'g5';
+    if (MP.solo) return g5 ? { game: 'g5', xk: 'gx', yk: 'gy', zk: 'gz', rk: 'grot' } : { game: 'sa', xk: 'sx', yk: 'sy', zk: 'sz', rk: 'srot' };
     return g5 ? { game: 'g5', xk: 'g5x', yk: 'g5y', zk: 'g5z', rk: 'g5rot' } : { game: 'sa', xk: 'x', yk: 'y', zk: 'z', rk: 'rot' };
 }
 function mpRefreshViews() {
@@ -3850,7 +3852,17 @@ function mapHouseModel() {
     if (MP.model) return MP.model; let m = null; try { m = buildHouse(S.P, {}); } catch (e) { return null; } if (!m) return null;
     const bb = m.bb; MP.c = [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2]; MP.model = shiftXY(m, MP.c[0], MP.c[1]); return MP.model;
 }
+/* faqat minora (mod) rejimi: uysiz, modning o'zi — pastki qismi tanlangan Z da (eksportdagidek) */
+function placeSoloInView(v, x, y, z, rotDeg) {
+    gmClearGroup(v.house); gmClearGroup(v.marker);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, z), new THREE.Vector3(x, y, z + 120)]), new THREE.LineBasicMaterial({ color: 0x1fd6f5 })); v.marker.add(line);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(3, 4, 32), new THREE.MeshBasicMaterial({ color: 0x1fd6f5, side: THREE.DoubleSide })); ring.position.set(x, y, z + 0.3); v.marker.add(ring);
+    let md = null, parts = null; try { md = modLoad(MP.solo.id); parts = md && modThree(md); } catch (e) { console.error(e); } if (!md || !parts) return;
+    const k = MP.solo.obj.k > 0 ? MP.solo.obj.k : 1, g = new THREE.Group(); g.position.set(x, y, z - md.mn[2] * k); g.rotation.z = (rotDeg || 0) * Math.PI / 180; g.scale.setScalar(k);
+    for (const p of parts) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); } v.house.add(g);
+}
 function placeHouseInView(v, x, y, z, rotDeg, showHouse, texFn) {
+    if (v && MP.solo) { placeSoloInView(v, x, y, z, +mpObj()[mpState().rk] || 0); return; }
     if (!v) return; gmClearGroup(v.house); gmClearGroup(v.marker);
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, z), new THREE.Vector3(x, y, z + 120)]), new THREE.LineBasicMaterial({ color: 0x1fd6f5 })); v.marker.add(line);
     const ring = new THREE.Mesh(new THREE.RingGeometry(3, 4, 32), new THREE.MeshBasicMaterial({ color: 0x1fd6f5, side: THREE.DoubleSide })); ring.position.set(x, y, z + 0.3); v.marker.add(ring);
@@ -3963,18 +3975,18 @@ function initMap2d() {
 }
 /* X/Y/Z ni bir joyda saqlash: maydonlar <-> loyiha */
 function mpSet(x, y, z) {
-    const st = mpState(), E = S.P.exp, r1 = n => Math.round(n * 10) / 10;
+    const st = mpState(), E = mpObj(), r1 = n => Math.round(n * 10) / 10;
     if (x != null) E[st.xk] = r1(x); if (y != null) E[st.yk] = r1(y); if (z != null) E[st.zk] = r1(z);
     $('mpX').value = E[st.xk]; $('mpY').value = E[st.yk]; $('mpZ').value = E[st.zk];
     mpRefreshViews();
 }
-function openMap(tab, game) {
-    MP.model = null;
+function openMap(tab, game, solo) {
+    MP.model = null; MP.solo = solo || null;
     MP.game = (game === 'g5' || (typeof tab === 'string' && tab.startsWith('g5'))) ? 'g5' : 'sa';
-    const st = mpState(), E = S.P.exp;
-    if (MP.game === 'g5') g5Defaults(E);
+    const st = mpState(), E = mpObj();
+    if (MP.game === 'g5' && !MP.solo) g5Defaults(E);
     $('mpX').value = E[st.xk]; $('mpY').value = E[st.yk]; $('mpZ').value = E[st.zk];
-    if ($('mpTitle')) $('mpTitle').textContent = MP.game === 'g5' ? 'GTA 5 xaritasidan joy tanlash' : 'Xaritadan joy tanlash (GTA SA)';
+    if ($('mpTitle')) $('mpTitle').textContent = (MP.game === 'g5' ? 'GTA 5 xaritasidan joy tanlash' : 'Xaritadan joy tanlash (GTA SA)') + (MP.solo ? ' — faqat ' + MP.solo.name + ' (uysiz)' : '');
     document.querySelectorAll('#mpTabs button').forEach(b => { b.hidden = (b.dataset.g || 'sa') !== MP.game; });
     $('mapov').classList.add('on'); MP.open = true;
     mpTab(MP.game === 'g5' ? (tab && tab.startsWith('g5-') ? tab : (G5UI.ready ? 'g5-3d' : 'g5-2d')) : '3d');
@@ -3985,8 +3997,8 @@ function closeMap() {
     $('mapov').classList.remove('on'); MP.open = false;
     if ($('g5KeyModal')) $('g5KeyModal').hidden = true;
     commit(); if (S.tab === 'exp') renderExport();
-    const st = mpState(), E = S.P.exp;
-    toast((st.game === 'g5' ? 'GTA 5 joy saqlandi: ' : 'Joy saqlandi: ') + 'X ' + E[st.xk] + ', Y ' + E[st.yk] + ', Z ' + E[st.zk] + '.');
+    const st = mpState(), E = mpObj(), solo = MP.solo; MP.solo = null; if (solo) renderMods();
+    toast((solo ? solo.name + ' — ' : '') + (st.game === 'g5' ? 'GTA 5 joy saqlandi: ' : 'Joy saqlandi: ') + 'X ' + E[st.xk] + ', Y ' + E[st.yk] + ', Z ' + E[st.zk] + '.');
 }
 function mpTab(m) {
     if (MP.game === 'g5') m = m === 'g5-3d' ? 'g5-3d' : 'g5-2d'; else m = '3d';
@@ -4006,7 +4018,7 @@ function initMapOverlay() {
             const v = parseFloat($(id).value);
             if (isFinite(v)) {
                 const st = mpState(), k = id === 'mpX' ? st.xk : id === 'mpY' ? st.yk : st.zk;
-                S.P.exp[k] = v; mpRefreshViews();
+                mpObj()[k] = v; mpRefreshViews();
             }
         });
     });
@@ -6509,7 +6521,7 @@ function soloNum(parent, label, o, key, step) {
     i.addEventListener('change', () => { const v = parseFloat(i.value); o[key] = isFinite(v) ? v : 0; commit(); S.dirty = true; }); w.appendChild(i); parent.appendChild(w); return i;
 }
 function modSoloUI(card, def, m) {
-    const c = modSolo(def.id), w = el('div', 'modsolo'); card.appendChild(w);
+    const c = modSolo(def.id), w = el('div', 'modsolo'), nm = def.id === 'tvtower' ? 'minora' : 'model'; card.appendChild(w);
     w.appendChild(el('b', '', '📍 Faqat ' + esc(def.name) + ' — alohida joylashtirish'));
     w.appendChild(el('div', 'note', 'Uysiz, o‘zining koordinatasiga qo‘yiladi (uy qayerda turishiga bog‘liq emas). X, Y, Z ni o‘yinda trainer ko‘rsatadi; Z — yer balandligi (minora pastki qismi shu balandlikda turadi).'));
     modScaleCtl(w, m, () => c.k, k => { c.k = k; commit(); S.dirty = true; });
@@ -6517,11 +6529,13 @@ function modSoloUI(card, def, m) {
     w.appendChild(el('div', 'solohd', 'GTA 5'));
     const g = rowOf(w, 'three'); soloNum(g, 'X', c, 'gx', 1); soloNum(g, 'Y', c, 'gy', 1); soloNum(g, 'Z (yer)', c, 'gz', 0.1);
     const g2 = rowOf(w, 'one'); soloNum(g2, 'Burilish (°)', c, 'grot', 5);
-    const a1 = el('div', 'acts'); w.appendChild(a1); const b5 = btn(a1, 'GTA 5 paketi — faqat minora (.ZIP)', () => exportModSoloG5(def.id, b5), 'pri'); b5.style.flex = '1 1 100%';
+    { const a0 = el('div', 'acts'); w.appendChild(a0); const mb = btn(a0, '📍 GTA 5 xaritasidan joy tanlash — faqat ' + nm, () => openMap(G5UI.ready ? 'g5-3d' : 'g5-2d', 'g5', { id: def.id, name: def.name, obj: c })); mb.style.flex = '1 1 100%'; }
+    const a1 = el('div', 'acts'); w.appendChild(a1); const b5 = btn(a1, 'GTA 5 paketi — faqat ' + nm + ' (.ZIP)', () => exportModSoloG5(def.id, b5), 'pri'); b5.style.flex = '1 1 100%';
     w.appendChild(el('div', 'solohd', 'GTA SA'));
     const s1 = rowOf(w, 'three'); soloNum(s1, 'X', c, 'sx', 1); soloNum(s1, 'Y', c, 'sy', 1); soloNum(s1, 'Z (yer)', c, 'sz', 0.1);
     const s2 = rowOf(w); soloNum(s2, 'Burilish (°)', c, 'srot', 5); soloNum(s2, 'ID (bo‘sh ID)', c, 'sid', 1);
-    const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat minora (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)), glow: c.glow !== false && !!MOD_GLOW[def.id] }), 'pri'); bs.style.flex = '1 1 100%';
+    { const a0 = el('div', 'acts'); w.appendChild(a0); const mb = btn(a0, '📍 GTA SA xaritasidan joy tanlash — faqat ' + nm, () => openMap('3d', 'sa', { id: def.id, name: def.name, obj: c })); mb.style.flex = '1 1 100%'; }
+    const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat ' + nm + ' (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)), glow: c.glow !== false && !!MOD_GLOW[def.id] }), 'pri'); bs.style.flex = '1 1 100%';
     w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi; kechki yoritish yoqilgan bo‘lsa — yana bitta ID).'));
 }
 async function exportModSoloG5(id, bt) {
@@ -8366,17 +8380,17 @@ try { applyEnv(); } catch (e) { /* 3D hali tayyor emas */ }
 X.v.mpStep = X.v.mpStep || 2; X.v.mpRStep = X.v.mpRStep || 15; X.v.mpMode = X.v.mpMode || 'cam';
 const BEAR = ['Shimol', 'Shimoli-sharq', 'Sharq', 'Janubi-sharq', 'Janub', 'Janubi-g‘arb', 'G‘arb', 'Shimoli-g‘arb'];
 function mpRefreshCtl() {
-    const st = mpState(), E = S.P.exp, rot = E[st.rk] || 0, brg = (((180 - rot) % 360) + 360) % 360, nm = BEAR[Math.round(brg / 45) % 8], t = $('mpRd');
+    const st = mpState(), E = mpObj(), rot = E[st.rk] || 0, brg = (((180 - rot) % 360) + 360) % 360, nm = BEAR[Math.round(brg / 45) % 8], t = $('mpRd');
     if (t) t.innerHTML = 'Burilish: <b>' + xf(rot, 1) + '°</b> · old tomon: <b>' + nm + '</b>'; mpRefreshViews();
 }
-function mpRot(deg) { const st = mpState(), E = S.P.exp; E[st.rk] = Math.round(((((E[st.rk] || 0) + deg) % 360) + 360) % 360 * 10) / 10; if (E[st.rk] >= 360) E[st.rk] = 0; mpRefreshCtl(); }
+function mpRot(deg) { const st = mpState(), E = mpObj(); E[st.rk] = Math.round(((((E[st.rk] || 0) + deg) % 360) + 360) % 360 * 10) / 10; if (E[st.rk] >= 360) E[st.rk] = 0; mpRefreshCtl(); }
 function mpMove(right, fwd, k) {
-    const ms = mpState(), E = S.P.exp, st = X.v.mpStep * (k || 1), mode = X.v.mpMode, vw = ms.game === 'g5' ? G5UI.view : GM.view; let gx = 0, gy = 1;
+    const ms = mpState(), E = mpObj(), st = X.v.mpStep * (k || 1), mode = X.v.mpMode, vw = ms.game === 'g5' ? G5UI.view : GM.view; let gx = 0, gy = 1;
     if (mode === 'cam' && vw) { const d = new THREE.Vector3(); vw.camera.getWorldDirection(d); gx = d.x; gy = -d.z; } else if (mode === 'house') { const a = ((E[ms.rk] || 0) - 90) * Math.PI / 180; gx = Math.cos(a); gy = Math.sin(a); }
     const L = Math.hypot(gx, gy); if (L < 0.2) { gx = 0; gy = 1; } else { gx /= L; gy /= L; } // tepadan qaraganda — shimol
     const rx = gy, ry = -gx; mpSet(E[ms.xk] + (rx * right + gx * fwd) * st, E[ms.yk] + (ry * right + gy * fwd) * st, null);
 }
-function mpUp(dz, k) { const st = mpState(); mpSet(null, null, S.P.exp[st.zk] + dz * X.v.mpStep * (k || 1) * 0.5); }
+function mpUp(dz, k) { const st = mpState(); mpSet(null, null, mpObj()[st.zk] + dz * X.v.mpStep * (k || 1) * 0.5); }
 function holdBtn(b, fn) { let t, iv; const stop = () => { clearTimeout(t); clearInterval(iv); }; b.addEventListener('pointerdown', e => { e.preventDefault(); fn(); t = setTimeout(() => { iv = setInterval(fn, 70); }, 350); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stop)); }
 (function initMapCtl() {
     const box = document.querySelector('#mapov .mpbox'), head = box && box.querySelector('.mphead'); if (!head) return;
@@ -8389,10 +8403,10 @@ function holdBtn(b, fn) { let t, iv; const stop = () => { clearTimeout(t); clear
     const g1b = el('div', 'mpg'); seg(g1b, 'mpStep', [[0.5, '0.5 m'], [2, '2 m'], [10, '10 m'], [50, '50 m']]); seg(g1b, 'mpMode', [['cam', 'Kamera bo‘yicha'], ['house', 'Uy bo‘yicha'], ['north', 'Shimol (kompas)']]);
     const g2 = el('div', 'mpg'); g2.appendChild(el('b', '', 'Burish')); const rb = el('div', 'mprb'); const l = el('button', 'btn', '⟲'), r = el('button', 'btn', '⟳'); l.type = r.type = 'button'; l.title = 'Chapga burish'; r.title = 'O‘ngga burish'; holdBtn(l, () => mpRot(X.v.mpRStep)); holdBtn(r, () => mpRot(-X.v.mpRStep)); rb.append(l, r); g2.appendChild(rb);
     const g2b = el('div', 'mpg'); seg(g2b, 'mpRStep', [[1, '1°'], [5, '5°'], [15, '15°'], [45, '45°'], [90, '90°']]);
-    const q = (txt, d) => { const b = el('button', 'btn sm', txt); b.type = 'button'; b.addEventListener('click', () => mpRot(d)); return b; }; const rs = el('button', 'btn sm', 'Tiklash'); rs.type = 'button'; rs.addEventListener('click', () => { S.P.exp[mpState().rk] = 0; mpRefreshCtl(); }); g2b.append(q('180°', 180), rs);
+    const q = (txt, d) => { const b = el('button', 'btn sm', txt); b.type = 'button'; b.addEventListener('click', () => mpRot(d)); return b; }; const rs = el('button', 'btn sm', 'Tiklash'); rs.type = 'button'; rs.addEventListener('click', () => { mpObj()[mpState().rk] = 0; mpRefreshCtl(); }); g2b.append(q('180°', 180), rs);
     const rd = el('div', 'mprd'); rd.id = 'mpRd'; const hint = el('div', 'note', 'Klaviatura: strelkalar — siljitish (Shift = 5×) · Q / E — burish · R / F — balandlik. Sariq strelka — uyning old tomoni.');
     bar.append(g1, g1b, g2, g2b, rd, hint);
-    const open0 = openMap; openMap = function (t, g) { open0(t, g); mpRefreshCtl(); };
+    const open0 = openMap; openMap = function (t, g, s) { open0(t, g, s); mpRefreshCtl(); };
     window.addEventListener('keydown', e => {
         if (!MP.open) return; const tg = e.target; if (tg && /^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName)) return; if (e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.toLowerCase(), m = e.shiftKey ? 5 : 1; let h = true;
         if (k === 'arrowup') mpMove(0, 1, m); else if (k === 'arrowdown') mpMove(0, -1, m); else if (k === 'arrowleft') mpMove(-1, 0, m); else if (k === 'arrowright') mpMove(1, 0, m);
