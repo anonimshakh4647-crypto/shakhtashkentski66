@@ -3860,6 +3860,14 @@ function placeSoloInView(v, x, y, z, rotDeg) {
     let md = null, parts = null; try { md = modLoad(MP.solo.id); parts = md && modThree(md); } catch (e) { console.error(e); } if (!md || !parts) return;
     const k = MP.solo.obj.k > 0 ? MP.solo.obj.k : 1, g = new THREE.Group(); g.position.set(x, y, z - md.mn[2] * k); g.rotation.z = (rotDeg || 0) * Math.PI / 180; g.scale.setScalar(k);
     for (const p of parts) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); } v.house.add(g);
+    if (MP.solo.id === 'tvtower' && tvInnerOn('tvtower', MP.solo.obj)) { // 🛗 kirish soyaboni, lift eshiklari va ichki qism + oltin belgi (o'yindagi marker joyi)
+        const ig = tvInThree(md, k, -md.mn[2] * k); if (ig) {
+            const r = (rotDeg || 0) * Math.PI / 180, cr = Math.cos(r), sr = Math.sin(r); ig.position.set(x, y, z); ig.rotation.z = r; v.house.add(ig);
+            const l0 = ig.userData.tv.lifts[0], ex = x + l0.marker[0] * cr - l0.marker[1] * sr, ey = y + l0.marker[0] * sr + l0.marker[1] * cr, ez = z + l0.z;
+            v.marker.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(ex, ey, ez), new THREE.Vector3(ex, ey, ez + 70)]), new THREE.LineBasicMaterial({ color: 0xffbe3c })));
+            const gr = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.9, 24), new THREE.MeshBasicMaterial({ color: 0xffbe3c, side: THREE.DoubleSide })); gr.position.set(ex, ey, ez + 0.25); v.marker.add(gr);
+        }
+    }
 }
 function placeHouseInView(v, x, y, z, rotDeg, showHouse, texFn) {
     if (v && MP.solo) { placeSoloInView(v, x, y, z, +mpObj()[mpState().rk] || 0); return; }
@@ -6944,6 +6952,67 @@ function tvAsiCfg(w) {
         .concat(w.floors.map(f => ['qavat', f.num, f.lab].concat(f.m.map(f3), f.a.map(f3), [f3(f.head), f.name]).join(' '))).join('\r\n') + '\r\n';
 }
 const TV_IN_README = '\r\nICHKI QISM (haqiqiy minoradagidek): pastda kirish - soyabon va 3 ta lift eshigi; 6-qavat (97 m) - kuzatuv maydoni: aylana panorama oynalar, tutqich, skameykalar, durbinlar, kafe, ma\'lumot taxtalari; 8-qavat (105 m) - «Koinot» restorani: deraza yonida 30 ta stol, bar. Har qavatda lift eshigi oldida oltin marker.\r\n';
+/* ===== saytdagi 3D ko'rinishlar uchun: ichki qism (THREE, kesh bilan) ===== */
+const TVI3 = { mats: null, tv: new Map(), geo: new Map() };
+function tvInCached(m, k, oz) { const key = k.toFixed(4) + '|' + oz.toFixed(3); let t = TVI3.tv.get(key); if (!t) { t = tvInterior(m, k, oz); TVI3.tv.set(key, t); } return t; }
+function tvInMats() {
+    if (TVI3.mats) return TVI3.mats; const mats = new Map();
+    for (const [key, t] of tviTextures()) { const map = new THREE.CanvasTexture(t.canvas), lamp = key === 'tvi_chiroq'; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.anisotropy = 4;
+        mats.set(key, new THREE.MeshLambertMaterial({ map, transparent: !!t.alpha, depthWrite: !t.alpha, emissive: lamp ? 0xffffff : 0x000000, emissiveMap: lamp ? map : null })); }
+    return TVI3.mats = mats;
+}
+function tvInThree(m, k, oz) { // minora koordinatasidagi guruh (Z yuqoriga) yoki null
+    const tv = tvInCached(m, k, oz); if (!tv.ok) return null; const key = k.toFixed(4) + '|' + oz.toFixed(3); let parts = TVI3.geo.get(key);
+    if (!parts) {
+        const mk = me => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(me.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(me.nrm, 3)); g.setAttribute('uv', new THREE.BufferAttribute(me.uv, 2));
+            const by = new Map(); for (let t = 0; t < me.tm.length; t++) { let a = by.get(me.tm[t]); if (!a) by.set(me.tm[t], a = []); a.push(me.idx[t * 3], me.idx[t * 3 + 1], me.idx[t * 3 + 2]); }
+            const idx = [], keys = []; let s0 = 0; for (const [mi, a] of by) { g.addGroup(s0, a.length, keys.length); for (const v of a) idx.push(v); s0 += a.length; keys.push(tv.mats[mi].tex); } g.setIndex(idx); return { g, keys }; };
+        TVI3.geo.set(key, parts = [mk(tv.body), mk(tv.glass)]);
+    }
+    const M = tvInMats(), grp = new THREE.Group();
+    parts.forEach((p, i) => { const me = new THREE.Mesh(p.g, p.keys.map(kk => M.get(kk))); me.frustumCulled = false; if (i) me.renderOrder = 2; grp.add(me); });
+    grp.userData.tv = tv; return grp;
+}
+/* lift kirishi (pastki oltin marker) koordinatalari — panelda ko'rsatish uchun */
+function tvEntranceText(c) {
+    const m = modLoad('tvtower'), k = c.k > 0 ? c.k : 1, t5 = tvInCached(m, k, -m.mn[2] * k); if (!t5.ok) return '⚠ Ichki qism qurilmaydi: ' + t5.why + '.';
+    const w5 = tvWorld(t5, +c.gx || 0, +c.gy || 0, +c.gz || 0, +c.grot || 0, 1.0), ws = tvWorld(tvInCached(m, k, 0), +c.sx || 0, +c.sy || 0, (+c.sz || 0) - m.mn[2] * k, +c.srot || 0, 0.05), f1 = v => (Math.round(v * 10) / 10).toFixed(1);
+    const p = w => 'X ' + f1(w.floors[0].m[0]) + ', Y ' + f1(w.floors[0].m[1]) + ', Z ' + f1(w.floors[0].m[2]);
+    return '🛗 Lift kirishi (pastdagi oltin marker): GTA 5 — ' + p(w5) + ' · GTA SA — ' + p(ws) + '. Eshiklar minora ustunining ' + Math.round(w5.entDeg) + '° tomonida (soyabon ostida). Kuzatuv maydoni ' + f1(w5.floors[1].m[2]) + ' m, restoran ' + f1(w5.floors[2].m[2]) + ' m balandlikda (GTA 5 Z).';
+}
+/* "Ichkarisini 3D da ko'rish" oynasi */
+function tvOpenView(id) {
+    const c = modSolo(id), m = modLoad(id), k = c.k > 0 ? c.k : 1, oz = -m.mn[2] * k, ig = tvInThree(m, k, oz);
+    if (!ig) { toast('Ichki qism bu o‘lchamda qurilmaydi: ' + tvInCached(m, k, oz).why, true); return; }
+    const tv = ig.userData.tv, ov = document.createElement('div'); ov.className = 'tvvw';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:9990;background:#060b13;display:flex;flex-direction:column';
+    const bar = document.createElement('div'); bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid rgba(143,163,192,.25)'; ov.appendChild(bar);
+    const ttl = document.createElement('b'); ttl.textContent = '🛗 Toshkent teleminorasi — ichki qism'; ttl.style.cssText = 'color:#ffd27a;margin-right:8px'; bar.appendChild(ttl);
+    const box = document.createElement('div'); box.style.cssText = 'flex:1;position:relative;min-height:200px'; ov.appendChild(box);
+    const hint = document.createElement('div'); hint.style.cssText = 'position:absolute;left:10px;bottom:8px;color:#dfe7ee;font:12px system-ui,sans-serif;background:rgba(0,0,0,.45);padding:4px 8px;border-radius:6px;pointer-events:none';
+    hint.textContent = 'Sichqoncha: chap tugma — atrofga qarash, g‘ildirak — yaqinlashish, o‘ng tugma — surish. O‘yinda ham xuddi shu joylar (lift eshigi oldida oltin marker).'; box.appendChild(hint);
+    document.body.appendChild(ov);
+    const rn = new THREE.WebGLRenderer({ antialias: true }); rn.setPixelRatio(Math.min(2, window.devicePixelRatio || 1)); box.appendChild(rn.domElement); rn.domElement.style.display = 'block';
+    const sc = new THREE.Scene(); sc.background = new THREE.Color(0x9cc3e4); sc.fog = new THREE.Fog(0x9cc3e4, 600, 3000);
+    sc.add(new THREE.HemisphereLight(0xe8eef6, 0x7a6e5c, 0.8)); const sun = new THREE.DirectionalLight(0xfff1dc, 0.7); sun.position.set(300, 500, 200); sc.add(sun);
+    const root = new THREE.Group(); root.rotation.x = -Math.PI / 2; sc.add(root);
+    const tw = new THREE.Group(); tw.scale.setScalar(k); tw.position.z = oz; for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; tw.add(me); } root.add(tw); root.add(ig);
+    const gnd = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x7c8a5e })); gnd.position.z = -0.03; root.add(gnd);
+    const cam = new THREE.PerspectiveCamera(65, 1, 0.05, 6000), ctl = new THREE.OrbitControls(cam, rn.domElement); ctl.enableDamping = true; ctl.dampingFactor = 0.12; ctl.minDistance = 0.3;
+    const D = Math.PI / 180, Rs = TVI.RS * k, Rw = tv.Rw, E = TVI.ENT, L = tv.lifts, P3 = (r, a, z) => new THREE.Vector3(tv.ax + r * Math.cos(a * D), z, -(tv.ay + r * Math.sin(a * D)));
+    const views = [['Kirish (pastda)', [Rs + 17.5, E, L[0].z + 1.6], [Rs, E, L[0].z + 2.0]], ['6-qavat: kuzatuv maydoni (97 m)', [Rs + 7, E + 25, L[1].z + 1.65], [Rs + 0.1, E, L[1].z + 1.55]],
+        ['Panorama oynalar', [Rs + 1.7, E - 30, L[1].z + 1.65], [Rw - 1, E - 85, L[1].z + 1.2]], ['8-qavat: «Koinot» restorani (105 m)', [Rs + 1.5, E - 120, L[2].z + 1.65], [Rw - 1.4, E - 165, L[2].z + 0.6]],
+        ['Restoran: liftlar', [Rw - 2.2, E + 35, L[2].z + 1.65], [Rs + 0.5, E, L[2].z + 1.2]], ['Tashqaridan', [Rw + 75, E + 30, L[1].z - 25], [0, 0, L[1].z]]];
+    const go = v => { cam.position.copy(P3(v[1][0], v[1][1], v[1][2])); ctl.target.copy(v[2][0] ? P3(v[2][0], v[2][1], v[2][2]) : new THREE.Vector3(tv.ax, v[2][2], -tv.ay)); ctl.update(); };
+    const vb = []; views.forEach((v, i) => { const b = document.createElement('button'); b.className = 'btn' + (i === 1 ? ' pri' : ''); b.textContent = v[0]; b.onclick = () => { vb.forEach(x => x.classList.toggle('pri', x === b)); go(v); }; bar.appendChild(b); vb.push(b); });
+    const cl = document.createElement('button'); cl.className = 'btn'; cl.textContent = '✕ Yopish'; cl.style.marginLeft = 'auto'; bar.appendChild(cl);
+    let raf = 0, alive = true; const fit = () => { const w = box.clientWidth, h = box.clientHeight; rn.setSize(w, h); cam.aspect = w / Math.max(1, h); cam.updateProjectionMatrix(); };
+    const loop = () => { if (!alive) return; ctl.update(); rn.render(sc, cam); raf = requestAnimationFrame(loop); };
+    const close = () => { alive = false; cancelAnimationFrame(raf); window.removeEventListener('resize', fit); document.removeEventListener('keydown', esc); ctl.dispose(); gnd.geometry.dispose(); gnd.material.dispose(); rn.dispose(); ov.remove(); };
+    const esc = e => { if (e.key === 'Escape') close(); };
+    cl.onclick = close; window.addEventListener('resize', fit); document.addEventListener('keydown', esc); fit(); go(views[1]); loop();
+    return { close, go: i => go(views[i]), render: () => { ctl.update(); rn.render(sc, cam); return rn.domElement; } };
+}
 /* --- mod ALOHIDA (uysiz): o'z koordinatasi bilan GTA SA / GTA 5 paketi --- */
 function modSolo(id) {
     const E = S.P.exp; g5Defaults(E); const all = E.modSolo = E.modSolo || {}; let c = all[id];
@@ -6965,7 +7034,10 @@ function modSoloUI(card, def, m) {
     modScaleCtl(w, m, () => c.k, k => { c.k = k; commit(); S.dirty = true; });
     if (MOD_GLOW[def.id]) { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.glow === true; ci.addEventListener('change', () => { c.glow = ci.checked; commit(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🌙 Kechasi oltin rangda yonib tursin (GTA 5 va GTA SA)')); w.appendChild(lb); }
     if (def.id === 'tvtower') { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.inner !== false; ci.addEventListener('change', () => { c.inner = ci.checked; commit(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🛗 Ichki qism va liftlar: 97 m kuzatuv maydoni (6-qavat), 105 m «Koinot» restorani (8-qavat)')); w.appendChild(lb);
-        w.appendChild(el('div', 'note', 'Lift ishlashi uchun: GTA 5 — ScriptHookV (paketdagi itsh_minora.asi + itsh_minora.txt), GTA SA — CLEO 4/5 (paketdagi CLEO/tv_lift.cs). O‘yinda pastdagi kirish eshigi oldidagi oltin markerga kiring.')); }
+        w.appendChild(el('div', 'note', 'Lift ishlashi uchun: GTA 5 — ScriptHookV (paketdagi itsh_minora.asi + itsh_minora.txt), GTA SA — CLEO 4/5 (paketdagi CLEO/tv_lift.cs). O‘yinda pastdagi kirish eshigi oldidagi oltin markerga kiring.'));
+        { const av = el('div', 'acts'); w.appendChild(av); const vb = btn(av, '👁 Ichkarisini 3D da ko‘rish: kirish, 97 m kuzatuv maydoni, 105 m restoran', () => tvOpenView(def.id), 'pri'); vb.style.flex = '1 1 100%'; }
+        const en = el('div', 'note'); en.style.color = '#ffd27a'; w.appendChild(en); const upd = () => { try { en.textContent = c.inner === false ? 'Ichki qism o‘chirilgan — eksportga qo‘shilmaydi.' : tvEntranceText(c); } catch (e) { en.textContent = ''; } };
+        upd(); w.addEventListener('change', () => setTimeout(upd, 0)); w.addEventListener('click', () => setTimeout(upd, 0)); }
     w.appendChild(el('div', 'solohd', 'GTA 5'));
     const g = rowOf(w, 'three'); soloNum(g, 'X', c, 'gx', 1); soloNum(g, 'Y', c, 'gy', 1); soloNum(g, 'Z (yer)', c, 'gz', 0.1);
     const g2 = rowOf(w, 'one'); soloNum(g2, 'Burilish (°)', c, 'grot', 5);
