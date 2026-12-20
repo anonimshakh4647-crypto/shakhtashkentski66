@@ -3863,6 +3863,7 @@ function placeSoloInView(v, x, y, z, rotDeg) {
     if (MP.solo.id === 'tvtower' && tvInnerOn('tvtower', MP.solo.obj)) { // 🛗 kirish soyaboni, lift eshiklari va ichki qism + oltin belgi (o'yindagi marker joyi)
         const ig = tvInThree(md, k, -md.mn[2] * k); if (ig) {
             const r = (rotDeg || 0) * Math.PI / 180, cr = Math.cos(r), sr = Math.sin(r); ig.position.set(x, y, z); ig.rotation.z = r; v.house.add(ig);
+            const ft = tvFeetThree(md, k, -md.mn[2] * k); if (ft) { ft.position.set(x, y, z); ft.rotation.z = r; v.house.add(ft); }
             const l0 = ig.userData.tv.lifts[0], ex = x + l0.marker[0] * cr - l0.marker[1] * sr, ey = y + l0.marker[0] * sr + l0.marker[1] * cr, ez = z + l0.z;
             v.marker.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(ex, ey, ez), new THREE.Vector3(ex, ey, ez + 70)]), new THREE.LineBasicMaterial({ color: 0xffbe3c })));
             const gr = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.9, 24), new THREE.MeshBasicMaterial({ color: 0xffbe3c, side: THREE.DoubleSide })); gr.position.set(ex, ey, ez + 0.25); v.marker.add(gr);
@@ -6434,8 +6435,14 @@ async function exportModPack(id, k, pos) {
         k = k > 0 ? k : 1; const m = modLoad(id), E = pos ? Object.assign({}, S.P.exp, pos) : S.P.exp, def = m.def, fn = def.file + kName(k), z = E.z - m.mn[2] * k, dr = modDraw(def, k), parts = modParts(m, k), np = parts.length, pn = a => modPartName(m, k, a, np), pid = a => Math.min(19999, E.id + a);
         const po = { name: fn, txd: def.file, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z, draw: dr, flags: 0, interior: 0, parts: parts.map((p, a) => ({ name: pn(a), id: pid(a), dx: 0, dy: 0, dz: 0 })) };
         const glow = pos && pos.glow ? sanGlow(m, k, parts, pid(np), dr, E.txMax) : null;
+        const ftM = pos && def.id === 'tvtower' ? tvFeet(m, k, 0) : null, ft = ftM ? (() => { // 🦵 oyoqlar davomi (yerga kirib turadi) — alohida obyekt, minora teksturasi bilan
+            const fid = pid(np + (glow ? 1 : 0)), fnm = def.file + '_oy' + kName(k), mt = m.r.mats[ftM.tm[0]] || {}, tx = new Map(mt.tex && m.texs.get(texKey(mt.tex)) ? [[mt.tex, m.texs.get(texKey(mt.tex))]] : []);
+            const d = exportDff({ name: fnm, meshes: [ftM], mats: m.r.mats.map(q => ({ name: q.name, color: (q.color || [255, 255, 255, 255]).slice(), tex: q.tex, spec: 0 })), tex: tx }, { single: true, prelit: false }); // asl minora qismlari ham prelit'siz
+            const cm = { pos: ftM.pos, idx: ftM.idx, tm: new Uint32Array(ftM.idx.length / 3) }, col = exportCol({ name: fnm, meshes: [cm], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map(), bb: boundsOf([cm]) }, { name: fnm, id: fid, mode: 'mesh', minSize: 0, maxTris: 30000, surface: 0 });
+            return { id: fid, name: fnm, dff: d.bytes, col, ide: 'objs\r\n' + [fid, fnm, def.file, dr, 0].join(', ') + '\r\nend\r\n', part: { name: fnm, id: fid, dx: 0, dy: 0, dz: 0 } };
+        })() : null;
         const tvIn = pos && pos.inner ? tvInterior(m, k, 0) : null, tv = tvIn && tvIn.ok ? (() => { // 🛗 ichki qism (2 ta obyekt: asosiy + oynalar) va CLEO lift
-            const id1 = pid(np + (glow ? 1 : 0)), id2 = Math.min(19999, id1 + 1), nm1 = def.file + '_in' + kName(k), nm2 = def.file + '_gl' + kName(k), tx = tviTextures();
+            const id1 = pid(np + (glow ? 1 : 0) + (ft ? 1 : 0)), id2 = Math.min(19999, id1 + 1), nm1 = def.file + '_in' + kName(k), nm2 = def.file + '_gl' + kName(k), tx = tviTextures();
             const d1 = exportDff({ name: nm1, meshes: [tvIn.body], mats: tvIn.mats, tex: tx }, { single: true, prelit: true }), d2 = exportDff({ name: nm2, meshes: [tvIn.glass], mats: tvIn.mats, tex: tx }, { single: true, prelit: true });
             const txd = buildTxd({ tex: tx }, Array.from(tx.keys()), { fmt: 'dxt', pot: true, maxSize: Math.min(512, E.txMax || 512) });
             const cm = (me, nm, id) => exportCol({ name: nm, meshes: [me], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map(), bb: boundsOf([me]) }, { name: nm, id, mode: 'mesh', minSize: 0, maxTris: 30000, surface: 0 });
@@ -6443,12 +6450,13 @@ async function exportModPack(id, k, pos) {
                 files: [{ name: nm1 + '.dff', data: d1.bytes }, { name: nm2 + '.dff', data: d2.bytes }, { name: nm1 + '.txd', data: txd.bytes }],
                 ide: 'objs\r\n' + [id1, nm1, nm1, 300, 0].join(', ') + '\r\n' + [id2, nm2, nm1, 300, 4].join(', ') + '\r\nend\r\n', cs: tvCleo(tvWorld(tvIn, E.x, E.y, z, E.rot || 0, 0.05)) };
         })() : null;
-        const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); if (glow) colBs.push(glow.col); if (tv) colBs.push(...tv.cols); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
-        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: glow && a === glow.pi ? glow.dff : p.dff })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : [], tv ? tv.files : []));
+        const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); if (glow) colBs.push(glow.col); if (ft) colBs.push(ft.col); if (tv) colBs.push(...tv.cols); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
+        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: glow && a === glow.pi ? glow.dff : p.dff })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : [], ft ? [{ name: ft.name + '.dff', data: ft.dff }] : [], tv ? tv.files : []));
         const sz = modSize(m, k), colInfo = Array.from(new Set(colBs.map(c => c.info))).join('; '), rd = mapReadme(Object.assign({ colInfo, txdInfo: 'TXD asl fayl (o‘zgartirilmagan).' }, po)) + '\r\nMOD: ' + def.name + ' — hajm ×' + fmtN(k) + ', model o‘lchami ' + sz.map(v => v.toFixed(0)).join(' × ') + ' m. Joy Z = ' + fmtN(z) + ' (pastki qismi yerga tegadi). Teksturalar: ' + def.file + '.txd.' + (np > 1 ? ' GTA bitta DFF dan faqat birinchi qismni ko‘rsatgani uchun mod ' + np + ' ta modelga (qismga) ajratildi — hammasi bir nuqtada turadi.' : '') + '\r\n'
             + (glow ? '\r\nKECHKI YORITISH: kechasi minorada ' + glow.n + ' ta oltin chiroq (korona) yonadi (' + pn(glow.pi) + ' modelida), soat 20:00 dan 06:00 gacha esa minora ustida oltin rangli yorug\' qobiq ko\'rinadi: ' + glow.name + ' (ID ' + glow.id + ', IDE da "tobj" bo\'limi, TXD: ' + glow.name + '.txd). Shu sabab bu paket ' + (np + 1) + ' ta ID ishlatadi.\r\n' : '')
+            + (ft ? '\r\nOYOQLAR: minoraning 3 ta oyog\'i yerdan 8 m chuqurgacha davom ettirildi - ' + ft.name + ' (ID ' + ft.id + ').\r\n' : '')
             + (tv ? TV_IN_README + 'Ichki qism obyektlari: ' + tv.parts.map(q => q.name + ' (ID ' + q.id + ')').join(', ') + ' - minora bilan bir joyda.\r\nLIFT (GTA SA): CLEO 4 yoki CLEO 5 kerak. CLEO papkasidagi tv_lift.cs ni GTA SA dagi CLEO papkasiga nusxalang. Pastdagi kirish eshigi oldidagi markerga kiring va raqamni bosing: 1 - kirish, 6 - kuzatuv maydoni (97 m), 8 - «Koinot» restorani (105 m), 9 - yuqori kuzatuv maydoni (213 m). Lift haqiqiy tezlikda (4 m/s) yuradi; Enter - o\'tkazib yuborish.\r\n' : tvIn && !tvIn.ok ? '\r\nICHKI QISM QO\'SHILMADI: ' + tvIn.why + '.\r\n' : '');
-        const z0 = zipStore([{ name: fn + '.img', data: img }, { name: fn + '.col', data: colAll }, { name: fn + '.ide', data: TE.encode(exportIde(po) + (glow ? glow.ide : '') + (tv ? tv.ide : '')) }, { name: fn + '.ipl', data: TE.encode(exportIpl(glow || tv ? Object.assign({}, po, { parts: po.parts.concat(glow ? [{ name: glow.name, id: glow.id, dx: 0, dy: 0, dz: 0 }] : [], tv ? tv.parts : []) }) : po)) }, { name: 'README.txt', data: TE.encode(rd) }].concat(tv ? [{ name: 'CLEO/tv_lift.cs', data: tv.cs }] : []));
+        const z0 = zipStore([{ name: fn + '.img', data: img }, { name: fn + '.col', data: colAll }, { name: fn + '.ide', data: TE.encode(exportIde(po) + (glow ? glow.ide : '') + (ft ? ft.ide : '') + (tv ? tv.ide : '')) }, { name: fn + '.ipl', data: TE.encode(exportIpl(glow || tv || ft ? Object.assign({}, po, { parts: po.parts.concat(glow ? [{ name: glow.name, id: glow.id, dx: 0, dy: 0, dz: 0 }] : [], ft ? [ft.part] : [], tv ? tv.parts : []) }) : po)) }, { name: 'README.txt', data: TE.encode(rd) }].concat(tv ? [{ name: 'CLEO/tv_lift.cs', data: tv.cs }] : []));
         dlFile(z0, fn + '_gta_xarita.zip'); toast('Mod paketi saqlandi (' + (z0.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' ×' + fmtN(k) + ' (' + sz.map(v => v.toFixed(0)).join(' × ') + ' m), ID ' + parts.map((p, a) => pid(a)).join(', ') + ', joy ' + E.x + ', ' + E.y + ', ' + fmtN(z) + '. COL: ' + colInfo + '.' + (tv ? ' 🛗 Ichki qism + CLEO lift (ID ' + tv.ids.join(', ') + ').' : tvIn ? ' ⚠ Ichki qism qo‘shilmadi: ' + tvIn.why + '.' : '') + (glow ? ' 🌙 Kechki yoritish: ' + glow.n + ' korona + oltin qobiq (ID ' + glow.id + ').' : ''));
     } catch (e) { console.error(e); toast('Mod eksportida xato: ' + e.message, true); }
 }
@@ -6638,7 +6646,11 @@ function tvInterior(m, k, oz) {
         pts.forEach((p, i) => { B.P.push(p[0], p[1], p[2]); B.N.push(n[0], n[1], n[2]); if (uv) B.U.push(uv[i][0], uv[i][1]); else B.U.push(dt(p, u) / t, dt(p, v) / t); B.C.push(L, L, L, 255); });
         for (let i = 1; i + 1 < pts.length; i++) { B.I.push(b0, b0 + i, b0 + i + 1); B.T.push(mat); }
     }
-    function colPoly(CB, pts) { const b0 = CB.P.length / 3; for (const p of pts) CB.P.push(p[0], p[1], p[2]); for (let i = 1; i + 1 < pts.length; i++) CB.I.push(b0, b0 + i, b0 + i + 1); }
+    /* kolliziya ko'pburchagi. MUHIM: GTA 5 / SA kolliziyasi bir tomonlama — o'yinchi yuzaning old tomonidan kelsa to'siladi. want — old tomon yo'nalishi */
+    function colPoly(CB, pts, want) {
+        if (want) { let n = [0, 0, 0]; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]); } if (dt(n, want) < 0) pts = pts.slice().reverse(); }
+        const b0 = CB.P.length / 3; for (const p of pts) CB.P.push(p[0], p[1], p[2]); for (let i = 1; i + 1 < pts.length; i++) CB.I.push(b0, b0 + i, b0 + i + 1);
+    }
     /* yo'naltirilgan quti: markaz (r, a) radiusda, z0..z1; w — urinma bo'yicha, d — radial bo'yicha; mt: bitta yoki {front, side, top} */
     function rbox(B, r, a, z0, z1, w, d, mt, o) {
         o = o || {}; const ca = Math.cos(a * D), sa = Math.sin(a * D), A = [ca, sa, 0], T = [-sa, ca, 0], c = [ax + r * ca, ay + r * sa, 0];
@@ -6672,7 +6684,7 @@ function tvInterior(m, k, oz) {
     function ring(B, mat, z, r0, r1, a0, a1, seg, up, tile, col) {
         for (let i = 0; i < seg; i++) {
             const a = a0 + (a1 - a0) * i / seg, b = a0 + (a1 - a0) * (i + 1) / seg, q = [P3(r0, a, z), P3(r1, a, z), P3(r1, b, z), P3(r0, b, z)];
-            poly(B, mat, q, [0, 0, up ? 1 : -1], null, tile); if (col) colPoly(col, q);
+            poly(B, mat, q, [0, 0, up ? 1 : -1], null, tile); if (col) colPoly(col, q, [0, 0, up ? 1 : -1]);
         }
     }
     /* silindr devor: r, a0..a1, z0..z1; inward — normal o'qqa qarab */
@@ -6681,7 +6693,7 @@ function tvInterior(m, k, oz) {
             const a = a0 + (a1 - a0) * i / seg, b = a0 + (a1 - a0) * (i + 1) / seg, c = (a + b) / 2, q = [P3(r, a, z0), P3(r, b, z0), P3(r, b, z1), P3(r, a, z1)];
             const s0 = r * a * D, s1 = r * b * D, t = tile || 1;
             poly(B, mat, q, inward ? [-Math.cos(c * D), -Math.sin(c * D), 0] : [Math.cos(c * D), Math.sin(c * D), 0], [[s0 / t, z0 / t], [s1 / t, z0 / t], [s1 / t, z1 / t], [s0 / t, z1 / t]], t);
-            if (col) colPoly(col, q);
+            if (col) colPoly(col, q, inward ? [-Math.cos(c * D), -Math.sin(c * D), 0] : [Math.cos(c * D), Math.sin(c * D), 0]);
         }
     }
     /* tik silindr (ustun, oyoq): markaz qutb (r, a) */
@@ -6727,7 +6739,8 @@ function tvInterior(m, k, oz) {
             rbox(BODY, Rg - 0.07, a, z, z + H, 0.09, 0.14, mMet, { noBot: true });                       // ustuncha (mullion)
             rbox(BODY, Rg - 0.09, (a + b) / 2, z + sill - 0.04, z + sill, (Rg * step * D) * 0.98, 0.18, mMet, { noBot: true }); // deraza tokchasi
         }
-        for (let i = 0; i < nSeg; i++) { const a = i * step, b = a + step; colPoly(COLG, [P3(Rg, a, z), P3(Rg, b, z), P3(Rg, b, z + H), P3(Rg, a, z + H)]); }
+        for (let i = 0; i < nSeg; i++) { const a = i * step, b = a + step, c = (a + b) / 2; colPoly(COLG, [P3(Rg, a, z), P3(Rg, b, z), P3(Rg, b, z + H), P3(Rg, a, z + H)], [-Math.cos(c * D), -Math.sin(c * D), 0]); } // oyna — ichkariga qaragan (ichkaridagi o'yinchini to'sadi)
+        { const rr = Rg - 0.32; for (let i = 0; i < nSeg; i++) { const a = i * step, b = a + step, c = (a + b) / 2; colPoly(COLB, [P3(rr, a, z), P3(rr, b, z), P3(rr, b, z + 1.0), P3(rr, a, z + 1.0)], [-Math.cos(c * D), -Math.sin(c * D), 0]); colPoly(COLB, [P3(rr, a, z + 1.0), P3(rr, b, z + 1.0), P3(rr - 0.06, b, z + 1.0), P3(rr - 0.06, a, z + 1.0)], [0, 0, 1]); } } // tutqich (1 m)
     };
     const lamps = (z, rr, n, ph) => { for (const r of rr) for (let i = 0; i < n; i++) { const a = (i + ph) * 360 / n, c = P3(r, a, z - 0.012), s2 = 0.32, ca = Math.cos(a * D), sa = Math.sin(a * D); const q = [[-s2, -s2], [s2, -s2], [s2, s2], [-s2, s2]].map(([u, v]) => [c[0] + ca * u - sa * v, c[1] + sa * u + ca * v, c[2]]); poly(BODY, mLamp, q, [0, 0, -1], [[0, 0], [1, 0], [1, 1], [0, 1]], 1, 255); } };
     const table = (r, a, z, rad, cloth) => {
@@ -6803,6 +6816,45 @@ function tvInterior(m, k, oz) {
     const colMesh = C => ({ pos: Float32Array.from(C.P), idx: Uint32Array.from(C.I), tm: new Uint32Array(C.I.length / 3) });
     return { ok: true, s, Rk: Rk3, mats, body, glass, colBody: colMesh(COLB), colGlass: colMesh(COLG), lifts, ax, ay, G, Rw, tris: (BODY.I.length + GLASS.I.length) / 3 };
 }
+
+/* MINORA OYOQLARI: asl modelda 3 ta oyoq uchi yerdan ~2.5 m (xom z -535) balandda tugaydi, yer notekis bo'lsa havoda qoladi.
+   Har oyoqning pastki halqasini oyoq yo'nalishi bo'yicha pastga — modelning pastidan 8 m chuqurgacha davom ettiramiz (yerga kirib turadi).
+   Natija minora meshlari bilan bir koordinatada: x = xom·k, z = xom·k + oz. Material — oyoqning o'z materiali (asl tekstura). */
+function tvFeet(m, k, oz) {
+    const AX = -36.03, out = { pos: [], nrm: [], uv: [], idx: [], tm: [], col: [] };
+    let zmin = Infinity; for (const me of m.r.meshes) for (let i = 0; i < me.pos.length; i += 3) { const r = Math.hypot(me.pos[i] - AX, me.pos[i + 1]); if (r > 100) zmin = Math.min(zmin, me.pos[i + 2]); }
+    if (!isFinite(zmin)) return null;
+    const zT = m.mn[2] - 8 / k; // yerdan 8 m pastgacha
+    for (const me of m.r.meshes) {
+        const P = me.pos, nV = P.length / 3, legs = [[], [], []];
+        for (let i = 0; i < nV; i++) { const x = P[i * 3] - AX, y = P[i * 3 + 1], z = P[i * 3 + 2], r = Math.hypot(x, y); if (r < 60 || z > zmin + 1) continue; const a = Math.atan2(y, x), li = Math.round(((a * 180 / Math.PI) + 360) % 360 / 120) % 3; legs[li].push(i); }
+        let om = 0; if (me.tm && me.tm.length) om = me.tm[0];
+        for (const L of legs) {
+            const bot = L.filter(i => P[i * 3 + 2] < zmin + 0.6), bs = new Set(bot), hiS = new Set();
+            for (let t = 0; t < me.idx.length; t += 3) { const tri = [me.idx[t], me.idx[t + 1], me.idx[t + 2]]; if (tri.some(v => bs.has(v))) for (const v of tri) if (!bs.has(v) && P[v * 3 + 2] > zmin + 5) hiS.add(v); } // naychaning yuqori uchi
+            const hi = Array.from(hiS);
+            if (bot.length < 6 || hi.length < 3) continue;
+            const cen = ids => [0, 1, 2].map(q => ids.reduce((s, i) => s + P[i * 3 + q], 0) / ids.length), c0 = cen(bot), c1 = cen(hi);
+            let d = [c0[0] - c1[0], c0[1] - c1[1], c0[2] - c1[2]]; const dl = Math.hypot(d[0], d[1], d[2]); d = d.map(v => v / dl); if (d[2] > -0.2) continue;
+            const seen = new Map(); for (const i of bot) { const key = Math.round(P[i * 3] * 20) + ',' + Math.round(P[i * 3 + 1] * 20); if (!seen.has(key)) seen.set(key, i); }
+            const ring = Array.from(seen.values()).sort((i, j) => Math.atan2(P[i * 3 + 1] - c0[1], P[i * 3] - c0[0]) - Math.atan2(P[j * 3 + 1] - c0[1], P[j * 3] - c0[0]));
+            if (me.tm) { for (let t = 0; t < me.idx.length; t += 3) if (me.idx[t] === ring[0] || me.idx[t + 1] === ring[0] || me.idx[t + 2] === ring[0]) { om = me.tm[t / 3]; break; } }
+            const tlen = (c0[2] - zT) / -d[2], n = ring.length, b0 = out.pos.length / 3;
+            for (let s2 = 0; s2 < 2; s2++) for (const i of ring) {
+                const p = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]].map((v, q) => v + (s2 ? d[q] * tlen : 0)), nx = p[0] - (c0[0] + (s2 ? d[0] * tlen : 0)), ny = p[1] - (c0[1] + (s2 ? d[1] * tlen : 0)), nl = Math.hypot(nx, ny) || 1;
+                out.pos.push(p[0] * k, p[1] * k, p[2] * k + oz); out.nrm.push(nx / nl, ny / nl, 0); out.uv.push(me.uv ? me.uv[i * 2] : 0, me.uv ? me.uv[i * 2 + 1] : 0); for (let q = 0; q < 4; q++) out.col.push(me.col ? me.col[i * 4 + q] : (q < 3 ? 200 : 255));
+            }
+            for (let j = 0; j < n; j++) { const a = b0 + j, b = b0 + (j + 1) % n, a2 = a + n, b2 = b + n; // tashqi yuza (yuqoridan qaraganda halqa soat strelkasiga teskari)
+                out.idx.push(a, b2, b, a, a2, b2); out.tm.push(om, om); }
+        }
+    }
+    if (!out.idx.length) return null;
+    // yo'nalishni tekshirish: normal o'qdan tashqariga qarasin (aks holda teskari)
+    const pos = Float32Array.from(out.pos), nrm = Float32Array.from(out.nrm), idx = Uint32Array.from(out.idx);
+    for (let t = 0; t < idx.length; t += 3) { const A = idx[t], B = idx[t + 1], C = idx[t + 2], e1 = [0, 1, 2].map(q => pos[B * 3 + q] - pos[A * 3 + q]), e2 = [0, 1, 2].map(q => pos[C * 3 + q] - pos[A * 3 + q]), f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        if (f[0] * nrm[A * 3] + f[1] * nrm[A * 3 + 1] + f[2] * nrm[A * 3 + 2] < 0) { idx[t + 1] = C; idx[t + 2] = B; } }
+    return { name: 'tv_oyoq', pos, nrm, uv: Float32Array.from(out.uv), idx, tm: Uint32Array.from(out.tm), col: Uint8Array.from(out.col) };
+}
 /* ichki qism teksturalari (kanvasda chiziladi, tasodifiylik urug'li — har safar bir xil chiqadi). Kalit: 'tvi_<nom>' */
 function tviTextures() {
     let seed = 1985; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0, (seed >>> 8) / 16777216);
@@ -6853,12 +6905,17 @@ function tviTextures() {
     { const c = cv(64, 64), x = c.getContext('2d'); x.fillStyle = '#f4f2ec'; x.fillRect(0, 0, 64, 64); noise(x, 64, 64, 8); put('dasturxon', c); }
     { const c = cv(64, 64), x = c.getContext('2d'); x.fillStyle = '#6b1d2a'; x.fillRect(0, 0, 64, 64); noise(x, 64, 64, 20); put('kreslo', c); }
     for (const n of ['1', '6', '8', '22']) { const c = cv(128, 64), x = c.getContext('2d'); x.fillStyle = '#101010'; x.fillRect(0, 0, 128, 64); txt(x, n === '22' ? '▲ 213' : '▲ ' + n, 64, 34, n === '22' ? 'bold 36px Arial, sans-serif' : 'bold 44px Arial, sans-serif', '#ffb43c'); put('b' + n, c); }
+    /* SHAKH TASHKENTSKI: devordagi nom yozuvlari (kafe, restoran, yuqori qavat, kirish soyaboni) — o'zgarmas, sozlamasi yo'q. Kanvas tomonlari yuzaning o'zi bilan bir xil nisbatda */
+    const brand = (name, w, h, bg, fg, frame, fam) => { const c = cv(w, h), x = c.getContext('2d'), T = 'SHAKH TASHKENTSKI'; x.fillStyle = bg; x.fillRect(0, 0, w, h);
+        if (frame) { const lw = Math.max(3, h * 0.05); x.strokeStyle = frame; x.lineWidth = lw; x.strokeRect(lw * 1.5, lw * 1.5, w - lw * 3, h - lw * 3); }
+        let px = Math.round(h * 0.62); x.font = 'bold ' + px + 'px ' + fam; while (px > 8 && x.measureText(T).width > w * 0.86) { px--; x.font = 'bold ' + px + 'px ' + fam; }
+        txt(x, T, w / 2, h * 0.53, x.font, fg); put(name, c); };
     const sign = (name, w, h, bg, lines, frame) => { const c = cv(w, h), x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, w, h); if (frame) { x.strokeStyle = frame; x.lineWidth = Math.max(3, h * 0.04); x.strokeRect(x.lineWidth, x.lineWidth, w - 2 * x.lineWidth, h - 2 * x.lineWidth); } for (const l of lines) txt(x, l[0], w / 2, l[1] * h, l[2], l[3]); put(name, c); };
-    sign('y_kirish', 1024, 128, '#0f2c45', [['TOSHKENT TELEMINORASI', 0.54, 'bold 62px Arial, sans-serif', '#f3f6f8']], '#d9a441');
+    brand('y_kirish', 1536, 64, '#0f2c45', '#f3f6f8', '#d9a441', 'Arial, sans-serif');                 // kirish soyaboni (8.4 × 0.35 m)
     sign('y_lift', 640, 128, '#1a1c1f', [['LIFT · 97 m · 105 m · 213 m', 0.53, 'bold 42px Arial, sans-serif', '#ffffff']]);
-    sign('y_yuqori', 1024, 256, '#0f2c45', [['YUQORI KUZATUV MAYDONI', 0.42, 'bold 80px Arial, sans-serif', '#ffffff'], ['213 m', 0.78, 'bold 60px Arial, sans-serif', '#e9bd5c']], '#d9a441');
-    sign('y_koinot', 1024, 256, '#2a1407', [['KOINOT', 0.46, 'bold 150px Georgia, serif', '#e9bd5c'], ['restorani · 105 m', 0.82, '36px Georgia, serif', '#f2deb0']]);
-    sign('y_kafe', 512, 128, '#2a1407', [['KAFE', 0.52, 'bold 76px Georgia, serif', '#e9bd5c']]);
+    brand('y_yuqori', 1024, 256, '#0f2c45', '#e9bd5c', '#d9a441', 'Arial, sans-serif');                // yuqori kuzatuv maydoni (2.6 × 0.65 m)
+    brand('y_koinot', 1024, 238, '#2a1407', '#e9bd5c', '#b98a3a', 'Georgia, serif');                   // restoran (2.8 × 0.65 m)
+    brand('y_kafe', 704, 160, '#2a1407', '#e9bd5c', '#b98a3a', 'Georgia, serif');                      // kafe (2.2 × 0.5 m)
     { // ma'lumot taxtasi (minora haqida haqiqiy faktlar)
         const w = 512, h = 320, c = cv(w, h), x = c.getContext('2d'); x.fillStyle = '#0f2c45'; x.fillRect(0, 0, w, h); x.fillStyle = '#d9a441'; x.fillRect(0, 0, w, 8);
         txt(x, 'TOSHKENT TELEMINORASI', w / 2, 44, 'bold 34px Arial, sans-serif', '#ffffff');
@@ -6972,7 +7029,7 @@ function tvAsiCfg(w) {
         '# qavat <raqam> <balandlik m> <marker x y z> <chiqish x y z> <yo\'nalish> <nomi>']
         .concat(w.floors.map(f => ['qavat', f.num, f.lab].concat(f.m.map(f3), f.a.map(f3), [f3(f.head), f.name]).join(' '))).join('\r\n') + '\r\n';
 }
-const TV_IN_README = '\r\nICHKI QISM (haqiqiy minoradagidek): pastda kirish - soyabon va 3 ta lift eshigi; 6-qavat (97 m) - kuzatuv maydoni: aylana panorama oynalar, tutqich, skameykalar, durbinlar, kafe, ma\'lumot taxtalari; 8-qavat (105 m) - «Koinot» restorani: deraza yonida 30 ta stol, bar; yuqori kapsula (213 m) - yuqori kuzatuv maydoni: panorama oynalar, skameykalar, durbinlar (haqiqiy minorada bu yer texnik qism - o\'yin uchun kuzatuv maydoni qilindi). Har qavatda lift eshigi oldida oltin marker.\r\n';
+const TV_IN_README = '\r\nICHKI QISM (haqiqiy minoradagidek): pastda kirish - soyabon va 3 ta lift eshigi; 6-qavat (97 m) - kuzatuv maydoni: aylana panorama oynalar, tutqich, skameykalar, durbinlar, kafe, ma\'lumot taxtalari; 8-qavat (105 m) - «Koinot» restorani: deraza yonida 30 ta stol, bar; yuqori kapsula (213 m) - yuqori kuzatuv maydoni: panorama oynalar, skameykalar, durbinlar (haqiqiy minorada bu yer texnik qism - o\'yin uchun kuzatuv maydoni qilindi). Devorlardagi nom yozuvlari (kirish soyaboni, kafe, restoran, yuqori qavat) - SHAKH TASHKENTSKI. Har qavatda lift eshigi oldida oltin marker.\r\n';
 /* ===== saytdagi 3D ko'rinishlar uchun: ichki qism (THREE, kesh bilan) ===== */
 const TVI3 = { mats: null, tv: new Map(), geo: new Map() };
 function tvInCached(m, k, oz) { const key = k.toFixed(4) + '|' + oz.toFixed(3); let t = TVI3.tv.get(key); if (!t) { t = tvInterior(m, k, oz); TVI3.tv.set(key, t); } return t; }
@@ -6993,6 +7050,12 @@ function tvInThree(m, k, oz) { // minora koordinatasidagi guruh (Z yuqoriga) yok
     const M = tvInMats(), grp = new THREE.Group();
     parts.forEach((p, i) => { const me = new THREE.Mesh(p.g, p.keys.map(kk => M.get(kk))); me.frustumCulled = false; if (i) me.renderOrder = 2; grp.add(me); });
     grp.userData.tv = tv; return grp;
+}
+/* minora oyoqlari davomi (saytdagi 3D uchun): minora teksturasi bilan */
+function tvFeetThree(m, k, oz) {
+    const f = tvFeet(m, k, oz); if (!f) return null; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(f.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(f.nrm, 3)); g.setAttribute('uv', new THREE.BufferAttribute(f.uv, 2)); g.setIndex(new THREE.BufferAttribute(f.idx, 1));
+    const mt = m.r.mats[f.tm[0]] || {}, t = mt.tex ? m.texs.get(texKey(mt.tex)) : null; let map = null; if (t) { map = new THREE.CanvasTexture(t.canvas); map.wrapS = map.wrapT = THREE.RepeatWrapping; }
+    const me = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map, color: map ? 0xffffff : 0xd8cfa8 })); me.frustumCulled = false; return me;
 }
 /* lift kirishi (pastki oltin marker) koordinatalari — panelda ko'rsatish uchun */
 function tvEntranceText(c) {
@@ -7017,7 +7080,7 @@ function tvOpenView(id) {
     const sc = new THREE.Scene(); sc.background = new THREE.Color(0x9cc3e4); sc.fog = new THREE.Fog(0x9cc3e4, 600, 3000);
     sc.add(new THREE.HemisphereLight(0xe8eef6, 0x7a6e5c, 0.8)); const sun = new THREE.DirectionalLight(0xfff1dc, 0.7); sun.position.set(300, 500, 200); sc.add(sun);
     const root = new THREE.Group(); root.rotation.x = -Math.PI / 2; sc.add(root);
-    const tw = new THREE.Group(); tw.scale.setScalar(k); tw.position.z = oz; for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; tw.add(me); } root.add(tw); root.add(ig);
+    const tw = new THREE.Group(); tw.scale.setScalar(k); tw.position.z = oz; for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; tw.add(me); } root.add(tw); root.add(ig); { const ft = tvFeetThree(m, k, oz); if (ft) root.add(ft); }
     const gnd = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: 0x7c8a5e })); gnd.position.z = -0.03; root.add(gnd);
     const cam = new THREE.PerspectiveCamera(65, 1, 0.05, 6000), ctl = new THREE.OrbitControls(cam, rn.domElement); ctl.enableDamping = true; ctl.dampingFactor = 0.12; ctl.minDistance = 0.3;
     const D = Math.PI / 180, Rs = TVI.RS * k, Rw = tv.Rw, E = TVI.ENT, L = tv.lifts, P3 = (r, a, z) => new THREE.Vector3(tv.ax + r * Math.cos(a * D), z, -(tv.ay + r * Math.sin(a * D)));
@@ -7070,7 +7133,7 @@ function modSoloUI(card, def, m) {
     const s2 = rowOf(w); soloNum(s2, 'Burilish (°)', c, 'srot', 5); soloNum(s2, 'ID (bo‘sh ID)', c, 'sid', 1);
     { const a0 = el('div', 'acts'); w.appendChild(a0); const mb = btn(a0, '📍 GTA SA xaritasidan joy tanlash — faqat ' + nm, () => openMap('3d', 'sa', { id: def.id, name: def.name, obj: c })); mb.style.flex = '1 1 100%'; }
     const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat ' + nm + ' (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)), glow: c.glow === true && !!MOD_GLOW[def.id], inner: tvInnerOn(def.id, c) }), 'pri'); bs.style.flex = '1 1 100%';
-    w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi; kechki yoritish yoqilgan bo‘lsa — yana bitta ID; ichki qism — yana 2 ta ID).'));
+    w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi; kechki yoritish yoqilgan bo‘lsa — yana bitta ID; minora oyoqlari davomi — yana 1 ta; ichki qism — yana 2 ta ID).'));
 }
 async function exportModSoloG5(id, bt) {
     if (bt && bt.disabled) return;
@@ -7094,11 +7157,14 @@ async function exportModSoloG5(id, bt) {
             for (const me of [tvIn.body, tvIn.glass]) if (me) meshes.push({ name: me.name, pos: me.pos, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm, v => v + base) });
             col.push(tvIn.colBody, tvIn.colGlass);
         }
+        const tvFt = id === 'tvtower' ? tvFeet(m, k, oz) : null; // 🦵 oyoqlar yerga kirib tursin (asl modelda uchlari yerdan ~2.5 m balandda)
+        if (tvFt) { meshes.push(tvFt); col.push({ pos: tvFt.pos, idx: tvFt.idx }); }
         const model = { name: def.file, meshes, mats, tex }, tsh = {}, d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
         const R = await g5Api().buildHouseDlc({ name: def.file, model, colModel: { meshes: col }, texOf: g5TexOf(model, E.g5tx, tsh), doors: [], x: +c.gx || 0, y: +c.gy || 0, z: +c.gz || 0, heading: +c.grot || 0, lodDist: Math.max(3000, modDraw(def, k) * 2),
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const rd = g5Readme(R, { g5x: +c.gx || 0, g5y: +c.gy || 0, g5z: +c.gz || 0, g5rot: +c.grot || 0, g5gar: 'in' }, 0).split('\r\n').filter(l => !/eshik|Eshik|garaj|Garaj/.test(l))
             .join('\r\n').replace('GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', 'GTA 5 — ' + def.name + ' (alohida addon, uysiz) — IT SHAKH').replace('uy osilib qolsa', 'minora osilib qolsa')
+            + (tvFt ? '\r\nOYOQLAR: minoraning 3 ta oyog\'i yerdan 8 m chuqurgacha davom ettirildi (asl modelda uchlari havoda edi).\r\n' : '')
             + (tvOk ? TV_IN_README + 'LIFT (GTA 5): ScriptHookV kerak (ASI Loader bilan, odatda u bor). ScriptHookV_lift papkasidagi itsh_minora.asi va itsh_minora.txt ni GTA V papkasiga (GTA5.exe yoniga) nusxalang. O\'yinda pastdagi kirish eshigi oldidagi oltin markerga kiring: Yuqori/Pastki strelka - qavat tanlash, E - liftga chiqish. Lift haqiqiy tezlikda (4 m/s) yuradi, ko\'tarilayotganda E - o\'tkazib yuborish. Xarita belgisi: "Teleminora lifti". Ish jurnali: itsh_minora.log (GTA V papkasida).\r\n' : tvIn && !tvIn.ok ? '\r\nICHKI QISM QO\'SHILMADI: ' + tvIn.why + '.\r\n' : '')
             + (c.glow === true && MOD_GLOW[id] ? '\r\nKECHKI YORITISH (haqiqiy minoraga o‘xshatib): qorinlar va ingichka uchi to‘q oltin rangda, antenna balkonlari oltin, oyoqlari iliq oq projektor nurida, qorinlar orasidagi tana qorong‘i va ' + TV_GLOW.bulbs().length + ' ta oq chiroq. Shader: emissivenight_geomnightonly — kunduzi ko‘rinmaydi.\r\n' : '');
         const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(rd) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(q => ({ name: 'alohida/' + R.name + '.' + q, data: R.files[q] })));
