@@ -6394,18 +6394,11 @@ function modHouseBox() { const m = S.model; if (m && m.bb) return m.bb; return {
 function updateMods() {
     if (!V3.r) return; if (!V3.mods) { V3.mods = new THREE.Group(); V3.mods.rotation.x = -Math.PI / 2; V3.scene.add(V3.mods); }
     const grp = V3.mods; while (grp.children.length) grp.remove(grp.children[0]); let far = 0;
-    const sky = (X && X.env && X.env.sky) || 'default', showNight = sky !== 'day' && sky !== 'mist';
     for (const it of modInst()) {
         if (it.on === false) continue; let m; try { m = modLoad(it.id); } catch (e) { console.error(e); continue; } if (!m) continue;
-        const g = new THREE.Group(); g.position.set(it.x, it.y, it.z); g.rotation.z = (it.rz || 0) * Math.PI / 180; const k = modK(it); g.scale.setScalar(k);
-        const G = MOD_GLOW[it.id] && modSolo(it.id).glow !== false;
-        if (G && showNight && typeof modThreeNight === 'function') {
-            for (const me of modThreeNight(m, k)) { me.frustumCulled = false; g.add(me); }
-        } else {
-            for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); }
-        }
-        grp.add(g);
-        far = Math.max(far, Math.hypot(it.x, it.y) + Math.hypot(m.size[0], m.size[1], m.size[2]) * k);
+        const g = new THREE.Group(); g.position.set(it.x, it.y, it.z); g.rotation.z = (it.rz || 0) * Math.PI / 180; g.scale.setScalar(modK(it));
+        for (const p of modThree(m)) { const me = new THREE.Mesh(p.g, p.mats); me.frustumCulled = false; g.add(me); } grp.add(g);
+        far = Math.max(far, Math.hypot(it.x, it.y) + Math.hypot(m.size[0], m.size[1], m.size[2]) * modK(it));
     }
     V3.modL = far; V3.cam.far = far > 0 ? Math.max(800, far * 3) : 800; V3.cam.near = far > 300 ? 0.5 : 0.1; V3.cam.updateProjectionMatrix(); if (V3.ground) { const k = Math.max(1, far / 100); V3.ground.scale.set(k, k, 1); }
     if (V3.scene.fog && far > 0) { V3.scene.fog.near = Math.max(V3.scene.fog.near, far * 1.5); V3.scene.fog.far = Math.max(V3.scene.fog.far, far * 4); } V3.need = true;
@@ -6425,7 +6418,7 @@ function drawModsPlan() {
 /* --- GTA paketi uchun --- */
 const modColOf = (m, k, name, id) => exportCol({ name, meshes: modScaled(m, k).meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
 const modColPart = (m, k, p, name, id) => exportCol({ name, meshes: p.meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
-const modDraw = (def, k) => MOD_GLOW[def.id] ? Math.round(Math.min(3000, Math.max(900, def.draw * Math.max(k, 0.75)))) : Math.round(Math.min(3000, Math.max(100, def.draw * k)));
+const modDraw = (def, k) => Math.round(Math.min(3000, Math.max(100, def.draw * k)));
 function modQuat(rz) { const h = (rz || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)].map(v => String(Math.round(v * 10000) / 10000)).join(', '); }
 const fmtN = v => String(Math.round(v * 10000) / 10000);
 async function exportModPack(id, k, pos) {
@@ -6433,230 +6426,136 @@ async function exportModPack(id, k, pos) {
         k = k > 0 ? k : 1; const m = modLoad(id), E = pos ? Object.assign({}, S.P.exp, pos) : S.P.exp, def = m.def, fn = def.file + kName(k), z = E.z - m.mn[2] * k, dr = modDraw(def, k), parts = modParts(m, k), np = parts.length, pn = a => modPartName(m, k, a, np), pid = a => Math.min(19999, E.id + a);
         const po = { name: fn, txd: def.file, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z, draw: dr, flags: 0, interior: 0, parts: parts.map((p, a) => ({ name: pn(a), id: pid(a), dx: 0, dy: 0, dz: 0 })) };
         const glow = pos && pos.glow ? sanGlow(m, k, parts, pid(np), dr, E.txMax) : null;
-        const dffsOut = glow && glow.parts ? glow.parts : parts.map((p, a) => glow && a === glow.pi ? glow.dff : p.dff);
-        const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); if (glow) colBs.push(glow.col); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
-        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: dffsOut[a] })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : []));
+        const tvIn = pos && pos.inner ? tvInterior(m, k, 0) : null, tv = tvIn && tvIn.ok ? (() => { // 🛗 ichki qism (2 ta obyekt: asosiy + oynalar) va CLEO lift
+            const id1 = pid(np + (glow ? 1 : 0)), id2 = Math.min(19999, id1 + 1), nm1 = def.file + '_in' + kName(k), nm2 = def.file + '_gl' + kName(k), tx = tviTextures();
+            const d1 = exportDff({ name: nm1, meshes: [tvIn.body], mats: tvIn.mats, tex: tx }, { single: true, prelit: true }), d2 = exportDff({ name: nm2, meshes: [tvIn.glass], mats: tvIn.mats, tex: tx }, { single: true, prelit: true });
+            const txd = buildTxd({ tex: tx }, Array.from(tx.keys()), { fmt: 'dxt', pot: true, maxSize: Math.min(512, E.txMax || 512) });
+            const cm = (me, nm, id) => exportCol({ name: nm, meshes: [me], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map(), bb: boundsOf([me]) }, { name: nm, id, mode: 'mesh', minSize: 0, maxTris: 30000, surface: 0 });
+            return { ids: [id1, id2], parts: [{ name: nm1, id: id1, dx: 0, dy: 0, dz: 0 }, { name: nm2, id: id2, dx: 0, dy: 0, dz: 0 }], cols: [cm(tvIn.colBody, nm1, id1), cm(tvIn.colGlass, nm2, id2)],
+                files: [{ name: nm1 + '.dff', data: d1.bytes }, { name: nm2 + '.dff', data: d2.bytes }, { name: nm1 + '.txd', data: txd.bytes }],
+                ide: 'objs\r\n' + [id1, nm1, nm1, 300, 0].join(', ') + '\r\n' + [id2, nm2, nm1, 300, 4].join(', ') + '\r\nend\r\n', cs: tvCleo(tvWorld(tvIn, E.x, E.y, z, E.rot || 0, 0.05)) };
+        })() : null;
+        const colBs = parts.map((p, a) => p.meshes.length ? modColPart(m, k, p, pn(a), pid(a)) : null).filter(Boolean); if (glow) colBs.push(glow.col); if (tv) colBs.push(...tv.cols); let colLen = 0; colBs.forEach(c => colLen += c.bytes.length); const colAll = new Uint8Array(colLen); { let p0 = 0; for (const c of colBs) { colAll.set(c.bytes, p0); p0 += c.bytes.length; } }
+        const img = buildImg(parts.map((p, a) => ({ name: pn(a) + '.dff', data: glow && a === glow.pi ? glow.dff : p.dff })).concat([{ name: def.file + '.txd', data: m.txd }], glow ? [{ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }] : [], tv ? tv.files : []));
         const sz = modSize(m, k), colInfo = Array.from(new Set(colBs.map(c => c.info))).join('; '), rd = mapReadme(Object.assign({ colInfo, txdInfo: 'TXD asl fayl (o‘zgartirilmagan).' }, po)) + '\r\nMOD: ' + def.name + ' — hajm ×' + fmtN(k) + ', model o‘lchami ' + sz.map(v => v.toFixed(0)).join(' × ') + ' m. Joy Z = ' + fmtN(z) + ' (pastki qismi yerga tegadi). Teksturalar: ' + def.file + '.txd.' + (np > 1 ? ' GTA bitta DFF dan faqat birinchi qismni ko‘rsatgani uchun mod ' + np + ' ta modelga (qismga) ajratildi — hammasi bir nuqtada turadi.' : '') + '\r\n'
-            + (glow ? '\r\nKECHKI YORITISH: minoraning barcha ' + np + ' qismiga Kun/Tun vertex ranglari (0x0253F2F9) yozildi + ' + glow.n + ' ta rangli 2DFX korona (' + pn(glow.pi) + ' modelida) va soat 20:00 dan 06:00 gacha yonadigan real chiroq qatlami: ' + glow.name + ' (ID ' + glow.id + ', IDE da "tobj" bo\'limi, TXD: ' + glow.name + '.txd).\r\n' : '');
-        const z0 = zipStore([{ name: fn + '.img', data: img }, { name: fn + '.col', data: colAll }, { name: fn + '.ide', data: TE.encode(exportIde(po) + (glow ? glow.ide : '')) }, { name: fn + '.ipl', data: TE.encode(exportIpl(glow ? Object.assign({}, po, { parts: po.parts.concat([{ name: glow.name, id: glow.id, dx: 0, dy: 0, dz: 0 }]) }) : po)) }, { name: 'README.txt', data: TE.encode(rd) }]);
-        dlFile(z0, fn + '_gta_xarita.zip'); toast('Mod paketi saqlandi (' + (z0.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' ×' + fmtN(k) + ' (' + sz.map(v => v.toFixed(0)).join(' × ') + ' m), ID ' + parts.map((p, a) => pid(a)).join(', ') + ', joy ' + E.x + ', ' + E.y + ', ' + fmtN(z) + '. COL: ' + colInfo + '.' + (glow ? ' 🌙 Real kechki yoritish: ' + glow.n + ' korona + tungi chiroqlar (ID ' + glow.id + ').' : ''));
+            + (glow ? '\r\nKECHKI YORITISH: kechasi minorada ' + glow.n + ' ta oltin chiroq (korona) yonadi (' + pn(glow.pi) + ' modelida), soat 20:00 dan 06:00 gacha esa minora ustida oltin rangli yorug\' qobiq ko\'rinadi: ' + glow.name + ' (ID ' + glow.id + ', IDE da "tobj" bo\'limi, TXD: ' + glow.name + '.txd). Shu sabab bu paket ' + (np + 1) + ' ta ID ishlatadi.\r\n' : '')
+            + (tv ? TV_IN_README + 'Ichki qism obyektlari: ' + tv.parts.map(q => q.name + ' (ID ' + q.id + ')').join(', ') + ' - minora bilan bir joyda.\r\nLIFT (GTA SA): CLEO 4 yoki CLEO 5 kerak. CLEO papkasidagi tv_lift.cs ni GTA SA dagi CLEO papkasiga nusxalang. Pastdagi kirish eshigi oldidagi markerga kiring va qavat raqamini bosing: 1 - kirish, 6 - kuzatuv maydoni (97 m), 8 - «Koinot» restorani (105 m). Lift haqiqiy tezlikda (4 m/s) yuradi; Enter - o\'tkazib yuborish.\r\n' : tvIn && !tvIn.ok ? '\r\nICHKI QISM QO\'SHILMADI: ' + tvIn.why + '.\r\n' : '');
+        const z0 = zipStore([{ name: fn + '.img', data: img }, { name: fn + '.col', data: colAll }, { name: fn + '.ide', data: TE.encode(exportIde(po) + (glow ? glow.ide : '') + (tv ? tv.ide : '')) }, { name: fn + '.ipl', data: TE.encode(exportIpl(glow || tv ? Object.assign({}, po, { parts: po.parts.concat(glow ? [{ name: glow.name, id: glow.id, dx: 0, dy: 0, dz: 0 }] : [], tv ? tv.parts : []) }) : po)) }, { name: 'README.txt', data: TE.encode(rd) }].concat(tv ? [{ name: 'CLEO/tv_lift.cs', data: tv.cs }] : []));
+        dlFile(z0, fn + '_gta_xarita.zip'); toast('Mod paketi saqlandi (' + (z0.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' ×' + fmtN(k) + ' (' + sz.map(v => v.toFixed(0)).join(' × ') + ' m), ID ' + parts.map((p, a) => pid(a)).join(', ') + ', joy ' + E.x + ', ' + E.y + ', ' + fmtN(z) + '. COL: ' + colInfo + '.' + (tv ? ' 🛗 Ichki qism + CLEO lift (ID ' + tv.ids.join(', ') + ').' : tvIn ? ' ⚠ Ichki qism qo‘shilmadi: ' + tvIn.why + '.' : '') + (glow ? ' 🌙 Kechki yoritish: ' + glow.n + ' korona + oltin qobiq (ID ' + glow.id + ').' : ''));
     } catch (e) { console.error(e); toast('Mod eksportida xato: ' + e.message, true); }
 }
-/* uy paketiga qo'shiladigan modlar: {files, col, ide, ipl, tobj, info, ids} */
+/* uy paketiga qo'shiladigan modlar: {files, col, ide, ipl, info, ids} */
 function modsForPack(E, c, firstId) {
-    const list = modInst().filter(i => i.on !== false); if (!list.length) return null; const used = new Map(), txdDone = new Set(), files = [], cols = [], ideL = [], iplL = [], tobjL = [], info = []; let next = firstId;
+    const list = modInst().filter(i => i.on !== false); if (!list.length) return null; const used = new Map(), txdDone = new Set(), files = [], cols = [], ideL = [], iplL = [], info = []; let next = firstId;
     for (const it of list) {
         const m = modLoad(it.id); if (!m) continue; const k = modK(it), fn = m.def.file + kName(k), key = it.id + '@' + k.toFixed(4); let u = used.get(key);
         if (!u) {
-            const parts = modParts(m, k), np = parts.length, ids = parts.map(() => Math.min(19999, next++));
-            const dr = modDraw(m.def, k), glowOn = MOD_GLOW[it.id] && modSolo(it.id).glow !== false;
-            const glow = glowOn ? sanGlow(m, k, parts, Math.min(19999, next++), dr, E.txMax) : null;
-            u = { ids, np, m, fn, glow }; used.set(key, u);
-            const dffsOut = glow && glow.parts ? glow.parts : parts.map(p => p.dff);
-            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: dffsOut[a] }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, ids[a])); ideL.push([ids[a], pn, m.def.file, dr, 0].join(', ')); });
-            if (glow) { files.push({ name: glow.name + '.dff', data: glow.sdff }, { name: glow.name + '.txd', data: glow.txd }); cols.push(glow.col); tobjL.push([glow.id, glow.name, glow.name, dr, 0, 20, 6].join(', ')); ids.push(glow.id); }
+            const parts = modParts(m, k), np = parts.length; u = { ids: parts.map(() => Math.min(19999, next++)), np, m, fn }; used.set(key, u);
+            const cor = MOD_GLOW[it.id] && modSolo(it.id).glow === true ? saCoronas(m, k, parts, modDraw(m.def, k)) : null; // 🌙 kechki koronalar (uy paketida ham)
+            parts.forEach((p, a) => { const pn = modPartName(m, k, a, np); files.push({ name: pn + '.dff', data: cor && a === cor.pi ? cor.dff : p.dff }); if (p.meshes.length) cols.push(modColPart(m, k, p, pn, u.ids[a])); ideL.push([u.ids[a], pn, m.def.file, modDraw(m.def, k), 0].join(', ')); });
             if (!txdDone.has(it.id)) { txdDone.add(it.id); files.push({ name: m.def.file + '.txd', data: m.txd }); }
         }
         const ar = (E.rot || 0) * Math.PI / 180, ca = Math.cos(ar), sa = Math.sin(ar), mx = it.x - c[0], my = it.y - c[1], X = E.x + mx * ca - my * sa, Y = E.y + mx * sa + my * ca, Z = E.z + it.z;
-        const rotQ = modQuat((it.rz || 0) + (E.rot || 0));
-        u.ids.slice(0, u.np).forEach((pid, a) => iplL.push([pid, modPartName(m, k, a, u.np), 0, fmtN(X), fmtN(Y), fmtN(Z), rotQ, -1].join(', ')));
-        if (u.glow) iplL.push([u.glow.id, u.glow.name, 0, fmtN(X), fmtN(Y), fmtN(Z), rotQ, -1].join(', '));
+        u.ids.forEach((pid, a) => iplL.push([pid, modPartName(m, k, a, u.np), 0, fmtN(X), fmtN(Y), fmtN(Z), modQuat((it.rz || 0) + (E.rot || 0)), -1].join(', ')));
         info.push(m.def.name + ' ×' + fmtN(k) + ' → ' + fn + (u.np > 1 ? ' (' + u.np + ' qism: ID ' + u.ids.join(', ') + ')' : ' (ID ' + u.ids[0] + ')') + ' X ' + fmtN(X) + ' Y ' + fmtN(Y) + ' Z ' + fmtN(Z));
     }
-    return { files, cols, ide: ideL, ipl: iplL, tobj: tobjL, info, ids: Array.from(used.values()).flatMap(u => u.ids), n: used.size };
+    return { files, cols, ide: ideL, ipl: iplL, info, ids: Array.from(used.values()).flatMap(u => u.ids), n: used.size };
 }
-const TV_AX = -36.03, TV_AY = 0;
-function tvZoneAt(x, y, z) {
-    const r = Math.hypot(x - TV_AX, y - TV_AY);
-    // 1. Uchta beton oyoq va pastki qadah: oyoqlar tabiiy qorong'i, faqat yer tagida yengil iliq projektor va pastki halqa
-    if (z < -475) {
-        if (z < -508 || r < 22) {
-            const f = Math.max(0, Math.min(1, (-475 - z) / 68));
-            return { zone: 1, rgb: [Math.round(86 + 115 * f), Math.round(54 + 54 * f), Math.round(42 + 6 * f)], em: 1.5 };
-        }
-        return { zone: 0, rgb: [54, 58, 70], em: 0 };
-    }
-    if (z < -286) return { zone: 0, rgb: [56, 62, 74], em: 0 }; // beton oyoqlar va qadah — tunda tabiiy qorong'i siluet
-    // 2. Pastki kuzatuv/restoran barabani (-286..-204): DFF halqa chegaralariga aniq mos (zigzagsiz!) tilla-qahrabo karnizlar + qorong'i panjara qafasi
-    if (z < -204) {
-        if (z < -270) return { zone: 0, rgb: [66, 58, 56], em: 0 };
-        if (z < -258) return r >= 34 ? { zone: 2, rgb: [255, 138, 22], em: 2.9 } : { zone: 0, rgb: [58, 54, 54], em: 0 };
-        if (z < -217) {
-            if (r < 41.2) return { zone: 3, rgb: [216, 240, 255], em: 4.8 };
-            return { zone: 0, rgb: [50, 46, 48], em: 0 }; // tashqi panjara qafasi qorong'i qoladi, orqasidan oq nur chiqadi
-        }
-        if (z < -208) return r >= 36 ? { zone: 2, rgb: [255, 146, 24], em: 3.1 } : { zone: 0, rgb: [48, 52, 62], em: 0 };
-        return { zone: 0, rgb: [44, 50, 62], em: 0 };
-    }
-    // 3. O'rta po'lat shaxta va 3 ta yon antenna qanoti (-204..+62)
-    if (z < 62) {
-        if (r >= 60) return { zone: 2, rgb: [245, 128, 20], em: 2.6 }; // faqat antenna qanot uchlari
-        if (r >= 26) return { zone: 0, rgb: [44, 50, 64], em: 0 };
-        if (z < -192 || z >= 52) return { zone: 2, rgb: [245, 132, 22], em: 2.6 }; // shaxta bo'g'inlari
-        return { zone: 0, rgb: [38, 44, 56], em: 0 }; // o'rta qorong'i metall (oq LEDlar porlashi uchun)
-    }
-    // 4. Tepa texnik baraban (+62..+127): devor uchburchaklarini kesmaydigan aniq tekis karniz halqalari (pastki 62..74 va ustki 114..127)
-    if (z < 127) {
-        if (z < 74 && r >= 26) return { zone: 2, rgb: [255, 138, 22], em: 2.8 };
-        if (z >= 114 && r >= 24) return { zone: 2, rgb: [255, 148, 24], em: 3.0 };
-        return { zone: 0, rgb: [48, 52, 64], em: 0 };
-    }
-    // 5. Shpil asosining iliq tilla-qahrabo mash'alasi (+127..+202 — DFF bo'shlig'ida kesiladi)
-    if (z < 202) return { zone: 4, rgb: [255, 146, 20], em: 4.0 };
-    // 6. Shpil qanot belbog'lari (+268..+286, +428..+446), metall tanasi (mayin qahrabo) va uchi
-    if ((z >= 268 && z < 286) || (z >= 428 && z < 446)) return { zone: 2, rgb: [255, 142, 22], em: 3.1 };
-    if (z <= 534) return { zone: 5, rgb: [240, 116, 16], em: 2.1 };
-    return { zone: 4, rgb: [255, 172, 48], em: 4.4 };
-}
+/* --- KECHKI YORITISH (Toshkent teleminorasi): xom model koordinatasida (o'q: x=-36.03, y=0; balandlik -542..542).
+   [x, y, z, o'lcham] — o'lcham ham xom birlikda (eksportda masshtab bilan birga kichrayadi/kattalashadi).
+   sa: GTA SA 2DFX chiroqlari (korona) — o'yin bir vaqtda ~64 ta koronani chizadi, shuning uchun 44 ta;
+   g5: GTA 5 dagi yonib turadigan "lampochka"lar (zich halqalar va chiziqlar). --- */
 const MOD_GLOW = { tvtower: (() => {
-    const AX = TV_AX, AY = TV_AY, D = Math.PI / 180, FINS = [0, 118 * D, 238 * D];
-    const ring = (z, r, n, ph, sz, kind, col, rng) => Array.from({ length: n }, (_, i) => {
-        const a = (i / n + (ph || 0)) * Math.PI * 2;
-        return [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'gold', col || [255, 146, 22, 255], rng || 0];
-    });
-    const angPts = (z, r, angs, sz, kind, col, rng) => angs.map(a => [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'amber', col || [245, 120, 20, 255], rng || 0]);
-    const line = (z0, z1, step, r, angs, sz, kind, col, rng) => {
-        const o = [];
-        for (let z = z0; z <= z1 + 1e-6; z += step) for (const a of angs) o.push([AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1, kind || 'white', col || [224, 244, 255, 255], rng || 0]);
-        return o;
-    };
-    const WCOL = [224, 244, 255, 255], GCOL = [255, 146, 22, 255], ACOL = [245, 120, 20, 255], YCOL = [255, 168, 38, 255], RCOL = [255, 42, 24, 255];
-    // GTA SA: 59 ta korona (<64 o'yin limiti) — tilla-qahrabo panjara, sovuq oq oynalar, oq shaxta LEDlari, shpil, qizil mayoq
-    const sa = [].concat(
-        ring(-262, 42.0, 6, 0, 5.0, 'gold', GCOL, 0),
-        ring(-214, 42.0, 6, 0.5 / 6, 5.2, 'gold', GCOL, 0),
-        ring(-242, 39.2, 6, 0.25 / 6, 4.4, 'white', WCOL, 0),
-        [[AX + 16, AY + 16, -195, 5.2, 'amber', ACOL, 22], [AX - 16, AY - 16, -195, 5.2, 'amber', ACOL, 22],
-         [AX - 16, AY + 16, 48, 5.2, 'amber', ACOL, 22], [AX + 16, AY - 16, 48, 5.2, 'amber', ACOL, 22]],
-        line(-165, -45, 60, 20.5, [45 * D, 225 * D], 3.4, 'white', WCOL, 0),
-        line(-135, 15, 60, 20.5, [135 * D, 315 * D], 3.4, 'white', WCOL, 0),
-        ring(72, 38.0, 6, 0, 4.8, 'gold', GCOL, 0),
-        ring(116, 38.0, 6, 0.5 / 6, 5.0, 'gold', GCOL, 0),
-        [[AX + 11.4, AY, 158, 5.2, 'gold', YCOL, 0], [AX - 11.4, AY, 208, 4.6, 'gold', GCOL, 0], [AX, AY + 11.4, 252, 4.2, 'amber', ACOL, 0]],
-        angPts(278, 29.0, FINS, 4.4, 'gold', GCOL, 0),
-        [[AX, AY, 365, 4.0, 'amber', ACOL, 0]],
-        angPts(438, 29.0, FINS, 4.4, 'gold', GCOL, 0),
-        [[AX, AY, 502, 3.8, 'amber', ACOL, 0], [AX, AY, 535, 5.6, 'gold', YCOL, 0], [AX, AY, 546, 13.5, 'red', RCOL, 0]]
-    );
-    // GTA 5 va 3D ko'rinish: DFF yuzasiga yopishgan nozik tilla-qahrabo LEDlar va oq shaxta uchqunlari
-    const g5 = [].concat(
-        angPts(-520, 128, FINS, 0.85, 'amber', ACOL),               // 3 ta beton oyoq tagidagi yer projektorlari
-        ring(-510, 18.5, 6, 0, 0.60, 'amber', ACOL),               // oyoqlar orasidagi shaxta pastki yorug'i
-        ring(-262, 42.0, 24, 0, 0.48, 'gold', GCOL),               // pastki panjara ostki halqasi
-        ring(-215, 42.0, 24, 0.5 / 24, 0.48, 'gold', GCOL),        // pastki panjara ustki arch toji
-        ring(-242, 39.2, 24, 0.25 / 24, 0.56, 'white', WCOL),      // panjara ichki sovuq oq oynalar
-        ring(-228, 39.2, 24, 0.75 / 24, 0.50, 'white', WCOL),      // panjara yuqori qator sovuq oq oynalar
-        line(-195, 45, 15, 20.5, [45 * D, 135 * D, 225 * D, 315 * D], 0.56, 'white', WCOL), // shaxta 4 burchagida oq LEDlar
-        line(-185, 35, 30, 17.5, [0, 90 * D, 180 * D, 270 * D], 0.50, 'white', WCOL),       // shaxta o'rta oq uchqunlar
-        line(-196, -184, 12, 15.0, [45 * D, 225 * D], 0.62, 'amber', ACOL),                 // shaxta tagi amber projektor
-        line(48, 58, 10, 15.0, [135 * D, 315 * D], 0.62, 'amber', ACOL),                    // shaxta tepa amber projektor
-        angPts(-175, 69.5, FINS, 0.52, 'amber', ACOL),             // 1-qanot uchlari
-        angPts(-80, 69.5, FINS, 0.52, 'amber', ACOL),              // 2-qanot uchlari
-        angPts(5, 69.5, FINS, 0.52, 'amber', ACOL),                // 3-qanot uchlari
-        ring(72, 38.0, 24, 0, 0.48, 'gold', GCOL),                 // tepa baraban pastki oltin karniz
-        ring(116, 38.0, 24, 0.5 / 24, 0.48, 'gold', GCOL),         // tepa baraban ustki oltin toj
-        ...Array.from({ length: 4 }, (_, i) => ring(138 + i * 16, 8.2, 6, (i % 2) / 12, 0.42, 'gold', YCOL)),    // shpil asosi
-        ...Array.from({ length: 3 }, (_, i) => ring(208 + i * 20, 8.2, 4, (i % 2) / 8, 0.36, 'amber', ACOL)),
-        angPts(278, 15.0, FINS, 0.48, 'gold', GCOL), angPts(278, 29.0, FINS, 0.50, 'gold', GCOL),                 // shpil 1-qanot belbog'i
-        ...Array.from({ length: 3 }, (_, i) => ring(306 + i * 24, 8.0, 3, (i % 2) / 6, 0.36, 'amber', ACOL)),
-        ...Array.from({ length: 2 }, (_, i) => ring(398 + i * 18, 2.0, 3, (i % 2) / 6, 0.34, 'amber', ACOL)),
-        angPts(438, 15.0, FINS, 0.46, 'gold', GCOL), angPts(438, 29.0, FINS, 0.48, 'gold', GCOL),                 // shpil 2-qanot belbog'i
-        ...Array.from({ length: 3 }, (_, i) => ring(468 + i * 22, 1.2, 3, (i % 2) / 6, 0.34, 'amber', ACOL)),
-        [[AX, AY, 535, 0.78, 'gold', YCOL], [AX, AY, 546, 3.0, 'red', RCOL]]
-    );
+    const AX = -36.03, AY = 0, D = Math.PI / 180;
+    const ring = (z, r, n, ph, sz) => Array.from({ length: n }, (_, i) => { const a = (i / n + (ph || 0)) * Math.PI * 2; return [AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1]; });
+    const line = (z0, z1, step, r, angs, sz) => { const o = []; for (let z = z0; z <= z1 + 1e-6; z += step) for (const a of angs) o.push([AX + Math.cos(a) * r, AY + Math.sin(a) * r, z, sz || 1]); return o; };
+    const sa = [].concat(ring(-262, 48.8, 12, 0, 7), ring(68, 40, 10, 0.05, 6.5), line(-160, 40, 40, 20.8, [30 * D, 150 * D, 270 * D], 4).map(p => p.concat(['w'])), ring(200, 12.5, 3, 0, 5), ring(330, 12.5, 3, 0.5 / 3, 5), ring(460, 12.5, 3, 0, 5), [[AX, AY, 545, 10]]);
+    const g5 = [].concat(ring(-330, 48.5, 24, 0, 1), ring(-262, 47.6, 28, 0, 1), ring(-245, 47.6, 28, 0.5 / 28, 1), ring(-228, 47.6, 28, 0, 1), ring(70, 39, 22, 0, 1), ring(90, 39, 22, 0.5 / 22, 1), ring(110, 39, 22, 0, 1),
+        line(-205, 55, 10, 19.5, [45 * D, 135 * D, 225 * D, 315 * D], 1), ...Array.from({ length: 13 }, (_, i) => ring(140 + i * 20, 12.3, 6, (i % 2) / 12, 1)), ring(270, 30.2, 14, 0, 1.2), ring(430, 30.2, 14, 0, 1.2), [[AX, AY, 546, 3]]);
     return { sa, g5 };
 })() };
-const TV_ZONES_META = [
-    null,
-    { key: 'collar',     col: [248, 130, 28, 255], em: 1.5 },
-    { key: 'crown',      col: [255, 142, 22, 255], em: 3.0 },
-    { key: 'win',        col: [216, 240, 255, 255], em: 4.8 },
-    { key: 'spire',      col: [255, 148, 22, 255], em: 4.0 },
-    { key: 'spire_mast', col: [240, 116, 16, 255], em: 2.1 }
-];
-/* Yoritiladigan zonalar qobig'i: faqat zona 1..5 uchburchaklarini oladi (oyoqlar va qora shaxta ochiq qoladi!) */
-function tvZoneMeshes(meshes, k, oz, off, matByZone, makeCol) {
-    const out = [];
-    for (const me of meshes) {
-        const P = me.pos, nV = P.length / 3, nT = me.idx.length / 3; let N = me.nrm;
-        if (!N) { N = new Float32Array(nV * 3); for (let t = 0; t < nT; t++) { const a = me.idx[t * 3], b = me.idx[t * 3 + 1], c = me.idx[t * 3 + 2], e1 = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], e2 = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]], f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; for (const v of [a, b, c]) for (let q = 0; q < 3; q++) N[v * 3 + q] += f[q]; } }
-        const vmap = new Map(), vs = [], idx = [], tm = [];
-        for (let t = 0; t < nT; t++) {
-            const a = me.idx[t * 3], b = me.idx[t * 3 + 1], c = me.idx[t * 3 + 2];
-            const rx = (P[a * 3] + P[b * 3] + P[c * 3]) / (3 * k), ry = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / (3 * k), rz = ((P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3 - oz) / k;
-            const zv = tvZoneAt(rx, ry, rz); if (!zv.zone) continue;
-            const mat = matByZone ? matByZone(zv.zone, me.tm ? me.tm[t] : 0) : 0;
-            for (const v of [a, b, c]) {
-                let ni = vmap.get(v);
-                if (ni === undefined) { ni = vs.length; vmap.set(v, ni); vs.push(v); }
-                idx.push(ni);
-            }
-            tm.push(mat);
+/* REAL yoritish (kechki rasm bo'yicha): qorinlar va ingichka uchi — to'q oltin-zarg'aldoq (deraza naqshi ko'rinadi, pastki halqasi yorqinroq),
+   antenna balkonlari — oltin, oyoqlar va qorin osti — iliq oq projektor (tepasi yorug'roq), qorinlar orasidagi panjarali tana — qorong'i + siyrak oq chiroqlar.
+   Hammasi xom model koordinatasida: z (-542..542), r — o'qdan masofa (o'q: x=-36.03, y=0). */
+const TV_GLOW = {
+    region(z, r) {
+        if (z >= -282 && z <= -176) return r > 22 ? 'gold' : null;   // pastki qorin
+        if (z >= 56 && z <= 134) return r > 12 ? 'gold' : null;       // yuqori qorin
+        if (z > 134) return 'gold';                                    // ingichka uchi
+        if (z > -190 && z < 14) return r > 24 ? 'gold' : null;        // antenna balkonlari
+        if (z < -282) return r > 21 ? 'white' : null;                 // oyoqlar va qorin osti; o'rtadagi panjara — qorong'i
+        return null;
+    },
+    level(z) { // nur kuchi 0..1
+        if (z >= -282 && z <= -176) return z < -256 ? 0.95 : 0.6;
+        if (z >= 56 && z <= 134) return z < 78 ? 0.9 : 0.55;
+        if (z > 134) return z > 500 ? 0.85 : 0.62;
+        if (z > -190 && z < 14) return 0.6;
+        if (z < -282) { const t = Math.max(0, Math.min(1, (z + 542) / 260)); return 0.04 + 0.14 * t; }
+        return 0.5;
+    },
+    gold: { col: [255, 138, 28], lo: 0.12, g: 1.5 }, white: { col: [255, 226, 190], lo: 0.45, g: 1 },
+    bulbs() { const o = [], AX = -36.03; let i = 0; for (let z = -168; z <= 48; z += 12, i++) for (let j = 0; j < 3; j++) { const a = (i * 0.38 + j / 3) * Math.PI * 2; o.push([AX + Math.cos(a) * 19.8, Math.sin(a) * 19.8, z, 1]); } return o; }
+};
+function glowTintBy(cv, t) {
+    const w = cv.width, h = cv.height, c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); x.drawImage(cv, 0, 0);
+    const im = x.getImageData(0, 0, w, h), d = im.data; for (let i = 0; i < d.length; i += 4) { const L = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255, f = t.lo + (1 - t.lo) * Math.pow(L, t.g); d[i] = t.col[0] * f; d[i + 1] = t.col[1] * f; d[i + 2] = t.col[2] * f; }
+    x.putImageData(im, 0, 0); return c2;
+}
+/* minoraning yorug' qismlari (o'z koordinatasida, masshtab k, pastki nuqta oz): {meshes, mats(oltin/oq bo'yicha), tex}. vc — har vertexning nur kuchi */
+function tvGlowLocal(m, k, oz, matOf, off) {
+    const G = TV_GLOW, AX = -36.03, out = [];
+    for (const me of m.r.meshes) {
+        const P = me.pos, nV = P.length / 3; let N = me.nrm;
+        if (!N) { N = new Float32Array(nV * 3); for (let t = 0; t < me.idx.length; t += 3) { const a = me.idx[t], b = me.idx[t + 1], c = me.idx[t + 2], e1 = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], e2 = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]], f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; for (const v of [a, b, c]) for (let q = 0; q < 3; q++) N[v * 3 + q] += f[q]; } }
+        const idx = [], tm = [];
+        for (let t = 0, T = 0; t < me.idx.length; t += 3, T++) {
+            const a = me.idx[t], b = me.idx[t + 1], c = me.idx[t + 2], cx = (P[a * 3] + P[b * 3] + P[c * 3]) / 3 - AX, cy = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, cz = (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3;
+            const reg = G.region(cz, Math.hypot(cx, cy)); if (!reg) continue; idx.push(a, b, c); tm.push(matOf(reg, me.tm[T]));
         }
         if (!idx.length) continue;
-        const nv = vs.length, pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), uv = me.uv ? new Float32Array(nv * 2) : null;
-        const vc = makeCol ? new Uint8Array(nv * 4) : null;
-        for (let i = 0; i < nv; i++) {
-            const v = vs[i]; let nx = N[v * 3], ny = N[v * 3 + 1], nz = N[v * 3 + 2]; const L = Math.hypot(nx, ny, nz) || 1;
-            nx /= L; ny /= L; nz /= L;
-            pos[i * 3] = P[v * 3] + nx * off; pos[i * 3 + 1] = P[v * 3 + 1] + ny * off; pos[i * 3 + 2] = P[v * 3 + 2] + nz * off;
-            nrm[i * 3] = nx; nrm[i * 3 + 1] = ny; nrm[i * 3 + 2] = nz;
-            if (uv) { uv[i * 2] = me.uv[v * 2]; uv[i * 2 + 1] = me.uv[v * 2 + 1]; }
-            if (vc) {
-                const zv = tvZoneAt(P[v * 3] / k, P[v * 3 + 1] / k, (P[v * 3 + 2] - oz) / k);
-                const rgb = zv.zone ? zv.rgb : [255, 146, 22];
-                vc[i * 4] = rgb[0]; vc[i * 4 + 1] = rgb[1]; vc[i * 4 + 2] = rgb[2]; vc[i * 4 + 3] = 255;
-            }
+        const pos = new Float32Array(nV * 3), vc = new Uint8Array(nV * 4);
+        for (let i = 0; i < nV; i++) {
+            const L = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; for (let q = 0; q < 3; q++) pos[i * 3 + q] = P[i * 3 + q] * k + N[i * 3 + q] / L * off; pos[i * 3 + 2] += oz;
+            const g = Math.round(255 * G.level(P[i * 3 + 2])); vc[i * 4] = g; vc[i * 4 + 1] = g; vc[i * 4 + 2] = g; vc[i * 4 + 3] = 255;
         }
-        out.push({ name: (me.name || 'm') + '_nt', pos, nrm, uv, col: vc, idx: Uint32Array.from(idx), tm: Uint32Array.from(tm) });
+        out.push({ name: (me.name || 'm') + '_nt', pos, nrm: Float32Array.from(N), uv: me.uv, idx: Uint32Array.from(idx), tm: Uint32Array.from(tm), g5vc: vc });
     }
     return out;
 }
-/* GTA 5: modning (minoraning) kechki yorug' zonalari + rangli LED lampochkalar */
+const GLOW_GOLD = [255, 178, 72], GLOW_BULB = [255, 214, 140, 255], GLOW_EM_SHELL = 14, GLOW_EM_BULB = 16; // GTA 5: nur = (vertex ko'k / 16) × emissiveMultiplier — oq vertexda 16 = to'liq yorug'lik
+/* GTA 5: modning (minoraning) kechki yorug' qismlari — o'z koordinatasida (masshtab k, pastki nuqta oz); mats ga yangi materiallar qo'shiladi */
 function g5GlowParts(m, id, k, oz, mats, tex) {
-    const ntMap = new Map(), mtTex = m.r.mats.map(mt => {
-        const tk = mt.tex ? texKey(mt.tex) : '';
-        if (!tk || !m.texs.has(tk)) return '';
-        if (!ntMap.has(tk)) {
-            const key = 'glow_nt_' + id + '_' + ntMap.size;
-            tex.set(key, { canvas: glowBright(m.texs.get(tk).canvas), alpha: false });
-            ntMap.set(tk, key);
-        }
-        return ntMap.get(tk);
-    });
-    const fallbackKey = ntMap.size ? ntMap.values().next().value : '';
-    const pairMat = new Map(), matOf = (z, om) => {
-        const tkey = mtTex[om] || fallbackKey, pkey = z + '@' + tkey;
-        if (pairMat.has(pkey)) return pairMat.get(pkey);
-        const zm = TV_ZONES_META[z], idx = mats.length;
-        mats.push({ name: 'nt_' + zm.key, color: zm.col.slice(), tex: tkey, spec: 0, g5preset: 'nightglow', g5em: zm.em });
-        pairMat.set(pkey, idx);
-        return idx;
-    };
-    const local = m.r.meshes.map(me => {
-        const p = new Float32Array(me.pos.length);
-        for (let i = 0; i < p.length; i += 3) { p[i] = me.pos[i] * k; p[i + 1] = me.pos[i + 1] * k; p[i + 2] = me.pos[i + 2] * k + oz; }
-        return { name: me.name, pos: p, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: me.tm };
-    });
-    const off = Math.max(0.035, Math.min(0.08, 0.09 * k));
-    const out = tvZoneMeshes(local, k, oz, off, matOf, false);
-    const groups = { gold: [], white: [], amber: [], red: [] };
-    for (const pt of MOD_GLOW[id].g5) (groups[pt[4]] || groups.gold).push(pt);
-    const cfg = { gold: ['glow_g', [255, 146, 22, 255], 6.4], white: ['glow_w', [224, 244, 255, 255], 9.0], amber: ['glow_a', [245, 120, 20, 255], 5.5], red: ['glow_r', [255, 42, 24, 255], 14.0] };
-    for (const kind of Object.keys(groups)) {
-        if (!groups[kind].length) continue;
-        const c = cfg[kind], bm = mats.length;
-        mats.push({ name: c[0], color: c[1], tex: '', spec: 0, g5preset: 'nightglow', g5em: c[2] });
-        out.push(glowBulbs(groups[kind], k, oz, 0.50, bm));
+    if (id === 'tvtower') { // REAL yoritish
+        const mi = new Map(), matOf = (reg, om) => { const key = reg + ':' + om; if (mi.has(key)) return mi.get(key); const mt = m.r.mats[om] || {}, t = mt.tex ? m.texs.get(texKey(mt.tex)) : null; let tk = '';
+            if (t) { tk = 'glw_' + reg + '_' + om; if (!tex.has(tk)) tex.set(tk, { canvas: glowTintBy(t.canvas, TV_GLOW[reg]), alpha: t.alpha }); }
+            const col = t ? [255, 255, 255, 255] : TV_GLOW[reg].col.concat(255); mats.push({ name: 'nt_' + reg + om, color: col, tex: tk, spec: 0, g5preset: 'nightglow', g5em: 16 }); mi.set(key, mats.length - 1); return mats.length - 1; };
+        const out = tvGlowLocal(m, k, oz, matOf, 0.25);
+        const bm = mats.length; mats.push({ name: 'glow_bulb', color: [255, 250, 240, 255], tex: '', spec: 0, g5preset: 'nightglow', g5em: 16 });
+        const bl = glowBulbs(TV_GLOW.bulbs(), k, oz, 0.9, bm); bl.g5vc = new Uint8Array(bl.pos.length / 3 * 4).fill(255); out.push(bl);
+        return out;
     }
+    const base = mats.length, keyOf = new Map(), out = [];
+    for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const t = m.texs.get(texKey(mt.tex)); if (t) { if (!keyOf.has(t)) { const kk = 'glow_' + id + '_' + (keyOf.size + 1); keyOf.set(t, kk); if (!tex.has(kk)) tex.set(kk, { canvas: glowTint(t.canvas), alpha: t.alpha }); } key = keyOf.get(t); } } mats.push({ name: 'nt_' + mt.name, color: [255, 255, 255, 255], tex: key, spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_SHELL }); }
+    const local = m.r.meshes.map(me => { const p = new Float32Array(me.pos.length); for (let i = 0; i < p.length; i += 3) { p[i] = me.pos[i] * k; p[i + 1] = me.pos[i + 1] * k; p[i + 2] = me.pos[i + 2] * k + oz; } return { name: me.name, pos: p, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: me.tm }; });
+    for (const sh of glowShell(local, 0.25, v => v + base)) out.push(sh);
+    const bm = mats.length; mats.push({ name: 'glow_bulb', color: GLOW_BULB.slice(), tex: '', spec: 0, g5preset: 'nightglow', g5em: GLOW_EM_BULB }); out.push(glowBulbs(MOD_GLOW[id].g5, k, oz, 1.6, bm));
     return out;
 }
-/* tekstura asosiy relefini va qora panjara kontrastini saqlaydi (tekis sariqqa aylanmasin) */
-function glowBright(cv) {
+/* teksturaning oltin rangli nusxasi (yorug'ligi bo'yicha) */
+function glowTint(cv) {
     const w = cv.width, h = cv.height, c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); x.drawImage(cv, 0, 0);
-    const im = x.getImageData(0, 0, w, h), d = im.data;
-    for (let i = 0; i < d.length; i += 4) { const L = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11, v = Math.round(18 + 237 * Math.pow(L / 255, 1.35)); d[i] = d[i + 1] = d[i + 2] = v; }
+    const im = x.getImageData(0, 0, w, h), d = im.data; for (let i = 0; i < d.length; i += 4) { const L = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255, f = 0.45 + 0.55 * L; d[i] = GLOW_GOLD[0] * f; d[i + 1] = GLOW_GOLD[1] * f; d[i + 2] = GLOW_GOLD[2] * f; }
     x.putImageData(im, 0, 0); return c2;
+}
+/* yorug' "qobiq": model yuzalari normal bo'yicha biroz tashqariga surilgan nusxa (asl yuza bilan miltillab ustma-ust tushmasin) */
+function glowShell(meshes, off, matOf) {
+    return meshes.map(me => {
+        const n = me.pos.length / 3, P = me.pos, pos = new Float32Array(n * 3); let N = me.nrm;
+        if (!N) { N = new Float32Array(n * 3); for (let t = 0; t < me.idx.length; t += 3) { const a = me.idx[t], b = me.idx[t + 1], c = me.idx[t + 2], e1 = [P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]], e2 = [P[c * 3] - P[a * 3], P[c * 3 + 1] - P[a * 3 + 1], P[c * 3 + 2] - P[a * 3 + 2]], f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; for (const v of [a, b, c]) for (let q = 0; q < 3; q++) N[v * 3 + q] += f[q]; } }
+        for (let i = 0; i < n; i++) { const L = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1; for (let q = 0; q < 3; q++) pos[i * 3 + q] = P[i * 3 + q] + N[i * 3 + q] / L * off; }
+        return { name: (me.name || 'm') + '_nt', pos, nrm: Float32Array.from(N), uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm, matOf) };
+    });
 }
 /* GTA 5 uchun "lampochka"lar: har nuqtada kichik oktaedr (ikki tomonlama) */
 function glowBulbs(pts, k, oz, rad, mat) {
@@ -6664,70 +6563,387 @@ function glowBulbs(pts, k, oz, rad, mat) {
     for (const [x, y, z, s] of pts) { const b = pos.length / 3, r = rad * (s || 1) * k; for (const v of V) { pos.push(x * k + v[0] * r, y * k + v[1] * r, z * k + oz + v[2] * r); nrm.push(v[0], v[1], v[2]); } for (const f of F) { idx.push(b + f[0], b + f[1], b + f[2], b + f[0], b + f[2], b + f[1]); } }
     return { name: 'glow_bulbs', pos: Float32Array.from(pos), nrm: Float32Array.from(nrm), uv: new Float32Array(pos.length / 3 * 2), idx: Uint32Array.from(idx), tm: new Uint32Array(idx.length / 3).fill(mat) };
 }
-/* GTA SA DFF qismlariga Kun + Tun vertex ranglari (0x0253F2F9 ExtraVertColour) + ixtiyoriy 2DFX qo'shish */
-function saBakePartDff(partDff, k, lightsOrNull) {
-    const C = CVDFF, p = C.parseDff(partDff);
-    const geoms = p.geoms.map((g, gi) => {
-        const a = p.atomics.find(x => x.geom === gi), fp = a && p.frames[a.frame] ? p.frames[a.frame].pos : [0, 0, 0];
-        const nV = g.nV, day = new Uint8Array(nV * 4), night = new Uint8Array(nV * 4);
-        for (let i = 0; i < nV; i++) {
-            const wx = (g.pos[i * 3] + (fp[0] || 0)) / k, wy = (g.pos[i * 3 + 1] + (fp[1] || 0)) / k, wz = (g.pos[i * 3 + 2] + (fp[2] || 0)) / k;
-            const dShade = Math.max(198, Math.min(242, Math.round(210 + (wz + 542) / 1084 * 28)));
-            day[i * 4] = dShade; day[i * 4 + 1] = dShade; day[i * 4 + 2] = Math.min(248, dShade + 4); day[i * 4 + 3] = 255;
-            const zv = tvZoneAt(wx, wy, wz);
-            night[i * 4] = zv.rgb[0]; night[i * 4 + 1] = zv.rgb[1]; night[i * 4 + 2] = zv.rgb[2]; night[i * 4 + 3] = 255;
-        }
-        return { pos: g.pos, nrm: g.nrm, uv: g.uvs && g.uvs[0] ? g.uvs[0] : null, day, night, tris: g.tris, materials: g.materials, fx2d: lightsOrNull ? C.build2dfx(lightsOrNull) : g.fx2d, extra: g.extra, skinData: g.skinData };
-    });
-    const clump = C.buildClump({ frames: p.frames, geoms, atomics: p.atomics }, p.stamp);
-    return C.serialize([clump]);
+/* GTA SA: koronalar (2DFX) bitta qismga + kechasi ko'rinadigan oltin qobiq (tobj, 20:00–06:00) */
+function saCoronas(m, k, parts, dr) {
+    const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
+    let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
+    const lights = G.sa.map(([x, y, z, s, w]) => ({ pos: [x * k, y * k, z * k], color: w ? [255, 250, 235, 255] : [255, 160, 50, 255], size: s * k, range: 0, farClip: Math.max(300, Math.round(dr * 1.3)), shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
+    const roots = C.parseChunks(parts[pi].dff, 0, parts[pi].dff.length), cl = roots.find(c => c.type === T.CLUMP), geo = C.childs(C.child(cl, T.GEOLIST), T.GEOMETRY)[0];
+    let ext = C.child(geo, T.EXT); if (!ext) { ext = { type: T.EXT, ver: geo.ver, children: [], tail: null }; geo.children.push(ext); }
+    ext.children = (ext.children || []).filter(c => c.type !== T.FX2D); ext.children.push({ type: T.FX2D, ver: geo.ver, data: C.build2dfx(lights) });
+    return { pi, dff: C.serialize(roots), n: lights.length };
 }
 function sanGlow(m, k, parts, shellId, dr, txMax) {
-    const G = MOD_GLOW[m.def.id]; if (!G) return null;
+    const G = MOD_GLOW[m.def.id]; if (!G) return null; const C = CVDFF, T = C.T;
     let pi = 0, best = -1; parts.forEach((p, a) => { let z0 = Infinity, z1 = -Infinity; for (const me of p.meshes) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); } if (z1 - z0 > best) { best = z1 - z0; pi = a; } });
-    const farClip = Math.max(950, Math.round(dr * 2.2));
-    const lights = G.sa.map(([x, y, z, s, , col, rng]) => ({ pos: [x * k, y * k, z * k], color: col || [255, 146, 22, 255], size: s * k, range: (rng || 0) * k, farClip, shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
-    const bakedParts = parts.map((p, a) => saBakePartDff(p.dff, k, a === pi ? lights : null));
-    const dff = bakedParts[pi];
-    const name = m.def.file + '_nt' + kName(k), tex = new Map(), firstT = m.texs.values().next().value;
-    if (firstT) tex.set('tvnt_1', { canvas: glowBright(firstT.canvas), alpha: firstT.alpha });
-    const cw = document.createElement('canvas'); cw.width = cw.height = 8; { const cx0 = cw.getContext('2d'); cx0.fillStyle = '#fff'; cx0.fillRect(0, 0, 8, 8); }
-    tex.set('tvnt_w', { canvas: cw, alpha: false });
-    const mats = [{ name: 'nt_z', color: [255, 255, 255, 255], tex: tex.has('tvnt_1') ? 'tvnt_1' : 'tvnt_w', spec: 0 }, { name: 'nt_l', color: [255, 255, 255, 255], tex: 'tvnt_w', spec: 0 }];
-    const sc = modScaled(m, k).meshes, off = Math.max(0.03, Math.min(0.07, 0.08 * k));
-    const shell = tvZoneMeshes(sc, k, 0, off, () => 0, true);
-    const bulbs = glowBulbs(G.g5, k, 0, 0.48, 1);
-    { const bCol = new Uint8Array(bulbs.pos.length / 3 * 4); let vi = 0; for (const pt of G.g5) { const c = pt[5] || [255, 146, 22, 255]; for (let v = 0; v < 6; v++) { bCol.set(c, vi * 4); vi++; } } bulbs.col = bCol; shell.push(bulbs); }
-    const sd = exportDff({ name, meshes: shell, mats, tex }, { single: true, prelit: true });
+    const lights = G.sa.map(([x, y, z, s, w]) => ({ pos: [x * k, y * k, z * k], color: w ? [255, 250, 235, 255] : [255, 160, 50, 255], size: s * k, range: 0, farClip: Math.max(300, Math.round(dr * 1.3)), shadowSize: 0, shadowMult: 0, shadowZ: 0, flags1: 64, flags2: 0, corona: 'coronastar', shadowTex: 'shad_exp', showMode: 0 }));
+    const roots = C.parseChunks(parts[pi].dff, 0, parts[pi].dff.length), cl = roots.find(c => c.type === T.CLUMP), geo = C.childs(C.child(cl, T.GEOLIST), T.GEOMETRY)[0];
+    let ext = C.child(geo, T.EXT); if (!ext) { ext = { type: T.EXT, ver: geo.ver, children: [], tail: null }; geo.children.push(ext); }
+    ext.children = (ext.children || []).filter(c => c.type !== T.FX2D); ext.children.push({ type: T.FX2D, ver: geo.ver, data: C.build2dfx(lights) });
+    const dff = C.serialize(roots);
+    // kechki qobiq
+    const name = m.def.file + '_nt' + kName(k), tex = new Map(), mats = [], mi = new Map(), sc = modScaled(m, k).meshes;
+    const matOf = (reg, om) => { const key = reg + ':' + om; if (mi.has(key)) return mi.get(key); const mt = m.r.mats[om] || {}, t = mt.tex ? m.texs.get(texKey(mt.tex)) : null; let tk = '';
+        if (t) { tk = 'tvnt_' + reg.charAt(0) + om; if (!tex.has(tk)) tex.set(tk, { canvas: glowTintBy(t.canvas, TV_GLOW[reg]), alpha: t.alpha }); }
+        mats.push({ name: 'nt_' + reg + om, color: t ? [255, 255, 255, 255] : TV_GLOW[reg].col.concat(255), tex: tk, spec: 0 }); mi.set(key, mats.length - 1); return mats.length - 1; };
+    const shell = tvGlowLocal(m, k, 0, matOf, 0.25).map(me => Object.assign(me, { col: me.g5vc }));
+    const sd = exportDff({ name, meshes: shell, mats, tex }, { single: true, prelit: true }); void sc;
     const txd = buildTxd({ tex }, Array.from(tex.keys()), { fmt: 'dxt', pot: true, maxSize: txMax || 512 });
+    // qobiq kolliziyasi: faqat ikkita mitti kub (minora ichida) — chegarasi pastdan tepagacha, o'yinchiga to'siq bo'lmaydi
     let z0 = Infinity, z1 = -Infinity; for (const me of sc) for (let i = 2; i < me.pos.length; i += 3) { z0 = Math.min(z0, me.pos[i]); z1 = Math.max(z1, me.pos[i]); }
-    const ax = TV_AX * k, cube = (cz, h) => { const q = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]].map(v => [ax + v[0], v[1], cz + v[2]]), F = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]; return { pos: Float32Array.from(q.flat()), idx: Uint32Array.from(F), tm: new Uint32Array(12) }; };
+    const ax = -36.03 * k, cube = (cz, h) => { const q = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]].map(v => [ax + v[0], v[1], cz + v[2]]), F = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]; return { pos: Float32Array.from(q.flat()), idx: Uint32Array.from(F), tm: new Uint32Array(12) }; };
     const cm = { name, meshes: [cube(z0 + 1, 0.1), cube(z1 - 3 * k, 0.1)], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map() }; cm.bb = { min: [ax - 0.1, -0.1, z0 + 0.9], max: [ax + 0.1, 0.1, z1 - 3 * k + 0.1] };
     const col = exportCol(cm, { name, id: shellId, mode: 'mesh', minSize: 0, maxTris: 100, surface: 0 });
-    return { pi, dff, parts: bakedParts, n: lights.length, name, id: shellId, sdff: sd.bytes, txd: txd.bytes, col, ide: 'tobj\r\n' + [shellId, name, name, dr, 0, 20, 6].join(', ') + '\r\nend\r\n' };
+    return { pi, dff, n: lights.length, name, id: shellId, sdff: sd.bytes, txd: txd.bytes, col, ide: 'tobj\r\n' + [shellId, name, name, dr, 0, 20, 6].join(', ') + '\r\nend\r\n' };
 }
-function modThreeNight(m, k) {
-    const parts = modThree(m), out = parts.map(p => new THREE.Mesh(p.g, p.mats));
-    if (!MOD_GLOW[m.def.id]) return out;
-    const zOp = { collar: 0.30, crown: 0.50, win: 0.78, spire: 0.56, spire_mast: 0.28 };
-    const zMats = [null, ...TV_ZONES_META.slice(1).map(zm => new THREE.MeshBasicMaterial({ color: new THREE.Color(zm.col[0] / 255, zm.col[1] / 255, zm.col[2] / 255), transparent: true, opacity: zOp[zm.key] || 0.45, blending: THREE.AdditiveBlending, depthWrite: false }))];
-    const zGeoms = tvZoneMeshes(m.r.meshes, 1, 0, 0.25, z => z, false);
-    for (const gm of zGeoms) {
-        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(gm.pos, 3)); g.setIndex(new THREE.BufferAttribute(gm.idx, 1));
-        const per = new Map(); for (let t = 0; t < gm.tm.length; t++) { const z = gm.tm[t]; if (!per.has(z)) per.set(z, []); per.get(z).push(gm.idx[t * 3], gm.idx[t * 3 + 1], gm.idx[t * 3 + 2]); }
-        per.forEach((idxs, z) => { const sg = new THREE.BufferGeometry(); sg.setAttribute('position', g.getAttribute('position')); sg.setIndex(idxs); out.push(new THREE.Mesh(sg, zMats[z])); });
+/* ===== TOSHKENT TELEMINORASI — ICHKI QISM (haqiqiy minora bo'yicha): 3 ta tezyurar lift (4 m/s), 6-qavat — kuzatuv maydoni (97 m),
+   8-qavat — aylanma «Koinot» restorani (105 m), pastda — kirish (soyabon, 3 ta lift eshigi). Hammasi minoraning PASTKI QORNI ichida
+   (xom modelda: ustun radiusi 18.85, qorin devori 46.2, oynali qism 98–113 m). O'lchamlar haqiqiy metrda (eshik 2.2 m, stol 0.75 m),
+   qavat balandliklari esa minora bilan birga masshtablanadi. Koordinata — eksport qilinayotgan minora meshlari bilan bir xil
+   (x = xom·k, z = xom·k + oz). --- */
+const TVI = {
+    AX: -36.03, RS: 18.85, RW: 46.2, ENT: 180,
+    FL: [{ num: 1, h: 0, lab: 0, name: 'Kirish' }, { num: 6, h: 98.0, lab: 97, name: 'Kuzatuv maydoni' }, { num: 8, h: 105.0, lab: 105, name: 'Koinot restorani' }]
+};
+function tvInterior(m, k, oz) {
+    const K0 = (m.def && m.def.realH ? m.def.realH : 375) / m.size[2], s = k / K0;
+    if (!(s >= 0.75 && s <= 2.5)) return { ok: false, why: 'ichki qism faqat haqiqiyga yaqin o‘lchamda quriladi (balandlik ' + Math.round(375 * 0.75) + '–' + Math.round(375 * 2.5) + ' m; hozir ' + Math.round(m.size[2] * k) + ' m)' };
+    const D = Math.PI / 180, ax = TVI.AX * k, ay = 0, Rs = TVI.RS * k, Rw = TVI.RW * k, Rg = Rw - 0.12, Rc = Rs + 0.03;
+    const zr = h => (m.mn[2] + h / K0) * k + oz, G = zr(0), F1 = zr(TVI.FL[1].h), F2 = zr(TVI.FL[2].h), E = TVI.ENT;
+    const H1 = 3.6, H2 = 3.4, PAD = 0.15;
+    const P3 = (r, a, z) => [ax + r * Math.cos(a * D), ay + r * Math.sin(a * D), z];
+    /* --- materiallar --- */
+    const mats = [], mi = new Map(), M = (name, col) => { if (mi.has(name)) return mi.get(name); mats.push({ name: 'tvi_' + name, color: (col || [255, 255, 255]).concat(255), tex: 'tvi_' + name, spec: 0 }); mi.set(name, mats.length - 1); return mats.length - 1; };
+    /* --- mesh quruvchi (ikki qism: asosiy va oyna) --- */
+    const mk = () => ({ P: [], N: [], U: [], C: [], I: [], T: [] });
+    const BODY = mk(), GLASS = mk(), COLB = { P: [], I: [] }, COLG = { P: [], I: [] };
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dt = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const nz = v => { const L = Math.hypot(v[0], v[1], v[2]); return L > 1e-9 ? [v[0] / L, v[1] / L, v[2] / L] : [0, 0, 1]; };
+    let LIT = 225;
+    /* ko'pburchak: pts (qavariq), want — kerakli normal yo'nalishi, uv — aniq UV (ixtiyoriy) yoki tile (metr) */
+    function poly(B, mat, pts, want, uv, tile, lit) {
+        let n = [0, 0, 0]; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]); }
+        n = nz(n); if (want && dt(n, want) < 0) { pts = pts.slice().reverse(); if (uv) uv = uv.slice().reverse(); n = [-n[0], -n[1], -n[2]]; }
+        let u = cr([0, 0, 1], n); if (Math.hypot(u[0], u[1], u[2]) < 1e-6) u = [1, 0, 0]; u = nz(u); const v = cr(n, u), t = tile || 1, L = lit === undefined ? LIT : lit;
+        const b0 = B.P.length / 3;
+        pts.forEach((p, i) => { B.P.push(p[0], p[1], p[2]); B.N.push(n[0], n[1], n[2]); if (uv) B.U.push(uv[i][0], uv[i][1]); else B.U.push(dt(p, u) / t, dt(p, v) / t); B.C.push(L, L, L, 255); });
+        for (let i = 1; i + 1 < pts.length; i++) { B.I.push(b0, b0 + i, b0 + i + 1); B.T.push(mat); }
     }
-    const pts = MOD_GLOW[m.def.id].g5, pos = new Float32Array(pts.length * 3), col = new Float32Array(pts.length * 3);
-    pts.forEach((pt, i) => { pos[i * 3] = pt[0]; pos[i * 3 + 1] = pt[1]; pos[i * 3 + 2] = pt[2]; const c = pt[5] || [255, 146, 22]; col[i * 3] = c[0] / 255; col[i * 3 + 1] = c[1] / 255; col[i * 3 + 2] = c[2] / 255; });
-    const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); pg.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    if (!MOD_GLOW._dotTex) {
-        const cv = document.createElement('canvas'); cv.width = cv.height = 64; const cx = cv.getContext('2d'), gr = cx.createRadialGradient(32, 32, 2, 32, 32, 31);
-        gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.28, 'rgba(255,255,255,0.85)'); gr.addColorStop(0.6, 'rgba(255,255,255,0.22)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-        cx.fillStyle = gr; cx.fillRect(0, 0, 64, 64); MOD_GLOW._dotTex = new THREE.CanvasTexture(cv);
+    function colPoly(CB, pts) { const b0 = CB.P.length / 3; for (const p of pts) CB.P.push(p[0], p[1], p[2]); for (let i = 1; i + 1 < pts.length; i++) CB.I.push(b0, b0 + i, b0 + i + 1); }
+    /* yo'naltirilgan quti: markaz (r, a) radiusda, z0..z1; w — urinma bo'yicha, d — radial bo'yicha; mt: bitta yoki {front, side, top} */
+    function rbox(B, r, a, z0, z1, w, d, mt, o) {
+        o = o || {}; const ca = Math.cos(a * D), sa = Math.sin(a * D), A = [ca, sa, 0], T = [-sa, ca, 0], c = [ax + r * ca, ay + r * sa, 0];
+        const Q = (ra, tb, z) => [c[0] + A[0] * ra + T[0] * tb, c[1] + A[1] * ra + T[1] * tb, z], r0 = -d / 2, r1 = d / 2, t0 = -w / 2, t1 = w / 2;
+        const mf = typeof mt === 'number' ? { front: mt, back: mt, side: mt, top: mt, bot: mt } : Object.assign({ back: mt.side, bot: mt.side }, mt), tl = o.tile || 1, fuv = o.frontUV ? [[0, 0], [1, 0], [1, 1], [0, 1]] : null;
+        const fr = o.inward ? r0 : r1, frN = o.inward ? [-A[0], -A[1], 0] : A, bk = o.inward ? r1 : r0, bkN = o.inward ? A : [-A[0], -A[1], 0];
+        const sgn = o.inward ? -1 : 1;
+        poly(B, mf.front, [Q(fr, -sgn * t1, z0), Q(fr, sgn * t1, z0), Q(fr, sgn * t1, z1), Q(fr, -sgn * t1, z1)], frN, fuv, tl);
+        if (!o.noBack) poly(B, mf.back, [Q(bk, t0, z0), Q(bk, t1, z0), Q(bk, t1, z1), Q(bk, t0, z1)], bkN, o.backUV ? [[1, 0], [0, 0], [0, 1], [1, 1]] : null, tl);
+        poly(B, mf.side, [Q(r0, t0, z0), Q(r1, t0, z0), Q(r1, t0, z1), Q(r0, t0, z1)], [-T[0], -T[1], 0], null, tl);
+        poly(B, mf.side, [Q(r0, t1, z0), Q(r1, t1, z0), Q(r1, t1, z1), Q(r0, t1, z1)], T, null, tl);
+        poly(B, mf.top, [Q(r0, t0, z1), Q(r1, t0, z1), Q(r1, t1, z1), Q(r0, t1, z1)], [0, 0, 1], null, tl);
+        if (!o.noBot) poly(B, mf.bot, [Q(r0, t0, z0), Q(r1, t0, z0), Q(r1, t1, z0), Q(r0, t1, z0)], [0, 0, -1], null, tl);
+        if (o.col) { const CB = o.col; const cz1 = o.colTop || z1; colPoly(CB, [Q(r0, t0, cz1), Q(r1, t0, cz1), Q(r1, t1, cz1), Q(r0, t1, cz1)]); for (const [p, q] of [[[r0, t0], [r1, t0]], [[r1, t0], [r1, t1]], [[r1, t1], [r0, t1]], [[r0, t1], [r0, t0]]]) colPoly(CB, [Q(p[0], p[1], z0), Q(q[0], q[1], z0), Q(q[0], q[1], cz1), Q(p[0], p[1], cz1)]); }
     }
-    out.push(new THREE.Points(pg, new THREE.PointsMaterial({ size: 2.5, sizeAttenuation: true, map: MOD_GLOW._dotTex, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })));
+    /* erkin nuqtadagi quti (x,y — o'qqa nisbatan qutb: r, a; yo'nalishi yaw) */
+    function pbox(B, r, a, yaw, z0, z1, w, d, mt, o) { // w — yaw yo'nalishiga tik, d — yaw bo'yicha
+        o = o || {}; const p = P3(r, a, 0), ca = Math.cos(yaw * D), sa = Math.sin(yaw * D), A = [ca, sa, 0], T = [-sa, ca, 0];
+        const Q = (ra, tb, z) => [p[0] + A[0] * ra + T[0] * tb, p[1] + A[1] * ra + T[1] * tb, z], r0 = -d / 2, r1 = d / 2, t0 = -w / 2, t1 = w / 2, mf = typeof mt === 'number' ? { front: mt, side: mt, top: mt } : mt, tl = o.tile || 1;
+        poly(B, mf.front, [Q(r1, t0, z0), Q(r1, t1, z0), Q(r1, t1, z1), Q(r1, t0, z1)], A, o.frontUV ? [[0, 0], [1, 0], [1, 1], [0, 1]] : null, tl);
+        poly(B, o.backTex ? mf.front : mf.side, [Q(r0, t0, z0), Q(r0, t1, z0), Q(r0, t1, z1), Q(r0, t0, z1)], [-A[0], -A[1], 0], o.backTex ? [[1, 0], [0, 0], [0, 1], [1, 1]] : null, tl);
+        poly(B, mf.side, [Q(r0, t0, z0), Q(r1, t0, z0), Q(r1, t0, z1), Q(r0, t0, z1)], [-T[0], -T[1], 0], null, tl);
+        poly(B, mf.side, [Q(r0, t1, z0), Q(r1, t1, z0), Q(r1, t1, z1), Q(r0, t1, z1)], T, null, tl);
+        poly(B, mf.top, [Q(r0, t0, z1), Q(r1, t0, z1), Q(r1, t1, z1), Q(r0, t1, z1)], [0, 0, 1], null, tl);
+        if (!o.noBot) poly(B, mf.side, [Q(r0, t0, z0), Q(r1, t0, z0), Q(r1, t1, z0), Q(r0, t1, z0)], [0, 0, -1], null, tl);
+        if (o.col) { const CB = o.col, z1c = o.colTop || z1; colPoly(CB, [Q(r0, t0, z1c), Q(r1, t0, z1c), Q(r1, t1, z1c), Q(r0, t1, z1c)]); for (const [a1, b1] of [[[r0, t0], [r1, t0]], [[r1, t0], [r1, t1]], [[r1, t1], [r0, t1]], [[r0, t1], [r0, t0]]]) colPoly(CB, [Q(a1[0], a1[1], z0), Q(b1[0], b1[1], z0), Q(b1[0], b1[1], z1c), Q(a1[0], a1[1], z1c)]); }
+    }
+    function colBox(r, a, yaw, z0, z1, w, d) { const p = P3(r, a, 0), ca = Math.cos(yaw * D), sa = Math.sin(yaw * D), Q = (ra, tb, z) => [p[0] + ca * ra - sa * tb, p[1] + sa * ra + ca * tb, z], q = [[-d / 2, -w / 2], [d / 2, -w / 2], [d / 2, w / 2], [-d / 2, w / 2]];
+        colPoly(COLB, q.map(v => Q(v[0], v[1], z1))); for (let i = 0; i < 4; i++) { const u = q[i], v = q[(i + 1) % 4]; colPoly(COLB, [Q(u[0], u[1], z0), Q(v[0], v[1], z0), Q(v[0], v[1], z1), Q(u[0], u[1], z1)]); } }
+    /* halqa (gorizontal): r0..r1, a0..a1 */
+    function ring(B, mat, z, r0, r1, a0, a1, seg, up, tile, col) {
+        for (let i = 0; i < seg; i++) {
+            const a = a0 + (a1 - a0) * i / seg, b = a0 + (a1 - a0) * (i + 1) / seg, q = [P3(r0, a, z), P3(r1, a, z), P3(r1, b, z), P3(r0, b, z)];
+            poly(B, mat, q, [0, 0, up ? 1 : -1], null, tile); if (col) colPoly(col, q);
+        }
+    }
+    /* silindr devor: r, a0..a1, z0..z1; inward — normal o'qqa qarab */
+    function wall(B, mat, r, a0, a1, seg, z0, z1, inward, tile, col) {
+        for (let i = 0; i < seg; i++) {
+            const a = a0 + (a1 - a0) * i / seg, b = a0 + (a1 - a0) * (i + 1) / seg, c = (a + b) / 2, q = [P3(r, a, z0), P3(r, b, z0), P3(r, b, z1), P3(r, a, z1)];
+            const s0 = r * a * D, s1 = r * b * D, t = tile || 1;
+            poly(B, mat, q, inward ? [-Math.cos(c * D), -Math.sin(c * D), 0] : [Math.cos(c * D), Math.sin(c * D), 0], [[s0 / t, z0 / t], [s1 / t, z0 / t], [s1 / t, z1 / t], [s0 / t, z1 / t]], t);
+            if (col) colPoly(col, q);
+        }
+    }
+    /* tik silindr (ustun, oyoq): markaz qutb (r, a) */
+    function cyl(B, mat, r, a, rad, z0, z1, n, top) {
+        const c = P3(r, a, 0);
+        for (let i = 0; i < n; i++) { const u = i / n * Math.PI * 2, v = (i + 1) / n * Math.PI * 2, p = [c[0] + Math.cos(u) * rad, c[1] + Math.sin(u) * rad], q = [c[0] + Math.cos(v) * rad, c[1] + Math.sin(v) * rad]; poly(B, mat, [[p[0], p[1], z0], [q[0], q[1], z0], [q[0], q[1], z1], [p[0], p[1], z1]], [Math.cos((u + v) / 2), Math.sin((u + v) / 2), 0], null, 0.5); }
+        if (top) poly(B, top === true ? mat : top, Array.from({ length: n }, (_, i) => { const u = i / n * Math.PI * 2; return [c[0] + Math.cos(u) * rad, c[1] + Math.sin(u) * rad, z1]; }), [0, 0, 1], null, rad * 2);
+    }
+    /* --- materiallar ro'yxati --- */
+    const mGran = M('granit'), mShift = M('shift'), mMarm = M('marmar'), mDoor = M('eshik'), mMet = M('metal'), mGlass = M('oyna'), mGilam = M('gilam'), mPark = M('parket'), mWood = M('yogoch'),
+        mCloth = M('dasturxon'), mSeat = M('kreslo'), mB1 = M('b1'), mB6 = M('b6'), mB8 = M('b8'), mSKir = M('y_kirish'), mSDeck = M('y_deck'), mSKoi = M('y_koinot'), mSLift = M('y_lift'),
+        mBar = M('bar'), mBet = M('beton'), mLamp = M('chiroq'), mDark = M('qora'), mSKafe = M('y_kafe');
+    const dsDeg = 1.75 / Rs / D; // eshiklar orasidagi burchak (1.75 m)
+    const doorsAt = (z, numMat) => {
+        for (const da of [-dsDeg, 0, dsDeg]) {
+            const a = E + da;
+            rbox(BODY, Rc + 0.05, a, z, z + 2.5, 1.42, 0.12, mMet);                                                     // rom
+            rbox(BODY, Rc + 0.115, a, z + 0.01, z + 2.22, 1.10, 0.03, { front: mDoor, side: mMet, top: mMet }, { frontUV: true, noBack: true }); // eshik tabaqalari
+            rbox(BODY, Rc + 0.115, a, z + 2.32, z + 2.46, 0.34, 0.03, { front: numMat, side: mDark, top: mDark }, { frontUV: true, noBack: true }); // qavat ko'rsatkichi
+        }
+        rbox(BODY, Rc + 0.11, E, z + 2.62, z + 2.92, 1.5, 0.04, { front: mSLift, side: mMet, top: mMet }, { frontUV: true, noBack: true });   // LIFT yozuvi
+    };
+    const lifts = [];
+    const addLift = (fi, z) => { const f = TVI.FL[fi]; lifts.push({ num: f.num, lab: f.lab, name: f.name, z, marker: P3(Rc + 1.0, E, z), arrive: P3(Rc + 2.4, E, z + 1.0), headLocal: E - 90 }); };
+    /* ================= 1-qavat: KIRISH (yer) ================= */
+    {
+        const z = G, zt = G + PAD, dep = 6.0, wd = 9.0, rm = Rs + dep / 2;
+        LIT = 235;
+        rbox(BODY, rm, E, z - 0.6, zt, wd, dep + 0.2, { front: mBet, side: mBet, top: mGran }, { tile: 2.4, noBot: true, col: COLB });              // granit maydoncha
+        wall(BODY, mMarm, Rc, E - 32, E + 32, 10, zt, zt + 3.75, false, 1.6);                                                                    // ustundagi marmar qoplama
+        rbox(BODY, Rs + 2.35, E, zt + 3.6, zt + 3.95, wd - 0.6, 4.7, { front: mSKir, side: mBet, top: mBet, bot: mShift }, { frontUV: true, tile: 1.2, col: COLB }); // soyabon (old tomonida yozuv)
+        for (const sd of [-1, 1]) { const tz = sd * 3.7, rr = Rs + 4.3, aa = E + Math.atan2(tz, rr) / D, rd = Math.hypot(rr, tz); cyl(BODY, mMet, rd, aa, 0.17, zt, zt + 3.6, 12, false); colBox(rd, aa, 0, zt, zt + 3.6, 0.34, 0.34); }
+        doorsAt(zt, mB1); addLift(0, zt);
+    }
+    /* ================= 6-qavat: KUZATUV MAYDONI (97 m) ================= */
+    const windows = (z, sill, gTop, H, nSeg) => {
+        const step = 360 / nSeg;
+        for (let i = 0; i < nSeg; i++) {
+            const a = i * step, b = a + step;
+            wall(BODY, mMet, Rg, a, b, 1, z, z + sill, true, 1);
+            wall(GLASS, mGlass, Rg, a, b, 1, z + sill, z + gTop, true, 3);
+            wall(BODY, mMet, Rg, a, b, 1, z + gTop, z + H, true, 1);
+            rbox(BODY, Rg - 0.07, a, z, z + H, 0.09, 0.14, mMet, { noBot: true });                       // ustuncha (mullion)
+            rbox(BODY, Rg - 0.09, (a + b) / 2, z + sill - 0.04, z + sill, (Rg * step * D) * 0.98, 0.18, mMet, { noBot: true }); // deraza tokchasi
+        }
+        for (let i = 0; i < nSeg; i++) { const a = i * step, b = a + step; colPoly(COLG, [P3(Rg, a, z), P3(Rg, b, z), P3(Rg, b, z + H), P3(Rg, a, z + H)]); }
+    };
+    const lamps = (z, rr, n, ph) => { for (const r of rr) for (let i = 0; i < n; i++) { const a = (i + ph) * 360 / n, c = P3(r, a, z - 0.012), s2 = 0.32, ca = Math.cos(a * D), sa = Math.sin(a * D); const q = [[-s2, -s2], [s2, -s2], [s2, s2], [-s2, s2]].map(([u, v]) => [c[0] + ca * u - sa * v, c[1] + sa * u + ca * v, c[2]]); poly(BODY, mLamp, q, [0, 0, -1], [[0, 0], [1, 0], [1, 1], [0, 1]], 1, 255); } };
+    const table = (r, a, z, rad, cloth) => {
+        cyl(BODY, mWood, r, a, 0.05, z, z + 0.72, 8, false); cyl(BODY, mWood, r, a, 0.24, z, z + 0.025, 12, true);
+        cyl(BODY, cloth ? mCloth : mWood, r, a, rad, z + 0.72, z + 0.77, 16, cloth ? mCloth : mWood);
+        // kolliziya: stol oyog'i atrofida 0.6 m quti
+        { const c = P3(r, a, 0), h = rad * 0.8, zz = z + 0.77, q = [[c[0] - h, c[1] - h], [c[0] + h, c[1] - h], [c[0] + h, c[1] + h], [c[0] - h, c[1] + h]]; colPoly(COLB, q.map(v => [v[0], v[1], zz])); for (let i = 0; i < 4; i++) { const u = q[i], v = q[(i + 1) % 4]; colPoly(COLB, [[u[0], u[1], z], [v[0], v[1], z], [v[0], v[1], zz], [u[0], u[1], zz]]); } }
+    };
+    const chair = (r, a, yaw, z) => { // yaw — o'tirgan odam qaraydigan yo'nalish
+        pbox(BODY, r, a, yaw, z + 0.42, z + 0.48, 0.46, 0.46, { front: mSeat, side: mWood, top: mSeat }, { col: COLB });
+        const p = P3(r, a, 0), ca = Math.cos(yaw * D), sa = Math.sin(yaw * D), rb = Math.hypot(p[0] - ca * 0.22 - ax, p[1] - sa * 0.22 - ay), ab = Math.atan2(p[1] - sa * 0.22 - ay, p[0] - ca * 0.22 - ax) / D;
+        pbox(BODY, rb, ab, yaw, z + 0.48, z + 1.0, 0.46, 0.06, { front: mSeat, side: mWood, top: mWood });
+        cyl(BODY, mMet, r, a, 0.03, z, z + 0.42, 6, false);
+    };
+    {
+        const z = F1, H = H1; LIT = 230;
+        ring(BODY, mGran, z, Rc - 0.03, Rg, 0, 360, 48, true, 2.4, COLB);                       // pol (granit)
+        ring(BODY, mShift, z + H, Rc - 0.03, Rg, 0, 360, 48, false, 2.4);                        // shift
+        wall(BODY, mMarm, Rc, 0, 360, 48, z, z + H, false, 1.6);                                 // ustun qoplamasi
+        windows(z, 0.45, 3.2, H, 40);
+        for (let i = 0; i < 40; i += 2) rbox(BODY, Rg - 0.32, i * 9 + 4.5, z, z + 0.95, 0.04, 0.04, mMet, { noBot: true });      // tutqich ustunchalari
+        for (let i = 0; i < 40; i++) rbox(BODY, Rg - 0.32, i * 9 + 4.5, z + 0.93, z + 0.98, (Rg - 0.32) * 9 * D * 1.01, 0.06, mMet, { noBot: true }); // tutqich
+        lamps(z + H, [Rs + 2.4, Rs + 5.6], 18, 0.25);
+        doorsAt(z, mB6); addLift(1, z);
+        for (let i = 0; i < 8; i++) { const a = E + 22.5 + i * 45; pbox(BODY, Rg - 2.3, a, a, z + 0.40, z + 0.46, 1.9, 0.48, { front: mWood, side: mWood, top: mWood }, { col: COLB, colTop: z + 0.46 }); for (const t of [-0.75, 0.75]) { const p = P3(Rg - 2.3, a, 0), q = [p[0] - Math.sin(a * D) * t, p[1] + Math.cos(a * D) * t]; const rr = Math.hypot(q[0] - ax, q[1] - ay), aa = Math.atan2(q[1] - ay, q[0] - ax) / D; pbox(BODY, rr, aa, a, z, z + 0.40, 0.08, 0.42, mMet, {}); } } // skameykalar
+        for (let i = 0; i < 6; i++) { const a = E + 60 + i * 60 + 11; cyl(BODY, mMet, Rg - 0.75, a, 0.05, z, z + 1.08, 8, false); cyl(BODY, mMet, Rg - 0.75, a, 0.16, z, z + 0.03, 10, true); pbox(BODY, Rg - 0.75, a, a, z + 1.08, z + 1.26, 0.30, 0.36, { front: mDark, side: mMet, top: mMet }, {}); colBox(Rg - 0.75, a, a, z, z + 1.1, 0.2, 0.2); } // durbinlar
+        // kafe peshtaxtasi (liftlarga qarama-qarshi tomonda)
+        for (let i = 0; i < 10; i++) { const a = E + 155 + i * 5; rbox(BODY, Rs + 1.9, a, z, z + 1.05, (Rs + 1.9) * 5.2 * D, 0.6, { front: mWood, side: mWood, top: mMet }, { col: COLB }); }
+        rbox(BODY, Rc + 0.05, E + 180, z + 2.3, z + 2.8, 2.2, 0.04, { front: mSKafe, side: mMet, top: mMet }, { frontUV: true, noBack: true });
+        for (const da of [-26, 0, 26]) { const a = E + 180 + da, r = Rs + 4.6; table(r, a, z, 0.4, false); chair(r + 0.62, a, a + 180, z); chair(r - 0.62, a, a, z); }
+        for (const da of [-62, 62]) { const a = E + da; pbox(BODY, Rs + 3.3, a, a, z + 0.9, z + 2.0, 1.6, 0.06, { front: mSDeck, side: mMet, top: mMet }, { frontUV: true, backTex: true }); for (const t of [-0.7, 0.7]) { const p = P3(Rs + 3.3, a, 0), q = [p[0] - Math.sin(a * D) * t, p[1] + Math.cos(a * D) * t], rr = Math.hypot(q[0] - ax, q[1] - ay), aa = Math.atan2(q[1] - ay, q[0] - ax) / D; pbox(BODY, rr, aa, a, z, z + 0.9, 0.05, 0.05, mMet, {}); } colBox(Rs + 3.3, a, a, z, z + 2.0, 1.6, 0.1); } // ma'lumot taxtalari
+    }
+    /* ================= 8-qavat: «KOINOT» RESTORANI (105 m) ================= */
+    {
+        const z = F2, H = H2, Rr = Rs + 3.1; LIT = 225;
+        ring(BODY, mPark, z, Rc - 0.03, Rr - 0.04, 0, 360, 48, true, 1.6, COLB);                 // ichki (qo'zg'almas) qism — parket
+        ring(BODY, mMet, z + 0.004, Rr - 0.04, Rr + 0.04, 0, 360, 48, true, 1);                  // aylanma halqa chegarasi
+        ring(BODY, mGilam, z, Rr + 0.04, Rg, 0, 360, 48, true, 2.0, COLB);                      // aylanma qism — gilam
+        ring(BODY, mShift, z + H, Rc - 0.03, Rg, 0, 360, 48, false, 2.4);
+        wall(BODY, mMarm, Rc, 0, 360, 48, z, z + H, false, 1.6);
+        windows(z, 0.6, 3.0, H, 40);
+        lamps(z + H, [Rs + 2.0, Rs + 5.2, Rs + 7.4], 18, 0);
+        doorsAt(z, mB8); addLift(2, z);
+        // bar (liftlarga qarama-qarshi)
+        for (let i = 0; i < 12; i++) { const a = E + 150 + i * 5; rbox(BODY, Rs + 1.6, a, z, z + 1.1, (Rs + 1.6) * 5.2 * D, 0.55, { front: mWood, side: mWood, top: mMet }, { col: COLB }); }
+        rbox(BODY, Rc + 0.05, E + 180, z + 0.9, z + 2.1, 3.0, 0.08, { front: mBar, side: mWood, top: mWood }, { frontUV: true, noBack: true });   // shisha javonlar
+        rbox(BODY, Rc + 0.05, E + 180, z + 2.35, z + 3.0, 2.8, 0.05, { front: mSKoi, side: mMet, top: mMet }, { frontUV: true, noBack: true });   // KOINOT
+        for (let i = 0; i < 6; i++) { const a = E + 157 + i * 9.2, r = Rs + 2.45; cyl(BODY, mMet, r, a, 0.035, z, z + 0.74, 6, false); cyl(BODY, mSeat, r, a, 0.19, z + 0.74, z + 0.8, 10, mSeat); }
+        // stollar: deraza yonida 18 ta (2 kishilik), ichkariroqda 12 ta (4 kishilik)
+        for (let i = 0; i < 18; i++) { const a = i * 20 + 10, r = Rg - 1.35; table(r, a, z, 0.42, true); chair(Math.hypot(r, 0.72), a + Math.atan2(0.72, r) / D, a - 90, z); chair(Math.hypot(r, 0.72), a - Math.atan2(0.72, r) / D, a + 90, z); }
+        for (let i = 0; i < 12; i++) { const a = i * 30 + 15, r = Rg - 3.75; if (Math.abs(((a - E + 540) % 360) - 180) < 28) continue; table(r, a, z, 0.5, true); chair(r + 0.8, a, a + 180, z); chair(r - 0.8, a, a, z); chair(Math.hypot(r, 0.8), a + Math.atan2(0.8, r) / D, a - 90, z); chair(Math.hypot(r, 0.8), a - Math.atan2(0.8, r) / D, a + 90, z); }
+    }
+    const toMesh = (B, name) => B.I.length ? { name, pos: Float32Array.from(B.P), nrm: Float32Array.from(B.N), uv: Float32Array.from(B.U), idx: Uint32Array.from(B.I), tm: Uint32Array.from(B.T), col: Uint8Array.from(B.C) } : null;
+    const body = toMesh(BODY, 'tv_ichki'), glass = toMesh(GLASS, 'tv_oyna');
+    const colMesh = C => ({ pos: Float32Array.from(C.P), idx: Uint32Array.from(C.I), tm: new Uint32Array(C.I.length / 3) });
+    return { ok: true, s, mats, body, glass, colBody: colMesh(COLB), colGlass: colMesh(COLG), lifts, ax, ay, G, Rw, tris: (BODY.I.length + GLASS.I.length) / 3 };
+}
+/* ichki qism teksturalari (kanvasda chiziladi, tasodifiylik urug'li — har safar bir xil chiqadi). Kalit: 'tvi_<nom>' */
+function tviTextures() {
+    let seed = 1985; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0, (seed >>> 8) / 16777216);
+    const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+    const out = new Map(), put = (n, c, alpha) => out.set('tvi_' + n, { canvas: c, alpha: !!alpha });
+    const noise = (x, w, h, amt, base) => { const im = x.getImageData(0, 0, w, h), d = im.data; for (let i = 0; i < d.length; i += 4) { const n = (rnd() - 0.5) * amt; d[i] = Math.max(0, Math.min(255, d[i] + n * (base ? base[0] : 1))); d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n * (base ? base[1] : 1))); d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n * (base ? base[2] : 1))); } x.putImageData(im, 0, 0); };
+    const txt = (x, s, X, Y, font, col, align) => { x.font = font; x.fillStyle = col; x.textAlign = align || 'center'; x.textBaseline = 'middle'; x.fillText(s, X, Y); };
+    { // granit pol: 4×4 plita (0.6 m), oqish-kulrang, mayda donador
+        const w = 512, c = cv(w, w), x = c.getContext('2d'); x.fillStyle = '#c9c6c0'; x.fillRect(0, 0, w, w);
+        for (let i = 0; i < 16; i++) { const gx = (i % 4) * 128, gy = (i >> 2) * 128, t = 176 + Math.floor(rnd() * 18); x.fillStyle = 'rgb(' + t + ',' + (t - 3) + ',' + (t - 8) + ')'; x.fillRect(gx, gy, 128, 128); }
+        noise(x, w, w, 46);
+        for (let i = 0; i < 1500; i++) { const g = Math.floor(rnd() * 70 + 70); x.fillStyle = 'rgba(' + g + ',' + g + ',' + g + ',0.35)'; x.fillRect(rnd() * w, rnd() * w, 1.5, 1.5); }
+        x.fillStyle = '#8e8a84'; for (let i = 0; i <= 4; i++) { x.fillRect(i * 128 - 1, 0, 2, w); x.fillRect(0, i * 128 - 1, w, 2); }
+        put('granit', c);
+    }
+    { // shift: oq panellar (1.2 m), o'rtasida dumaloq chiroq
+        const w = 256, c = cv(w, w), x = c.getContext('2d'); x.fillStyle = '#ecebe6'; x.fillRect(0, 0, w, w); noise(x, w, w, 10);
+        x.fillStyle = '#c8c6bf'; for (let i = 0; i <= 2; i++) { x.fillRect(i * 128 - 1, 0, 2, w); x.fillRect(0, i * 128 - 1, w, 2); }
+        for (let i = 0; i < 4; i++) { const cx = (i % 2) * 128 + 64, cy = (i >> 1) * 128 + 64, g = x.createRadialGradient(cx, cy, 2, cx, cy, 22); g.addColorStop(0, '#fffdf0'); g.addColorStop(0.7, '#f6eed2'); g.addColorStop(1, '#bdb8a8'); x.fillStyle = g; x.beginPath(); x.arc(cx, cy, 18, 0, Math.PI * 2); x.fill(); }
+        put('shift', c);
+    }
+    { // marmar: och bej, tomirli
+        const w = 512, c = cv(w, w), x = c.getContext('2d'); x.fillStyle = '#e3d8c4'; x.fillRect(0, 0, w, w); noise(x, w, w, 18);
+        for (let k = 0; k < 14; k++) { x.strokeStyle = 'rgba(150,128,100,' + (0.15 + rnd() * 0.3) + ')'; x.lineWidth = 0.6 + rnd() * 2; x.beginPath(); let px = rnd() * w, py = rnd() * w; x.moveTo(px, py); for (let j = 0; j < 22; j++) { px += (rnd() - 0.3) * 40; py += (rnd() - 0.5) * 30; x.lineTo(px, py); } x.stroke(); }
+        x.fillStyle = 'rgba(120,105,85,0.5)'; x.fillRect(0, 255, w, 2); x.fillRect(255, 0, 2, w);
+        put('marmar', c);
+    }
+    { // lift eshigi: ikki tabaqali, zanglamaydigan po'lat (cho'tkalangan)
+        const w = 256, h = 512, c = cv(w, h), x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, w, 0); g.addColorStop(0, '#9fa4a8'); g.addColorStop(0.5, '#d5d9dc'); g.addColorStop(1, '#a3a8ac'); x.fillStyle = g; x.fillRect(0, 0, w, h);
+        for (let i = 0; i < h; i++) { x.fillStyle = 'rgba(255,255,255,' + (rnd() * 0.08) + ')'; x.fillRect(0, i, w, 1); }
+        x.fillStyle = '#4b4f53'; x.fillRect(w / 2 - 2, 0, 4, h); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(0, 0, w, 6); x.fillRect(0, h - 6, w, 6);
+        put('eshik', c);
+    }
+    { const c = cv(64, 64), x = c.getContext('2d'); x.fillStyle = '#3c4044'; x.fillRect(0, 0, 64, 64); noise(x, 64, 64, 14); put('metal', c); }
+    { const c = cv(64, 64), x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, 0, 64); g.addColorStop(0, 'rgba(170,205,225,0.34)'); g.addColorStop(1, 'rgba(140,180,205,0.24)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); put('oyna', c, true); }
+    { // gilam: to'q qizil, oltin naqsh
+        const w = 256, c = cv(w, w), x = c.getContext('2d'); x.fillStyle = '#6e1420'; x.fillRect(0, 0, w, w); noise(x, w, w, 22);
+        x.strokeStyle = 'rgba(214,170,80,0.75)'; x.lineWidth = 3; for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { const cx = i * 64 + 32, cy = j * 64 + 32; x.beginPath(); x.moveTo(cx, cy - 20); x.lineTo(cx + 20, cy); x.lineTo(cx, cy + 20); x.lineTo(cx - 20, cy); x.closePath(); x.stroke(); x.beginPath(); x.arc(cx, cy, 5, 0, Math.PI * 2); x.stroke(); }
+        put('gilam', c);
+    }
+    { // parket
+        const w = 256, c = cv(w, w), x = c.getContext('2d');
+        for (let r = 0; r < 8; r++) for (let q = 0; q < 2; q++) { const t = 120 + Math.floor(rnd() * 40); x.fillStyle = 'rgb(' + (t + 40) + ',' + (t - 2) + ',' + (t - 50) + ')'; x.fillRect(q * 128 + ((r % 2) * 64), r * 32, 128, 32); x.fillRect(q * 128 + ((r % 2) * 64) - 256, r * 32, 128, 32); }
+        noise(x, w, w, 18); x.fillStyle = 'rgba(40,24,10,0.6)'; for (let r = 0; r <= 8; r++) x.fillRect(0, r * 32 - 1, w, 1.5); for (let r = 0; r < 8; r++) for (let q = -1; q < 3; q++) x.fillRect(q * 128 + (r % 2) * 64, r * 32, 1.5, 32);
+        put('parket', c);
+    }
+    { const w = 128, c = cv(w, w), x = c.getContext('2d'); x.fillStyle = '#4a2c18'; x.fillRect(0, 0, w, w); for (let i = 0; i < w; i += 2) { x.fillStyle = 'rgba(' + (rnd() > 0.5 ? '255,220,180' : '0,0,0') + ',' + (rnd() * 0.12) + ')'; x.fillRect(0, i, w, 2); } put('yogoch', c); }
+    { const c = cv(64, 64), x = c.getContext('2d'); x.fillStyle = '#f4f2ec'; x.fillRect(0, 0, 64, 64); noise(x, 64, 64, 8); put('dasturxon', c); }
+    { const c = cv(64, 64), x = c.getContext('2d'); x.fillStyle = '#6b1d2a'; x.fillRect(0, 0, 64, 64); noise(x, 64, 64, 20); put('kreslo', c); }
+    for (const n of ['1', '6', '8']) { const c = cv(128, 64), x = c.getContext('2d'); x.fillStyle = '#101010'; x.fillRect(0, 0, 128, 64); txt(x, '▲ ' + n, 64, 34, 'bold 44px Arial, sans-serif', '#ffb43c'); put('b' + n, c); }
+    const sign = (name, w, h, bg, lines, frame) => { const c = cv(w, h), x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, w, h); if (frame) { x.strokeStyle = frame; x.lineWidth = Math.max(3, h * 0.04); x.strokeRect(x.lineWidth, x.lineWidth, w - 2 * x.lineWidth, h - 2 * x.lineWidth); } for (const l of lines) txt(x, l[0], w / 2, l[1] * h, l[2], l[3]); put(name, c); };
+    sign('y_kirish', 1024, 128, '#0f2c45', [['TOSHKENT TELEMINORASI', 0.54, 'bold 62px Arial, sans-serif', '#f3f6f8']], '#d9a441');
+    sign('y_lift', 640, 128, '#1a1c1f', [['LIFT  ·  97 m  ·  105 m', 0.53, 'bold 46px Arial, sans-serif', '#ffffff']]);
+    sign('y_koinot', 1024, 256, '#2a1407', [['KOINOT', 0.46, 'bold 150px Georgia, serif', '#e9bd5c'], ['restorani · 105 m', 0.82, '36px Georgia, serif', '#f2deb0']]);
+    sign('y_kafe', 512, 128, '#2a1407', [['KAFE', 0.52, 'bold 76px Georgia, serif', '#e9bd5c']]);
+    { // ma'lumot taxtasi (minora haqida haqiqiy faktlar)
+        const w = 512, h = 320, c = cv(w, h), x = c.getContext('2d'); x.fillStyle = '#0f2c45'; x.fillRect(0, 0, w, h); x.fillStyle = '#d9a441'; x.fillRect(0, 0, w, 8);
+        txt(x, 'TOSHKENT TELEMINORASI', w / 2, 44, 'bold 34px Arial, sans-serif', '#ffffff');
+        const L = ['Balandligi: 375 m', 'Kuzatuv maydoni: 97 m (6-qavat)', '«Koinot» restorani: 105 m (8-qavat)', 'Qurilgan: 1979–1985', '3 ta tezyurar lift — 4 m/s'];
+        L.forEach((s, i) => txt(x, s, 34, 100 + i * 44, '26px Arial, sans-serif', '#dfe7ee', 'left'));
+        put('y_deck', c);
+    }
+    { // bar javoni: shishalar
+        const w = 512, h = 256, c = cv(w, h), x = c.getContext('2d'); x.fillStyle = '#3a2412'; x.fillRect(0, 0, w, h);
+        for (let row = 0; row < 3; row++) { const y = 20 + row * 80; x.fillStyle = '#c9a36a'; x.fillRect(0, y + 64, w, 6); for (let i = 0; i < 22; i++) { const bx = 12 + i * 22 + rnd() * 4, bh = 38 + rnd() * 20, hue = Math.floor(rnd() * 360); x.fillStyle = 'hsl(' + hue + ',55%,' + (28 + rnd() * 25) + '%)'; x.fillRect(bx, y + 64 - bh, 13, bh); x.fillRect(bx + 4, y + 64 - bh - 10, 5, 10); x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillRect(bx + 2, y + 64 - bh + 4, 2, bh - 8); } }
+        put('bar', c);
+    }
+    { const c = cv(128, 128), x = c.getContext('2d'); x.fillStyle = '#9d9a94'; x.fillRect(0, 0, 128, 128); noise(x, 128, 128, 30); put('beton', c); }
+    { const c = cv(32, 32), x = c.getContext('2d'); const g = x.createRadialGradient(16, 16, 2, 16, 16, 16); g.addColorStop(0, '#fffaf0'); g.addColorStop(1, '#ffe2b0'); x.fillStyle = g; x.fillRect(0, 0, 32, 32); put('chiroq', c); }
+    { const c = cv(32, 32), x = c.getContext('2d'); x.fillStyle = '#16181a'; x.fillRect(0, 0, 32, 32); put('qora', c); }
     return out;
 }
+/* GTA SA: teleminora lifti — CLEO skripti (.cs) baytkodini to'g'ridan-to'g'ri yig'adi (Sanny Builder kerak emas).
+   Opkodlar va parametr tartibi sannybuilder/library (sa.json) bo'yicha tekshirilgan. CLEO 4 yoki 5 kerak (0AB0, 0ACA, 0ACD).
+   cfg: {floors:[{num, lab, name, m:[x,y,z] (pol), a:[x,y,z] (oyoq), head}], cx, cy, camR, entDeg, speed} — hammasi dunyo koordinatasida. */
+function tvCleo(cfg) {
+    const out = [], fix = [], lab = new Map();
+    const u8 = v => out.push(v & 255), u16 = v => { u8(v); u8(v >> 8); }, i32 = v => { u8(v); u8(v >> 8); u8(v >> 16); u8(v >> 24); };
+    const f32 = v => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, true); for (let i = 0; i < 4; i++) u8(b.getUint8(i)); };
+    const enc = s => Array.from(String(s), ch => { const c = ch.charCodeAt(0); return c >= 32 && c < 127 ? c : 63; });
+    const arg = a => {
+        if (typeof a === 'number') { if (Number.isInteger(a)) { if (a >= -128 && a <= 127) { u8(4); u8(a); } else if (a >= -32768 && a <= 32767) { u8(5); u16(a); } else { u8(1); i32(a); } } else throw new Error('butun son kutilgan'); return; }
+        if (a.f !== undefined) { u8(6); f32(a.f); return; }
+        if (a.l !== undefined) { u8(3); u16(a.l); return; }
+        if (a.g !== undefined) { u8(2); u16(a.g); return; }
+        if (a.s8 !== undefined) { u8(9); const b = enc(a.s8).slice(0, 7); for (let i = 0; i < 8; i++) u8(b[i] || 0); return; }
+        if (a.s !== undefined) { const b = enc(a.s); if (b.length > 127) throw new Error('matn juda uzun: ' + a.s); u8(14); u8(b.length); b.forEach(u8); return; }
+        if (a.L !== undefined) { u8(1); fix.push({ at: out.length, name: a.L }); i32(0); return; }
+        throw new Error('nomaʼlum parametr');
+    };
+    const op = (id, ...args) => { u16(id); args.forEach(arg); };
+    const L = n => lab.set(n, out.length), F = v => ({ f: v }), LV = n => ({ l: n }), S = s => ({ s }), J = n => ({ L: n });
+    const PCHAR = { g: 8 }, PACTOR = { g: 12 };
+    const fl = cfg.floors, n = fl.length, rad = a => a * Math.PI / 180;
+    const menu = i => '~y~LIFT~w~ - qavatni tanlang' + fl.slice().sort((a, b) => b.num - a.num).map(f => '~n~' + (f === fl[i] ? '~h~' : '~y~') + f.num + '~w~ - ' + f.name + ' ' + f.lab + ' m' + (f === fl[i] ? ' (siz)' : '')).join('');
+    /* --- asosiy sikl --- */
+    op(0x03A4, { s8: 'TVLIFT' });
+    op(0x0006, LV(10), -1);
+    L('MAIN');
+    op(0x0001, 0);
+    op(0x00D6, 0); op(0x0256, PCHAR); op(0x004D, J('MAIN'));
+    fl.forEach((f, i) => {
+        op(0x00D6, 0); op(0x00FF, PACTOR, F(f.m[0]), F(f.m[1]), F(f.m[2] + 1.0), F(1.0), F(1.0), F(1.6), 1); op(0x004D, J('NZ' + i));
+        op(0x00D6, 0); op(0x8039, LV(10), i); op(0x004D, J('CT' + i)); op(0x0002, J('SH' + i));
+        L('CT' + i); op(0x00D6, 0); op(0x0019, LV(32), 4500); op(0x004D, J('KY' + i));
+        L('SH' + i); op(0x0ACA, S(menu(i))); op(0x0006, LV(10), i); op(0x0006, LV(32), 0);
+        L('KY' + i);
+        fl.forEach((g, j) => { if (j === i) return; op(0x00D6, 0); op(0x0AB0, 0x30 + (g.num % 10)); op(0x004D, J('K' + i + '_' + j)); op(0x0002, J('R' + i + '_' + j)); L('K' + i + '_' + j); });
+        op(0x0002, J('MAIN'));
+        L('NZ' + i);
+    });
+    op(0x00D6, 0); op(0x8039, LV(10), -1); op(0x004D, J('MAIN'));
+    op(0x03E6); op(0x0006, LV(10), -1); op(0x0002, J('MAIN'));
+    /* --- har bir yo'nalish uchun lift --- */
+    const sp = cfg.speed || 4, R = cfg.camR || 46, e = cfg.entDeg || 0;
+    fl.forEach((f, i) => fl.forEach((g, j) => {
+        if (i === j) return;
+        const dz = Math.abs(g.m[2] - f.m[2]), T = Math.max(3000, Math.round(dz / sp * 1000)), a0 = rad(e + 26), a1 = rad(e - 26);
+        const c0 = [cfg.cx + Math.cos(a0) * R, cfg.cy + Math.sin(a0) * R, f.m[2] + 4], c1 = [cfg.cx + Math.cos(a1) * R, cfg.cy + Math.sin(a1) * R, g.m[2] + 4];
+        L('R' + i + '_' + j);
+        op(0x03E6); op(0x0006, LV(10), -1);
+        op(0x01B4, PCHAR, 0); op(0x02A3, 1); op(0x0581, 0);
+        op(0x00A1, PACTOR, F(g.a[0]), F(g.a[1]), F(g.a[2])); op(0x0173, PACTOR, F(g.head)); op(0x04E4, F(g.a[0]), F(g.a[1]));
+        op(0x015F, F(c0[0]), F(c0[1]), F(c0[2]), F(0), F(0), F(0)); op(0x0160, F(cfg.cx), F(cfg.cy), F(f.m[2] + 1.5), 2);
+        op(0x0936, F(c0[0]), F(c0[1]), F(c0[2]), F(c1[0]), F(c1[1]), F(c1[2]), T, 0);
+        op(0x0920, F(cfg.cx), F(cfg.cy), F(f.m[2] + 1.5), F(cfg.cx), F(cfg.cy), F(g.m[2] + 1.5), T, 0);
+        op(0x0930, 1); op(0x092F, 1);
+        op(0x0ACA, S('~y~Enter~w~ - o\'tkazib yuborish'));
+        const N = Math.ceil(T / 1000);
+        for (let s = 0; s < N; s++) {
+            const h = Math.round(f.lab + (g.lab - f.lab) * Math.min(1, s * 1000 / T));
+            op(0x0ACD, S('~y~LIFT~w~ ' + (g.num > f.num ? 'yuqoriga' : 'pastga') + ' > ' + g.num + '-qavat: ' + g.name + '~n~Balandlik ' + h + ' m, tezlik ' + sp + ' m/s'), 1150);
+            const w = 'W' + i + '_' + j + '_' + s, ns = 'N' + i + '_' + j + '_' + s;
+            op(0x0006, LV(5), 0);
+            L(w); op(0x0001, 100);
+            op(0x00D6, 0); op(0x0AB0, 13); op(0x004D, J(ns)); op(0x0002, J('E' + i + '_' + j));
+            L(ns); op(0x000A, LV(5), 1);
+            op(0x00D6, 0); op(0x0019, LV(5), 9); op(0x004D, J(w));
+        }
+        op(0x0ACD, S('~y~LIFT~w~ ' + g.num + '-qavat: ' + g.name + ' (' + g.lab + ' m)'), 2500);
+        L('E' + i + '_' + j);
+        op(0x0930, 0); op(0x092F, 0); op(0x02EB); op(0x03E6);
+        op(0x02A3, 0); op(0x0581, 1); op(0x01B4, PCHAR, 1);
+        op(0x0001, 1500); op(0x0002, J('MAIN'));
+    }));
+    for (const x of fix) { if (!lab.has(x.name)) throw new Error('belgi yo‘q: ' + x.name); const v = -lab.get(x.name); out[x.at] = v & 255; out[x.at + 1] = (v >> 8) & 255; out[x.at + 2] = (v >> 16) & 255; out[x.at + 3] = (v >>> 24) & 255; }
+    return Uint8Array.from(out);
+}
+/* GTA 5 lift: ScriptHookV ASI (C, CRT siz; manba IT SHAKH) — paketga itsh_minora.txt bilan birga qo'shiladi */
+const TV_ASI_B64 = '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AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcAAADAAAACCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
+const tvInnerOn = (id, c) => id === 'tvtower' && c.inner !== false;
+/* lift nuqtalari dunyo koordinatasida: (bx, by, bz) — minora joyi, rot — burilish (gradus, soat strelkasiga teskari), footOff — oyoq/markaz balandligi */
+function tvWorld(tv, bx, by, bz, rot, footOff) {
+    const r = (rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r), W = p => [bx + p[0] * c - p[1] * sn, by + p[0] * sn + p[1] * c, bz + p[2]], nd = v => ((v % 360) + 360) % 360;
+    const floors = tv.lifts.map(l => ({ num: l.num, lab: l.lab, name: l.name, m: W(l.marker), a: W([l.arrive[0], l.arrive[1], l.z + footOff]), head: nd(l.headLocal + (rot || 0)) }));
+    const ctr = W([tv.ax, tv.ay, tv.G]);
+    return { floors, cx: ctr[0], cy: ctr[1], gz: ctr[2], camR: Math.round((tv.Rw + 30) * 10) / 10, entDeg: nd(TVI.ENT + (rot || 0)), speed: 4 };
+}
+function tvAsiCfg(w) {
+    const f3 = v => (Math.round(v * 1000) / 1000).toFixed(3);
+    return ['# IT SHAKH - Toshkent teleminorasi lifti (GTA 5, ScriptHookV). uy-yasash sahifasi yaratdi: ' + new Date().toISOString().slice(0, 16).replace('T', ' '),
+        '# Bu fayl itsh_minora.asi bilan BIR PAPKADA (GTA5.exe yonida) turishi kerak. Minora joyini o\'zgartirsangiz - paketni qayta yuklab oling.',
+        'yoqilgan 1', '# lift tezligi, m/s (haqiqiy minorada 4 m/s: 97 m ga ~25 soniya)', 'tezlik ' + w.speed,
+        'markaz ' + [w.cx, w.cy, w.gz].map(f3).join(' '), 'kamera ' + w.camR, 'eshik ' + f3(w.entDeg),
+        '# qavat <raqam> <balandlik m> <marker x y z> <chiqish x y z> <yo\'nalish> <nomi>']
+        .concat(w.floors.map(f => ['qavat', f.num, f.lab].concat(f.m.map(f3), f.a.map(f3), [f3(f.head), f.name]).join(' '))).join('\r\n') + '\r\n';
+}
+const TV_IN_README = '\r\nICHKI QISM (haqiqiy minoradagidek): pastda kirish - soyabon va 3 ta lift eshigi; 6-qavat (97 m) - kuzatuv maydoni: aylana panorama oynalar, tutqich, skameykalar, durbinlar, kafe, ma\'lumot taxtalari; 8-qavat (105 m) - «Koinot» restorani: deraza yonida 30 ta stol, bar. Har qavatda lift eshigi oldida oltin marker.\r\n';
 /* --- mod ALOHIDA (uysiz): o'z koordinatasi bilan GTA SA / GTA 5 paketi --- */
 function modSolo(id) {
     const E = S.P.exp; g5Defaults(E); const all = E.modSolo = E.modSolo || {}; let c = all[id];
@@ -6747,7 +6963,9 @@ function modSoloUI(card, def, m) {
     w.appendChild(el('b', '', '📍 Faqat ' + esc(def.name) + ' — alohida joylashtirish'));
     w.appendChild(el('div', 'note', 'Uysiz, o‘zining koordinatasiga qo‘yiladi (uy qayerda turishiga bog‘liq emas). X, Y, Z ni o‘yinda trainer ko‘rsatadi; Z — yer balandligi (minora pastki qismi shu balandlikda turadi).'));
     modScaleCtl(w, m, () => c.k, k => { c.k = k; commit(); S.dirty = true; });
-    if (MOD_GLOW[def.id]) { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.glow !== false; ci.addEventListener('change', () => { c.glow = ci.checked; commit(); if (typeof updateMods === 'function') updateMods(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🌙 Kechasi real chiroqlari bilan yonib tursin (GTA 5 va GTA SA)')); w.appendChild(lb); }
+    if (MOD_GLOW[def.id]) { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.glow === true; ci.addEventListener('change', () => { c.glow = ci.checked; commit(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🌙 Kechasi oltin rangda yonib tursin (GTA 5 va GTA SA)')); w.appendChild(lb); }
+    if (def.id === 'tvtower') { const lb = el('label', 'chk'), ci = el('input'); ci.type = 'checkbox'; ci.checked = c.inner !== false; ci.addEventListener('change', () => { c.inner = ci.checked; commit(); S.dirty = true; }); lb.appendChild(ci); lb.appendChild(document.createTextNode(' 🛗 Ichki qism va liftlar: 97 m kuzatuv maydoni (6-qavat), 105 m «Koinot» restorani (8-qavat)')); w.appendChild(lb);
+        w.appendChild(el('div', 'note', 'Lift ishlashi uchun: GTA 5 — ScriptHookV (paketdagi itsh_minora.asi + itsh_minora.txt), GTA SA — CLEO 4/5 (paketdagi CLEO/tv_lift.cs). O‘yinda pastdagi kirish eshigi oldidagi oltin markerga kiring.')); }
     w.appendChild(el('div', 'solohd', 'GTA 5'));
     const g = rowOf(w, 'three'); soloNum(g, 'X', c, 'gx', 1); soloNum(g, 'Y', c, 'gy', 1); soloNum(g, 'Z (yer)', c, 'gz', 0.1);
     const g2 = rowOf(w, 'one'); soloNum(g2, 'Burilish (°)', c, 'grot', 5);
@@ -6757,8 +6975,8 @@ function modSoloUI(card, def, m) {
     const s1 = rowOf(w, 'three'); soloNum(s1, 'X', c, 'sx', 1); soloNum(s1, 'Y', c, 'sy', 1); soloNum(s1, 'Z (yer)', c, 'sz', 0.1);
     const s2 = rowOf(w); soloNum(s2, 'Burilish (°)', c, 'srot', 5); soloNum(s2, 'ID (bo‘sh ID)', c, 'sid', 1);
     { const a0 = el('div', 'acts'); w.appendChild(a0); const mb = btn(a0, '📍 GTA SA xaritasidan joy tanlash — faqat ' + nm, () => openMap('3d', 'sa', { id: def.id, name: def.name, obj: c })); mb.style.flex = '1 1 100%'; }
-    const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat ' + nm + ' (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)), glow: c.glow !== false && !!MOD_GLOW[def.id] }), 'pri'); bs.style.flex = '1 1 100%';
-    w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi; kechki yoritish yoqilgan bo‘lsa — yana bitta ID).'));
+    const a2 = el('div', 'acts'); w.appendChild(a2); const bs = btn(a2, 'GTA SA paketi — faqat ' + nm + ' (.ZIP)', () => exportModPack(def.id, c.k, { x: +c.sx || 0, y: +c.sy || 0, z: +c.sz || 0, rot: +c.srot || 0, id: Math.max(1, Math.min(19999, Math.round(+c.sid) || 18681)), glow: c.glow === true && !!MOD_GLOW[def.id], inner: tvInnerOn(def.id, c) }), 'pri'); bs.style.flex = '1 1 100%';
+    w.appendChild(el('div', 'note', 'ID — uy paketidagi ID lar bilan bir xil bo‘lmasin (minora bir nechta qismdan iborat bo‘lsa, shu ID dan ketma-ket olinadi; kechki yoritish yoqilgan bo‘lsa — yana bitta ID; ichki qism — yana 2 ta ID).'));
 }
 async function exportModSoloG5(id, bt) {
     if (bt && bt.disabled) return;
@@ -6772,18 +6990,27 @@ async function exportModSoloG5(id, bt) {
             for (let i = 0; i < nV; i++) { pos[i * 3] = me.pos[i * 3] * k; pos[i * 3 + 1] = me.pos[i * 3 + 1] * k; pos[i * 3 + 2] = me.pos[i * 3 + 2] * k + oz; }
             meshes.push({ name: me.name, pos, nrm: me.nrm ? Float32Array.from(me.nrm) : null, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm) }); col.push({ pos, idx: me.idx });
         }
-        if (c.glow !== false && MOD_GLOW[id]) { // 🌙 kechasi: oltin qobiq + lampochkalar (emissivenight_geomnightonly — kunduzi ko'rinmaydi)
+        if (c.glow === true && MOD_GLOW[id]) { // 🌙 kechasi: oltin qobiq + lampochkalar (emissivenight_geomnightonly — kunduzi ko'rinmaydi)
             for (const gm of g5GlowParts(m, id, k, oz, mats, tex)) meshes.push(gm);
+        }
+        const tvIn = tvInnerOn(id, c) ? tvInterior(m, k, oz) : null, tvOk = !!(tvIn && tvIn.ok); // 🛗 ichki qism: liftlar, kuzatuv maydoni, restoran
+        if (tvOk) {
+            const base = mats.length; for (const [kk, t] of tviTextures()) tex.set(kk, t);
+            for (const mt of tvIn.mats) mats.push(mt.name === 'tvi_chiroq' ? Object.assign({}, mt, { g5preset: 'nightglow', g5em: 16 }) : Object.assign({}, mt));
+            for (const me of [tvIn.body, tvIn.glass]) if (me) meshes.push({ name: me.name, pos: me.pos, nrm: me.nrm, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm, v => v + base) });
+            col.push(tvIn.colBody, tvIn.colGlass);
         }
         const model = { name: def.file, meshes, mats, tex }, tsh = {}, d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
         const R = await g5Api().buildHouseDlc({ name: def.file, model, colModel: { meshes: col }, texOf: g5TexOf(model, E.g5tx, tsh), doors: [], x: +c.gx || 0, y: +c.gy || 0, z: +c.gz || 0, heading: +c.grot || 0, lodDist: Math.max(3000, modDraw(def, k) * 2),
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const rd = g5Readme(R, { g5x: +c.gx || 0, g5y: +c.gy || 0, g5z: +c.gz || 0, g5rot: +c.grot || 0, g5gar: 'in' }, 0).split('\r\n').filter(l => !/eshik|Eshik|garaj|Garaj/.test(l))
             .join('\r\n').replace('GTA 5 — uy addon xaritasi (IT SHAKH, uy-yasash)', 'GTA 5 — ' + def.name + ' (alohida addon, uysiz) — IT SHAKH').replace('uy osilib qolsa', 'minora osilib qolsa')
-            + (c.glow !== false && MOD_GLOW[id] ? '\r\nKECHKI YORITISH: kechasi minora real ko‘p rangli chiroqlar bilan yonadi (oltin panjara toji, sovuq oq ichki oynalar, oq shaxta LEDlari, tillarang shpil, uchidagi qizil mayoq — ' + MOD_GLOW[id].g5.length + ' ta chiroq, shader: emissivenight_geomnightonly — kunduzi ko‘rinmaydi).\r\n' : '');
+            + (tvOk ? TV_IN_README + 'LIFT (GTA 5): ScriptHookV kerak (ASI Loader bilan, odatda u bor). ScriptHookV_lift papkasidagi itsh_minora.asi va itsh_minora.txt ni GTA V papkasiga (GTA5.exe yoniga) nusxalang. O\'yinda pastdagi kirish eshigi oldidagi oltin markerga kiring: Yuqori/Pastki strelka - qavat tanlash, E - liftga chiqish. Lift haqiqiy tezlikda (4 m/s) yuradi, ko\'tarilayotganda E - o\'tkazib yuborish. Xarita belgisi: "Teleminora lifti". Ish jurnali: itsh_minora.log (GTA V papkasida).\r\n' : tvIn && !tvIn.ok ? '\r\nICHKI QISM QO\'SHILMADI: ' + tvIn.why + '.\r\n' : '')
+            + (c.glow === true && MOD_GLOW[id] ? '\r\nKECHKI YORITISH (haqiqiy minoraga o‘xshatib): qorinlar va ingichka uchi to‘q oltin rangda, antenna balkonlari oltin, oyoqlari iliq oq projektor nurida, qorinlar orasidagi tana qorong‘i va ' + TV_GLOW.bulbs().length + ' ta oq chiroq. Shader: emissivenight_geomnightonly — kunduzi ko‘rinmaydi.\r\n' : '');
         const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(rd) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(q => ({ name: 'alohida/' + R.name + '.' + q, data: R.files[q] })));
+        if (tvOk) files.push({ name: 'ScriptHookV_lift/itsh_minora.asi', data: b64u8(TV_ASI_B64) }, { name: 'ScriptHookV_lift/itsh_minora.txt', data: TE.encode(tvAsiCfg(tvWorld(tvIn, +c.gx || 0, +c.gy || 0, +c.gz || 0, +c.grot || 0, 1.0))) });
         const z = zipStore(files); dlFile(z, R.name + '_gta5.zip');
-        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' alohida — ' + R.info.tris + ' uchburchak, balandligi ' + (m.size[2] * k).toFixed(0) + ' m.' + (c.glow !== false && MOD_GLOW[id] ? ' 🌙 Kechasi oltin rangda yonadi.' : '') + ' Joy ' + c.gx + ', ' + c.gy + ', ' + c.gz + '. dlclist.xml: ' + R.xml.dlclist);
+        toast('GTA 5 paketi saqlandi (' + (z.size / 1048576).toFixed(2) + ' MB): ' + def.name + ' alohida — ' + R.info.tris + ' uchburchak, balandligi ' + (m.size[2] * k).toFixed(0) + ' m.' + (tvOk ? ' 🛗 Ichki qism + lift (3 qavat).' : tvIn ? ' ⚠ Ichki qism qo‘shilmadi: ' + tvIn.why + '.' : '') + (c.glow === true && MOD_GLOW[id] ? ' 🌙 Kechasi oltin rangda yonadi.' : '') + ' Joy ' + c.gx + ', ' + c.gy + ', ' + c.gz + '. dlclist.xml: ' + R.xml.dlclist);
     } catch (e) { console.error(e); toast('GTA 5 eksportida xato: ' + e.message, true); }
     finally { if (bt) bt.disabled = false; }
 }
@@ -7190,7 +7417,7 @@ async function exportPack() {
         if (keys.length) { const t = buildTxd({ tex: texAll }, keys, { fmt: 'dxt', pot: true, maxSize: E.txMax }); imgFiles.push({ name: name + '.txd', data: t.bytes }); txdKB = t.bytes.length / 1024; txdInfo = 'TXD ' + (txdKB / 1024).toFixed(2) + ' MB (DXT, tekstura ≤ ' + E.txMax + ' px).'; }
         const flags = E.glassFlag && model.mats.some(m => m.tex === 'hb_glass' || m.color[3] < 255 || (getTex(m.tex) && getTex(m.tex).alpha)) ? 4 : 0;
         const po = { name, txd: name, id: E.id, x: E.x, y: E.y, rot: E.rot || 0, z: E.z, draw: Math.max(20, E.draw | 0), flags, interior: 0, parts: parts.map((q, k) => ({ name: q.name, id: ids[k], dx: q.dx || 0, dy: q.dy || 0, dz: q.dz || 0 })) };
-        let ide = exportIde(po); if (dls.length) ide = ide.replace(/end\r\n$/, dls.map(d => [d.model, d.name, name, po.draw, 0].join(', ')).join('\r\n') + '\r\nend\r\n'); if (MP) ide = ide.replace(/end\r\n$/, MP.ide.join('\r\n') + '\r\nend\r\n'); if (MP && MP.tobj && MP.tobj.length) ide += 'tobj\r\n' + MP.tobj.join('\r\n') + '\r\nend\r\n'; let ipl = exportIpl(po); if (MP) ipl = ipl.replace(/end\r\n$/, MP.ipl.join('\r\n') + '\r\nend\r\n');
+        let ide = exportIde(po); if (dls.length) ide = ide.replace(/end\r\n$/, dls.map(d => [d.model, d.name, name, po.draw, 0].join(', ')).join('\r\n') + '\r\nend\r\n'); if (MP) ide = ide.replace(/end\r\n$/, MP.ide.join('\r\n') + '\r\nend\r\n'); let ipl = exportIpl(po); if (MP) ipl = ipl.replace(/end\r\n$/, MP.ipl.join('\r\n') + '\r\nend\r\n');
         const files = [{ name: name + '.img', data: buildImg(imgFiles) }, { name: name + '.col', data: colAll }, { name: name + '.ide', data: TE.encode(ide) }, { name: name + '.ipl', data: TE.encode(ipl) },
             { name: 'README.txt', data: TE.encode(mapReadme(Object.assign({ colInfo: Array.from(new Set(colParts.map(c => c.info))).join('; '), txdInfo }, po)) + (dls.length ? doorReadme(name, dls) : '') + (MP ? '\r\nMODLAR (paket ichida, IMG/IDE/IPL/COL ga qo‘shilgan):\r\n  ' + MP.info.join('\r\n  ') + '\r\n' : '')) }];
         if (dls.length) { files.push({ name: name + '_eshik.lua', data: TE.encode(genDoorLua(name, dls)) }, { name: name + '_eshik.inc', data: TE.encode(genDoorPawn(name, dls)) }); }
@@ -7298,7 +7525,7 @@ function prepGeoms(meshes, matCount) {
                     const v = used[i], o = i * VSTRIDE, P = [me.pos[v * 3], me.pos[v * 3 + 1], me.pos[v * 3 + 2]];
                     let nx = me.nrm ? me.nrm[v * 3] : 0, ny = me.nrm ? me.nrm[v * 3 + 1] : 0, nz = me.nrm ? me.nrm[v * 3 + 2] : 1; const nl = Math.hypot(nx, ny, nz);
                     if (!(nl > 1e-8) || !isFinite(nl)) { nx = 0; ny = 0; nz = 1; } else { nx /= nl; ny /= nl; nz /= nl; }
-                    W.v3(d, o, P); W.v3(d, o + 12, [nx, ny, nz]); W.u32(d, o + 24, 0xFFFFFFFF);
+                    W.v3(d, o, P); W.v3(d, o + 12, [nx, ny, nz]); W.u32(d, o + 24, me.g5vc ? ((me.g5vc[v * 4] | (me.g5vc[v * 4 + 1] << 8) | (me.g5vc[v * 4 + 2] << 16) | (me.g5vc[v * 4 + 3] << 24)) >>> 0) : 0xFFFFFFFF);
                     const u = me.uv ? me.uv[v * 2] : 0, vv = me.uv ? me.uv[v * 2 + 1] : 0; W.f(d, o + 28, isFinite(u) ? u : 0); W.f(d, o + 32, isFinite(vv) ? 1 - vv : 0);
                     for (let a = 0; a < 3; a++) { const q = F(P[a]); if (q < gmn[a]) gmn[a] = q; if (q > gmx[a]) gmx[a] = q; }
                 }
@@ -7994,7 +8221,7 @@ function g5Merge(X) {
             }
             const tm = Uint32Array.from(me.tm, v => v + base); meshes.push({ name: me.name, pos, nrm, uv: me.uv, idx: me.idx, tm }); col.push({ pos, idx: me.idx });
         }
-        if (MOD_GLOW[it.id] && modSolo(it.id).glow !== false) { // 🌙 uy paketidagi minora ham kechasi oltin rangda yonadi (kolliziyaga qo'shilmaydi)
+        if (MOD_GLOW[it.id] && modSolo(it.id).glow === true) { // 🌙 uy paketidagi minora ham kechasi oltin rangda yonadi (kolliziyaga qo'shilmaydi)
             for (const gm of g5GlowParts(m, it.id, k, 0, mats, tex)) {
                 const nV = gm.pos.length / 3, pos = new Float32Array(nV * 3), nrm = new Float32Array(nV * 3);
                 for (let i = 0; i < nV; i++) { const x = gm.pos[i * 3], y = gm.pos[i * 3 + 1]; pos[i * 3] = x * ca - y * sa + ox; pos[i * 3 + 1] = x * sa + y * ca + oy; pos[i * 3 + 2] = gm.pos[i * 3 + 2] + oz; const nx = gm.nrm[i * 3], ny = gm.nrm[i * 3 + 1]; nrm[i * 3] = nx * ca - ny * sa; nrm[i * 3 + 1] = nx * sa + ny * ca; nrm[i * 3 + 2] = gm.nrm[i * 3 + 2]; }
@@ -8416,7 +8643,7 @@ function applyEnv() {
     }
     if (V3.ground) { V3.ground.material.color.setHex(GRD[E.ground] || GRD.default); V3.ground.visible = E.groundOn !== false; }
     const gh = sc.children.find(o => o.isGridHelper); if (gh) gh.visible = !!E.grid; V3.cam.fov = E.fov; V3.cam.updateProjectionMatrix();
-    V3.ctrl.autoRotate = !!E.rot; V3.ctrl.autoRotateSpeed = E.rotSpeed; if (typeof modInst === 'function' && modInst().length && typeof updateMods === 'function') updateMods(); V3.need = true;
+    V3.ctrl.autoRotate = !!E.rot; V3.ctrl.autoRotateSpeed = E.rotSpeed; V3.need = true;
 }
 function camPreset(k) {
     if (!V3.r) return; const m = S.model; if (!m) return; const bb = m.bb, c = [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, (bb.min[2] + bb.max[2]) / 2], L = Math.max(m.L, 4), d = Math.max(L * 1.7, 10), tx = c[0], ty = c[2], tz = -c[1];
