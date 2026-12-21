@@ -6336,6 +6336,1125 @@ function initG5MapOverlay() {
 
 
 
+/* ===== MODEL IMPORT (ZIP/OBJ/BLEND/GLB -> GTA 5 + GTA SA) ===== */
+/* ===== MI: model import — OBJ (oqimli, katta fotoskan fayllar uchun) ===== */
+/* Butun faylni matnga aylantirmaydi: baytlarni bo'lak-bo'lak o'qiydi, sonlarni to'g'ridan-to'g'ri baytdan o'qiydi,
+   hammasi typed array larda (300 MB OBJ, 2.4 mln uchburchak — bir necha soniya). */
+class MiF32 { constructor(n) { this.a = new Float32Array(n || 4096); this.n = 0; } need(k) { if (this.n + k > this.a.length) { let c = this.a.length * 2; while (c < this.n + k) c *= 2; const b = new Float32Array(c); b.set(this.a.subarray(0, this.n)); this.a = b; } } out() { return this.a.slice(0, this.n); } }
+class MiI32 { constructor(n) { this.a = new Int32Array(n || 4096); this.n = 0; } need(k) { if (this.n + k > this.a.length) { let c = this.a.length * 2; while (c < this.n + k) c *= 2; const b = new Int32Array(c); b.set(this.a.subarray(0, this.n)); this.a = b; } } out() { return this.a.slice(0, this.n); } }
+class MiU8 { constructor(n) { this.a = new Uint8Array(n || 4096); this.n = 0; } need(k) { if (this.n + k > this.a.length) { let c = this.a.length * 2; while (c < this.n + k) c *= 2; const b = new Uint8Array(c); b.set(this.a.subarray(0, this.n)); this.a = b; } } }
+/* (v, vt, material) uchligi -> yagona vertex: ochiq manzilli xesh jadval (Map 16 mln dan oshganda ishlamaydi) */
+class MiVKey {
+    constructor() { this.cap = 1 << 16; this.tab = new Int32Array(this.cap); this.k0 = new MiI32(); this.k1 = new MiI32(); this.k2 = new MiI32(); this.n = 0; }
+    h(a, b, c) { return (Math.imul(a + 1, 0x9E3779B1) ^ Math.imul(b + 2, 0x85EBCA77) ^ Math.imul(c + 3, 0xC2B2AE3D)) >>> 0; }
+    grow() {
+        const cap = this.cap * 2, t = new Int32Array(cap), m = cap - 1, K0 = this.k0.a, K1 = this.k1.a, K2 = this.k2.a;
+        for (let i = 0; i < this.n; i++) { let s = this.h(K0[i], K1[i], K2[i]) & m; while (t[s]) s = (s + 1) & m; t[s] = i + 1; }
+        this.cap = cap; this.tab = t;
+    }
+    get(a, b, c) {
+        if (this.n * 2 >= this.cap) this.grow();
+        const m = this.cap - 1, t = this.tab, K0 = this.k0.a, K1 = this.k1.a, K2 = this.k2.a; let s = this.h(a, b, c) & m;
+        for (;;) { const e = t[s]; if (!e) break; const i = e - 1; if (K0[i] === a && K1[i] === b && K2[i] === c) return i; s = (s + 1) & m; }
+        const i = this.n++; this.k0.need(1); this.k1.need(1); this.k2.need(1); this.k0.a[i] = a; this.k1.a[i] = b; this.k2.a[i] = c; this.k0.n = this.k1.n = this.k2.n = this.n; t[s] = i + 1; return i;
+    }
+}
+function miParseMtl(text) {
+    const m = {}; let cur = null;
+    for (const raw of String(text).split(/\r?\n/)) {
+        const l = raw.trim(); if (!l || l[0] === '#') continue; const p = l.split(/\s+/), c = p[0].toLowerCase();
+        if (c === 'newmtl') { const nm = l.slice(6).trim(); cur = m[nm] = { name: nm, color: [255, 255, 255, 255], tex: null, alphaTex: null, kdSet: false }; }
+        else if (!cur) continue;
+        else if (c === 'kd' && p.length >= 4) { cur.color = [+p[1], +p[2], +p[3]].map(v => Math.round(Math.max(0, Math.min(1, +v || 0)) * 255)).concat([cur.color[3]]); cur.kdSet = true; }
+        else if (c === 'd' && p.length >= 2) cur.color[3] = Math.round(Math.max(0, Math.min(1, +p[1])) * 255);
+        else if (c === 'tr' && p.length >= 2) { const v = +p[1]; if (v > 0 && v < 1) cur.color[3] = Math.round((1 - v) * 255); } // ba'zi eksportchilar Tr=1 ni "shaffof emas" deb yozadi
+        else if (c === 'map_kd') cur.tex = miMapName(l.slice(6));
+        else if (c === 'map_d') cur.alphaTex = miMapName(l.slice(5));
+    }
+    return m;
+}
+/* "map_Kd -s 1 1 1 papka/rasm nomi.jpg" -> "papka/rasm nomi.jpg" (variantlarni tashlab) */
+function miMapName(s) {
+    const p = String(s).trim().split(/\s+/); let i = 0; const ARGS = { '-blendu': 1, '-blendv': 1, '-bm': 1, '-boost': 1, '-cc': 1, '-clamp': 1, '-imfchan': 1, '-mm': 2, '-o': 3, '-s': 3, '-t': 3, '-texres': 1, '-type': 1 };
+    while (i < p.length && p[i][0] === '-' && ARGS[p[i].toLowerCase()] != null) { const n = ARGS[p[i].toLowerCase()]; i++; let k = 0; while (k < n && i < p.length && /^[-+]?[\d.]/.test(p[i])) { i++; k++; } }
+    return p.slice(i).join(' ').replace(/\\/g, '/');
+}
+/* OBJ ni oqim (ReadableStream<Uint8Array>) dan o'qish. onProg(o'qilgan bayt) */
+async function miParseObjStream(stream, total, onProg) {
+    const V = new MiF32(1 << 18), VC = new MiU8(16), T = new MiF32(1 << 18), IDX = new MiI32(1 << 20), K = new MiVKey(), mats = [], matIx = new Map(), mtllibs = [];
+    let curMat = -1, hasVC = false, nLines = 0;
+    const matOf = nm => { let i = matIx.get(nm); if (i === undefined) { i = mats.length; mats.push(nm); matIx.set(nm, i); } return i; };
+    const fv = new Int32Array(64), ft = new Int32Array(64); let P = 0, U = null;
+    const sp = () => { while (P < U.length && (U[P] === 32 || U[P] === 9)) P++; };
+    const num = () => { // o'nlik son (e-ko'rsatkich bilan)
+        sp(); let s = 1, v = 0, c = U[P]; if (c === 45) { s = -1; P++; } else if (c === 43) P++;
+        let any = false; while (P < U.length) { c = U[P]; if (c >= 48 && c <= 57) { v = v * 10 + (c - 48); P++; any = true; } else break; }
+        if (U[P] === 46) { P++; let f = 0.1; while (P < U.length) { c = U[P]; if (c >= 48 && c <= 57) { v += (c - 48) * f; f *= 0.1; P++; any = true; } else break; } }
+        if (U[P] === 101 || U[P] === 69) { P++; let es = 1, e = 0; if (U[P] === 45) { es = -1; P++; } else if (U[P] === 43) P++; while (P < U.length) { c = U[P]; if (c >= 48 && c <= 57) { e = e * 10 + (c - 48); P++; } else break; } v *= Math.pow(10, es * e); }
+        return any ? s * v : NaN;
+    };
+    const int = () => { let s = 1, v = 0, c = U[P]; if (c === 45) { s = -1; P++; } let any = false; while (P < U.length) { c = U[P]; if (c >= 48 && c <= 57) { v = v * 10 + (c - 48); P++; any = true; } else break; } return any ? s * v : 0; };
+    const eol = () => { while (P < U.length && U[P] !== 10) P++; };
+    const word = () => { sp(); const a = P; while (P < U.length && U[P] !== 10 && U[P] !== 13) P++; let b = P; while (b > a && (U[b - 1] === 32 || U[b - 1] === 9)) b--; let s = ''; for (let i = a; i < b; i++) s += String.fromCharCode(U[i]); try { return decodeURIComponent(escape(s)); } catch (e) { return s; } };
+    const line = () => {
+        const c0 = U[P];
+        if (c0 === 118) { // v
+            const c1 = U[P + 1];
+            if (c1 === 32 || c1 === 9) { P += 1; V.need(3); const x = num(), y = num(), z = num(); V.a[V.n++] = x; V.a[V.n++] = y; V.a[V.n++] = z; sp(); if (P < U.length && U[P] !== 10 && U[P] !== 13 && U[P] !== 35) { const r = num(), g = num(), b = num(); if (isFinite(r) && isFinite(b)) { if (!hasVC) { hasVC = true; VC.need(V.n / 3 * 4); VC.a.fill(255, 0, (V.n / 3 - 1) * 4); VC.n = (V.n / 3 - 1) * 4; } const sc = (r > 1 || g > 1 || b > 1) ? 1 : 255; VC.need(4); VC.a[VC.n++] = Math.max(0, Math.min(255, Math.round(r * sc))); VC.a[VC.n++] = Math.max(0, Math.min(255, Math.round(g * sc))); VC.a[VC.n++] = Math.max(0, Math.min(255, Math.round(b * sc))); VC.a[VC.n++] = 255; } } else if (hasVC) { VC.need(4); VC.a[VC.n++] = 255; VC.a[VC.n++] = 255; VC.a[VC.n++] = 255; VC.a[VC.n++] = 255; } }
+            else if (c1 === 116) { P += 2; T.need(2); const u = num(), v = num(); T.a[T.n++] = isFinite(u) ? u : 0; T.a[T.n++] = isFinite(v) ? v : 0; }
+        } else if (c0 === 102 && (U[P + 1] === 32 || U[P + 1] === 9)) { // f
+            P += 1; let n = 0; const nv = V.n / 3, nt = T.n / 2;
+            for (;;) {
+                sp(); if (P >= U.length || U[P] === 10 || U[P] === 13 || U[P] === 35) break;
+                let vi = int(), ti = 0; if (U[P] === 47) { P++; if (U[P] !== 47) ti = int(); if (U[P] === 47) { P++; int(); } }
+                while (P < U.length && U[P] !== 32 && U[P] !== 9 && U[P] !== 10 && U[P] !== 13) P++;
+                vi = vi < 0 ? nv + vi : vi - 1; ti = ti === 0 ? -1 : (ti < 0 ? nt + ti : ti - 1);
+                if (vi < 0 || vi >= nv) continue; if (ti >= nt) ti = -1; if (n < 64) { fv[n] = vi; ft[n] = ti; n++; }
+            }
+            if (n >= 3) {
+                if (curMat < 0) curMat = matOf('default');
+                const a = K.get(fv[0], ft[0], curMat); IDX.need((n - 2) * 3);
+                let b = K.get(fv[1], ft[1], curMat);
+                for (let i = 2; i < n; i++) { const c = K.get(fv[i], ft[i], curMat); IDX.a[IDX.n++] = a; IDX.a[IDX.n++] = b; IDX.a[IDX.n++] = c; b = c; }
+            }
+        } else if (c0 === 117 && U[P + 1] === 115 && U[P + 2] === 101 && U[P + 3] === 109 && U[P + 4] === 116 && U[P + 5] === 108) { P += 6; curMat = matOf(word()); } // usemtl
+        else if (c0 === 109 && U[P + 1] === 116 && U[P + 2] === 108 && U[P + 3] === 108 && U[P + 4] === 105 && U[P + 5] === 98) { P += 6; mtllibs.push(word()); } // mtllib
+        eol(); P++; nLines++;
+    };
+    const rd = stream.getReader(); let rest = null, done = 0, lastProg = 0;
+    for (;;) {
+        const r = await rd.read(); if (r.done) break; let buf = r.value; done += buf.length;
+        if (rest && rest.length) { const b = new Uint8Array(rest.length + buf.length); b.set(rest); b.set(buf, rest.length); buf = b; }
+        let end = buf.lastIndexOf(10); if (end < 0) { rest = buf; continue; }
+        U = buf.subarray(0, end + 1); P = 0; while (P < U.length) { while (P < U.length && (U[P] === 32 || U[P] === 9 || U[P] === 13)) P++; if (P >= U.length) break; if (U[P] === 10) { P++; continue; } line(); }
+        rest = buf.slice(end + 1);
+        if (onProg && done - lastProg > (1 << 22)) { lastProg = done; await onProg(done, total); }
+    }
+    if (rest && rest.length) { const b = new Uint8Array(rest.length + 1); b.set(rest); b[rest.length] = 10; U = b; P = 0; while (P < U.length) { while (P < U.length && (U[P] === 32 || U[P] === 9 || U[P] === 13)) P++; if (P >= U.length) break; if (U[P] === 10) { P++; continue; } line(); } }
+    const n = K.n, pos = new Float32Array(n * 3), K0 = K.k0.a, K1 = K.k1.a, K2 = K.k2.a, Va = V.a, Ta = T.a; let hasUV = false;
+    for (let i = 0; i < n; i++) { const v = K0[i] * 3; pos[i * 3] = Va[v]; pos[i * 3 + 1] = Va[v + 1]; pos[i * 3 + 2] = Va[v + 2]; if (K1[i] >= 0) hasUV = true; }
+    let uv = null; if (hasUV) { uv = new Float32Array(n * 2); for (let i = 0; i < n; i++) { const t = K1[i]; if (t >= 0) { uv[i * 2] = Ta[t * 2]; uv[i * 2 + 1] = Ta[t * 2 + 1]; } } }
+    let col = null; if (hasVC) { col = new Uint8Array(n * 4); const C = VC.a; for (let i = 0; i < n; i++) { const v = K0[i] * 4; if (v + 3 < VC.n) col.set(C.subarray(v, v + 4), i * 4); else col.fill(255, i * 4, i * 4 + 4); } }
+    const vm = new Uint16Array(n); for (let i = 0; i < n; i++) vm[i] = K2[i];
+    const idx = new Uint32Array(IDX.a.buffer, 0, IDX.n).slice();
+    return { pos, uv, col, idx, vmat: vm, mats: mats.length ? mats : ['default'], mtllibs, srcVerts: V.n / 3, lines: nLines, upHint: 'y' };
+}
+
+/* ===== MI: sifatli soddalashtirish (QEM, yarim-qirra kollapsi, tekstura choklarini saqlaydi) =====
+   Kirish: pos (har "wedge" vertex uchun x,y,z), uv (yoki null), idx (uchburchaklar), vmat (wedge materiali).
+   Wedge — bir xil joydagi, lekin UV/material boshqacha nusxa (tekstura choki). Soddalashtirish joylar (welded) ustida
+   bo'ladi; chok va chegara vertexlari faqat chok/chegara bo'ylab yuradi, shuning uchun tekstura yirtilmaydi.
+   targets: kamayish tartibida uchburchak sonlari; har biriga yetganda tayyor nusxa (snapshot) qaytariladi.
+   Bu funksiya o'z-o'zidan to'liq (Web Worker ichida ham ishlaydi). */
+function miSimplifyCore(inp, targets, onProg, maxErr) { // maxErr[i]: shu nishon uchun ruxsat etilgan eng katta og'ish (metr); oshsa — nishonga yetmasdan to'xtaydi
+    const wpos = inp.pos, wuv = inp.uv, idx0 = inp.idx, NW = wpos.length / 3, NT = idx0.length / 3;
+    /* 1) joylarni birlashtirish (aniq bit tengligi) */
+    const pb = new Int32Array(wpos.buffer, wpos.byteOffset, NW * 3), W2P = new Int32Array(NW);
+    let cap = 1; while (cap < NW * 2) cap <<= 1; const tab = new Int32Array(cap).fill(-1), msk = cap - 1, rep = new Int32Array(NW); let NP = 0;
+    for (let w = 0; w < NW; w++) {
+        const a = pb[w * 3], b = pb[w * 3 + 1], c = pb[w * 3 + 2]; let s = (Math.imul(a, 0x9E3779B1) ^ Math.imul(b, 0x85EBCA77) ^ Math.imul(c, 0xC2B2AE3D)) >>> 0 & msk;
+        for (;;) { const e = tab[s]; if (e < 0) { tab[s] = w; rep[w] = NP; W2P[w] = NP++; break; } if (pb[e * 3] === a && pb[e * 3 + 1] === b && pb[e * 3 + 2] === c) { W2P[w] = W2P[e]; break; } s = (s + 1) & msk; }
+    }
+    const PX = new Float64Array(NP * 3); for (let w = 0; w < NW; w++) { const p = W2P[w]; PX[p * 3] = wpos[w * 3]; PX[p * 3 + 1] = wpos[w * 3 + 1]; PX[p * 3 + 2] = wpos[w * 3 + 2]; }
+    /* 2) uchburchaklar, burchak ro'yxatlari */
+    const T = new Int32Array(idx0), alive = new Uint8Array(NT), head = new Int32Array(NP).fill(-1), nxt = new Int32Array(NT * 3); let live = 0;
+    let bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+    for (let p = 0; p < NP; p++) for (let k = 0; k < 3; k++) { const v = PX[p * 3 + k]; if (v < bmin[k]) bmin[k] = v; if (v > bmax[k]) bmax[k] = v; }
+    const ext = Math.max(1e-6, bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]);
+    for (let t = 0; t < NT; t++) {
+        const a = W2P[T[t * 3]], b = W2P[T[t * 3 + 1]], c = W2P[T[t * 3 + 2]]; if (a === b || b === c || a === c) continue; alive[t] = 1; live++;
+        for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]], cn = t * 3 + k; nxt[cn] = head[p]; head[p] = cn; }
+    }
+    /* 3) kvadrikalar (maydonga vaznlangan tekisliklar) */
+    const Q = new Float64Array(NP * 11);
+    const addQ = (p, a, b, c, d, w) => { const o = p * 11; Q[o + 10] += w; Q[o] += w * a * a; Q[o + 1] += w * a * b; Q[o + 2] += w * a * c; Q[o + 3] += w * a * d; Q[o + 4] += w * b * b; Q[o + 5] += w * b * c; Q[o + 6] += w * b * d; Q[o + 7] += w * c * c; Q[o + 8] += w * c * d; Q[o + 9] += w * d * d; };
+    const evQ = (p, x, y, z) => { const o = p * 11; return Q[o] * x * x + 2 * Q[o + 1] * x * y + 2 * Q[o + 2] * x * z + 2 * Q[o + 3] * x + Q[o + 4] * y * y + 2 * Q[o + 5] * y * z + 2 * Q[o + 6] * y + Q[o + 7] * z * z + 2 * Q[o + 8] * z + Q[o + 9]; };
+    const triN = (a, b, c, out) => { const ax = PX[a * 3], ay = PX[a * 3 + 1], az = PX[a * 3 + 2], ux = PX[b * 3] - ax, uy = PX[b * 3 + 1] - ay, uz = PX[b * 3 + 2] - az, vx = PX[c * 3] - ax, vy = PX[c * 3 + 1] - ay, vz = PX[c * 3 + 2] - az; out[0] = uy * vz - uz * vy; out[1] = uz * vx - ux * vz; out[2] = ux * vy - uy * vx; };
+    const nv = [0, 0, 0];
+    for (let t = 0; t < NT; t++) {
+        if (!alive[t]) continue; const a = W2P[T[t * 3]], b = W2P[T[t * 3 + 1]], c = W2P[T[t * 3 + 2]]; triN(a, b, c, nv); const l = Math.hypot(nv[0], nv[1], nv[2]); if (!(l > 0)) continue;
+        const nx = nv[0] / l, ny = nv[1] / l, nz = nv[2] / l, d = -(nx * PX[a * 3] + ny * PX[a * 3 + 1] + nz * PX[a * 3 + 2]), w = l * 0.5;
+        addQ(a, nx, ny, nz, d, w); addQ(b, nx, ny, nz, d, w); addQ(c, nx, ny, nz, d, w);
+    }
+    /* 4) vertex atrofini o'qish (o'lik uchburchaklarni ro'yxatdan chiqarib) */
+    const gT = new Int32Array(4096); let gN = 0, gOver = false; // A ning tirik uchburchaklari
+    const gather = A => { gN = 0; gOver = false; let c = head[A], prev = -1; while (c >= 0) { const t = (c / 3) | 0, n = nxt[c]; if (alive[t] && W2P[T[c]] === A) { if (gN < gT.length) gT[gN++] = t; else gOver = true; prev = c; } else { if (prev < 0) head[A] = n; else nxt[prev] = n; } c = n; } };
+    // qo'shnilar: X, uchburchak soni, birinchi/ikkinchi uchburchakdagi A va X wedge lari
+    const NB = new Int32Array(512), NC = new Int32Array(512), NWA = new Int32Array(1024), NWX = new Int32Array(1024), NT2 = new Int32Array(1024); let nN = 0;
+    const nbAdd = (X, wA, wX, t) => { let i = 0; for (; i < nN; i++) if (NB[i] === X) break; if (i === nN) { if (nN >= 511) { gOver = true; return; } NB[nN] = X; NC[nN] = 0; nN++; } const k = NC[i]++; if (k < 2) { NWA[i * 2 + k] = wA; NWX[i * 2 + k] = wX; NT2[i * 2 + k] = t; } };
+    const nbBuild = A => { nN = 0; for (let i = 0; i < gN; i++) { const t = gT[i]; for (let k = 0; k < 3; k++) { if (W2P[T[t * 3 + k]] !== A) continue; const wA = T[t * 3 + k], w1 = T[t * 3 + (k + 1) % 3], w2 = T[t * 3 + (k + 2) % 3]; nbAdd(W2P[w1], wA, w1, t); nbAdd(W2P[w2], wA, w2, t); } } };
+    /* 5) har vertex uchun eng arzon kollaps: navbat (heap) */
+    const locked = new Uint8Array(NP), removed = new Uint8Array(NP), ver = new Int32Array(NP);
+    if (inp.lock) for (let w = 0; w < NW; w++) if (inp.lock[w]) locked[W2P[w]] = 1; // bo'lak chegarasi: qimirlamaydi
+    let hc = new Float64Array(1 << 16), hv = new Int32Array(1 << 16), hs = new Int32Array(1 << 16), hn = 0;
+    const hpush = (cst, v, s) => { if (hn >= hc.length) { const c2 = new Float64Array(hc.length * 2); c2.set(hc); hc = c2; const v2 = new Int32Array(hv.length * 2); v2.set(hv); hv = v2; const s2 = new Int32Array(hs.length * 2); s2.set(hs); hs = s2; } let i = hn++; while (i > 0) { const p = (i - 1) >> 1; if (hc[p] <= cst) break; hc[i] = hc[p]; hv[i] = hv[p]; hs[i] = hs[p]; i = p; } hc[i] = cst; hv[i] = v; hs[i] = s; };
+    const hpop = () => { const c = hc[0], v = hv[0], s = hs[0]; hn--; if (hn > 0) { const lc = hc[hn], lv = hv[hn], ls = hs[hn]; let i = 0; for (;;) { let m = i * 2 + 1; if (m >= hn) break; if (m + 1 < hn && hc[m + 1] < hc[m]) m++; if (hc[m] >= lc) break; hc[i] = hc[m]; hv[i] = hv[m]; hs[i] = hs[m]; i = m; } hc[i] = lc; hv[i] = lv; hs[i] = ls; } POPc = c; POPv = v; POPs = s; };
+    let POPc = 0, POPv = 0, POPs = 0;
+    const bestB = new Int32Array(NP).fill(-1), ban = new Int32Array(NP * 4), banN = new Uint8Array(NP); // muvaffaqiyatsiz nishonlar (keyingisi sinaladi)
+    const BW = 3.0; // chegara/chok tekisliklari vazni
+    const evalV = A => { // A ning eng yaxshi nishoni -> bestB, navbatga
+        ver[A]++; bestB[A] = -1; if (removed[A] || locked[A]) return;
+        gather(A); if (!gN) return; nbBuild(A); if (gOver) return;
+        let sp = 0, s1 = -1, s2 = -1, bad = false;
+        for (let i = 0; i < nN; i++) { const c = NC[i]; if (c > 2) { bad = true; break; } if (c === 1 || NWA[i * 2] !== NWA[i * 2 + 1] || NWX[i * 2] !== NWX[i * 2 + 1]) { sp++; if (s1 < 0) s1 = i; else s2 = i; } }
+        if (bad || (sp !== 0 && sp !== 2)) return; // murakkab nuqta — qimirlamaydi
+        if (sp === 2 && (NC[s1] === 1) !== (NC[s2] === 1)) return; // chegara va chok uchrashgan nuqta
+        const ax = PX[A * 3], ay = PX[A * 3 + 1], az = PX[A * 3 + 2]; let best = -1, bc = Infinity;
+        for (let i = 0; i < nN; i++) {
+            if (sp === 2 && i !== s1 && i !== s2) continue; const B = NB[i]; { let bn = false; for (let q = 0; q < banN[A]; q++) if (ban[A * 4 + q] === B) bn = true; if (bn) continue; }
+            let c = (evQ(A, PX[B * 3], PX[B * 3 + 1], PX[B * 3 + 2]) + evQ(B, PX[B * 3], PX[B * 3 + 1], PX[B * 3 + 2])) / Math.max(1e-30, Q[A * 11 + 10] + Q[B * 11 + 10]); // o'rtacha kvadratik og'ish (to'plangan xato bilan)
+            if (sp === 2) { // chok/chegara chizig'i to'g'ri chiziqdan qancha og'adi (A ni olib tashlash)
+                const o = i === s1 ? s2 : s1, C = NB[o], ex = PX[C * 3] - PX[B * 3], ey = PX[C * 3 + 1] - PX[B * 3 + 1], ez = PX[C * 3 + 2] - PX[B * 3 + 2], el = Math.hypot(ex, ey, ez) || 1e-12;
+                const qx = ax - PX[B * 3], qy = ay - PX[B * 3 + 1], qz = az - PX[B * 3 + 2], cx = qy * ez - qz * ey, cy = qz * ex - qx * ez, cz = qx * ey - qy * ex, dist2 = (cx * cx + cy * cy + cz * cz) / (el * el);
+                c += BW * dist2;
+            }
+            if (c < bc) { bc = c; best = B; }
+        }
+        if (best >= 0) { bestB[A] = best; hpush(Math.max(0, bc), A, ver[A]); }
+    };
+    /* 6) kollaps tekshiruvi va bajarish */
+    const map0 = new Int32Array(8), map1 = new Int32Array(8); let mN = 0;
+    const mapW = w => { for (let i = 0; i < mN; i++) if (map0[i] === w) return map1[i]; return -1; };
+    const nA = [0, 0, 0], nB = [0, 0, 0], mark = new Int32Array(NP); let stamp = 1;
+    const tryCollapse = (A, B) => {
+        gather(A); if (!gN) return false; nbBuild(A); if (gOver) return false;
+        // wedge xaritasi: AB qirrasidagi uchburchaklardan
+        mN = 0; let shared = 0;
+        for (let i = 0; i < gN; i++) { const t = gT[i]; let wa = -1, wb = -1; for (let k = 0; k < 3; k++) { const w = T[t * 3 + k], p = W2P[w]; if (p === A) wa = w; else if (p === B) wb = w; } if (wb < 0) continue; shared++; const m = mapW(wa); if (m < 0) { if (mN < 8) { map0[mN] = wa; map1[mN] = wb; mN++; } } else if (m !== wb) return false; }
+        if (!shared) return false;
+        // bog'lanish sharti: A va B ning umumiy qo'shnilari = AB uchburchaklaridagi uchinchi vertexlar
+        stamp++; if (stamp > 2e9) { mark.fill(0); stamp = 1; }
+        for (let i = 0; i < nN; i++) mark[NB[i]] = stamp;
+        let third = 0; for (let i = 0; i < gN; i++) { const t = gT[i]; let hasB = false; for (let k = 0; k < 3; k++) if (W2P[T[t * 3 + k]] === B) hasB = true; if (hasB) third++; }
+        let common = 0; { let c = head[B]; while (c >= 0) { const t = (c / 3) | 0; if (alive[t]) for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]]; if (p !== A && p !== B && mark[p] === stamp) { mark[p] = stamp + 1; common++; } } c = nxt[c]; } } stamp++;
+        if (common !== third) return false;
+        // ag'darilish (geometriya va UV) tekshiruvi
+        for (let i = 0; i < gN; i++) {
+            const t = gT[i]; let ka = -1, hasB = false; for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]]; if (p === A) ka = k; else if (p === B) hasB = true; } if (hasB) continue;
+            const w0 = T[t * 3], w1 = T[t * 3 + 1], w2 = T[t * 3 + 2], nw = mapW(T[t * 3 + ka]); if (nw < 0) return false;
+            const p0 = W2P[w0], p1 = W2P[w1], p2 = W2P[w2]; triN(p0, p1, p2, nA);
+            const q0 = ka === 0 ? B : p0, q1 = ka === 1 ? B : p1, q2 = ka === 2 ? B : p2; triN(q0, q1, q2, nB);
+            const la = Math.hypot(nA[0], nA[1], nA[2]), lb = Math.hypot(nB[0], nB[1], nB[2]); if (!(lb > 1e-14 * ext * ext)) return false;
+            if (la > 0 && (nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]) < 0.25 * la * lb) return false;
+            if (wuv) { const u = [w0, w1, w2], v = u.slice(); v[ka] = nw; const ua = (wuv[u[1] * 2] - wuv[u[0] * 2]) * (wuv[u[2] * 2 + 1] - wuv[u[0] * 2 + 1]) - (wuv[u[2] * 2] - wuv[u[0] * 2]) * (wuv[u[1] * 2 + 1] - wuv[u[0] * 2 + 1]), ub = (wuv[v[1] * 2] - wuv[v[0] * 2]) * (wuv[v[2] * 2 + 1] - wuv[v[0] * 2 + 1]) - (wuv[v[2] * 2] - wuv[v[0] * 2]) * (wuv[v[1] * 2 + 1] - wuv[v[0] * 2 + 1]); if (ua * ub < 0) return false; }
+        }
+        // bajarish
+        for (let i = 0; i < gN; i++) {
+            const t = gT[i]; let ka = -1, hasB = false; for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]]; if (p === A) ka = k; else if (p === B) hasB = true; }
+            if (hasB) { alive[t] = 0; live--; continue; }
+            T[t * 3 + ka] = mapW(T[t * 3 + ka]); const cn = t * 3 + ka; nxt[cn] = head[B]; head[B] = cn;
+        }
+        head[A] = -1; removed[A] = 1; for (let k = 0; k < 11; k++) Q[B * 11 + k] += Q[A * 11 + k];
+        return true;
+    };
+    const touch = B => { gather(B); const L = []; for (let i = 0; i < gN; i++) { const t = gT[i]; for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]]; if (L.indexOf(p) < 0) L.push(p); } } for (const p of L) evalV(p); };
+    const snap = () => { // ixcham nusxa
+        const used = new Int32Array(NW).fill(-1); let nV = 0, nT = 0; for (let t = 0; t < NT; t++) if (alive[t]) nT++;
+        const idx = new Uint32Array(nT * 3); let o = 0; for (let t = 0; t < NT; t++) { if (!alive[t]) continue; for (let k = 0; k < 3; k++) { const w = T[t * 3 + k]; if (used[w] < 0) used[w] = nV++; idx[o++] = used[w]; } }
+        const pos = new Float32Array(nV * 3), uv = wuv ? new Float32Array(nV * 2) : null, vmat = inp.vmat ? new Uint16Array(nV) : null, col = inp.col ? new Uint8Array(nV * 4) : null, src = new Int32Array(nV);
+        for (let w = 0; w < NW; w++) { const u = used[w]; if (u < 0) continue; src[u] = w; pos[u * 3] = wpos[w * 3]; pos[u * 3 + 1] = wpos[w * 3 + 1]; pos[u * 3 + 2] = wpos[w * 3 + 2]; if (uv) { uv[u * 2] = wuv[w * 2]; uv[u * 2 + 1] = wuv[w * 2 + 1]; } if (vmat) vmat[u] = inp.vmat[w]; if (col) col.set(inp.col.subarray(w * 4, w * 4 + 4), u * 4); }
+        return { pos, uv, idx, vmat, col, src, tris: nT, err: Math.sqrt(Math.max(0, curErr)), reached: nT <= (tg[ti] || 0) };
+    };
+    const tg = targets.slice().sort((a, b) => b - a), out = []; let ti = 0, curErr = 0; const ME = maxErr ? targets.map((t, i) => [t, maxErr[i]]).sort((a, b) => b[0] - a[0]).map(x => x[1] * x[1]) : null;
+    while (ti < tg.length && live <= tg[ti]) { out.push(snap()); ti++; }
+    if (ti >= tg.length) return out;
+    for (let p = 0; p < NP; p++) evalV(p);
+    const start = live; let lastP = 0;
+    while (hn > 0 && ti < tg.length) {
+        hpop(); const A = POPv; if (POPs !== ver[A] || removed[A]) continue; const B = bestB[A]; if (B < 0 || removed[B]) { evalV(A); continue; }
+        while (ME && ti < tg.length && POPc > ME[ti]) { out.push(snap()); ti++; } // og'ish chegarasi: shu daraja shu yerda to'xtaydi
+        if (ti >= tg.length) break;
+        if (!tryCollapse(A, B)) { if (banN[A] < 4) { ban[A * 4 + banN[A]++] = B; evalV(A); } else { locked[A] = 2; ver[A]++; } continue; } if (POPc > curErr) curErr = POPc; // vaqtincha qulflanadi — qo'shnisi o'zgarsa qayta baholanadi
+        // B va qo'shnilari qayta baholanadi (vaqtincha qulflanganlar ham ochiladi)
+        gather(B); for (let i = 0; i < gN; i++) { const t = gT[i]; for (let k = 0; k < 3; k++) { const p = W2P[T[t * 3 + k]]; if (locked[p] === 2) locked[p] = 0; banN[p] = 0; } }
+        touch(B);
+        while (ti < tg.length && live <= tg[ti]) { out.push(snap()); ti++; }
+        if (onProg && start - live - lastP > 20000) { lastP = start - live; onProg(1 - (live - (tg[tg.length - 1] || 0)) / Math.max(1, start - (tg[tg.length - 1] || 0))); }
+    }
+    while (ti < tg.length) { out.push(snap()); ti++; } // nishonga yetib bo'lmadi — eng kichigi
+    return out;
+}
+
+/* ===== MI: yordamchi geometriya — joy birlashtirish, normallar, yangi UV atlas va teksturani "pishirish" (bake) =====
+   Hammasi o'z-o'zidan to'liq funksiyalar (Web Worker ichida ishlaydi). */
+function miWeld(pos, idx) { // bir xil joydagi vertexlarni birlashtiradi -> {pos, idx, map(eski->yangi)}
+    const n = pos.length / 3, pb = new Int32Array(pos.buffer, pos.byteOffset, n * 3), map = new Int32Array(n);
+    let cap = 1; while (cap < n * 2) cap <<= 1; const tab = new Int32Array(cap).fill(-1), m = cap - 1, out = []; let k = 0;
+    for (let w = 0; w < n; w++) {
+        const a = pb[w * 3], b = pb[w * 3 + 1], c = pb[w * 3 + 2]; let s = (Math.imul(a, 0x9E3779B1) ^ Math.imul(b, 0x85EBCA77) ^ Math.imul(c, 0xC2B2AE3D)) >>> 0 & m;
+        for (;;) { const e = tab[s]; if (e < 0) { tab[s] = w; map[w] = k++; out.push(w); break; } if (pb[e * 3] === a && pb[e * 3 + 1] === b && pb[e * 3 + 2] === c) { map[w] = map[e]; break; } s = (s + 1) & m; }
+    }
+    const P = new Float32Array(k * 3); out.forEach((w, i) => { P[i * 3] = pos[w * 3]; P[i * 3 + 1] = pos[w * 3 + 1]; P[i * 3 + 2] = pos[w * 3 + 2]; });
+    const I = new Uint32Array(idx.length); let o = 0;
+    for (let t = 0; t < idx.length; t += 3) { const a = map[idx[t]], b = map[idx[t + 1]], c = map[idx[t + 2]]; if (a === b || b === c || a === c) continue; I[o++] = a; I[o++] = b; I[o++] = c; }
+    return { pos: P, idx: I.slice(0, o), map };
+}
+/* silliq normallar (birlashtirilgan joy bo'yicha, burchak chegarasi bilan): vertexlar kerak bo'lsa bo'linadi */
+function miNormals(m, angDeg) {
+    const nV = m.pos.length / 3, nT = m.idx.length / 3, W = miWeld(m.pos, new Uint32Array(0)).map, cosT = Math.cos((angDeg || 60) * Math.PI / 180);
+    const fn = new Float32Array(nT * 3); for (let t = 0; t < nT; t++) { const a = m.idx[t * 3], b = m.idx[t * 3 + 1], c = m.idx[t * 3 + 2], P = m.pos; const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2], vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2]; fn[t * 3] = uy * vz - uz * vy; fn[t * 3 + 1] = uz * vx - ux * vz; fn[t * 3 + 2] = ux * vy - uy * vx; }
+    let np = 0; for (let i = 0; i < nV; i++) if (W[i] + 1 > np) np = W[i] + 1;
+    const cnt = new Int32Array(np + 1); for (let i = 0; i < m.idx.length; i++) cnt[W[m.idx[i]] + 1]++; for (let i = 0; i < np; i++) cnt[i + 1] += cnt[i];
+    const lst = new Int32Array(m.idx.length), fill = cnt.slice(0, np); for (let i = 0; i < m.idx.length; i++) lst[fill[W[m.idx[i]]]++] = (i / 3) | 0;
+    const key = new Map(), nPos = [], nNrm = [], nUv = m.uv ? [] : null, nMat = m.vmat ? [] : null, nCol = m.col ? [] : null, idx = new Uint32Array(m.idx.length);
+    for (let c = 0; c < m.idx.length; c++) {
+        const v = m.idx[c], t = (c / 3) | 0, p = W[v], fx = fn[t * 3], fy = fn[t * 3 + 1], fz = fn[t * 3 + 2], fl = Math.hypot(fx, fy, fz) || 1; let sx = 0, sy = 0, sz = 0;
+        for (let q = cnt[p]; q < cnt[p + 1]; q++) { const u = lst[q], gx = fn[u * 3], gy = fn[u * 3 + 1], gz = fn[u * 3 + 2], gl = Math.hypot(gx, gy, gz) || 1; if ((fx * gx + fy * gy + fz * gz) >= cosT * fl * gl) { sx += gx; sy += gy; sz += gz; } }
+        let l = Math.hypot(sx, sy, sz); if (!(l > 0)) { sx = fx; sy = fy; sz = fz; l = fl; } sx /= l; sy /= l; sz /= l;
+        const k = v + ':' + Math.round(sx * 127) + ',' + Math.round(sy * 127) + ',' + Math.round(sz * 127); let id = key.get(k);
+        if (id === undefined) { id = nPos.length / 3; key.set(k, id); nPos.push(m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]); nNrm.push(sx, sy, sz); if (nUv) nUv.push(m.uv[v * 2], m.uv[v * 2 + 1]); if (nMat) nMat.push(m.vmat[v]); if (nCol) nCol.push(m.col[v * 4], m.col[v * 4 + 1], m.col[v * 4 + 2], m.col[v * 4 + 3]); }
+        idx[c] = id;
+    }
+    return { pos: new Float32Array(nPos), nrm: new Float32Array(nNrm), uv: nUv ? new Float32Array(nUv) : null, vmat: nMat ? new Uint16Array(nMat) : null, col: nCol ? new Uint8Array(nCol) : null, idx };
+}
+/* yangi UV atlas: tekis "chart" lar (normal konusi bo'yicha), tekislikka proyeksiya, javonli joylash.
+   Kirish: birlashtirilgan pos + idx. Chiqish: yangi vertexlar (chart chegarasida bo'linadi), uv (OBJ: v pastdan), src (asl joy indeksi) */
+function miAtlas(pos, idx, W, H, pad) {
+    pad = pad == null ? 3 : pad; const nT = idx.length / 3, fn = new Float64Array(nT * 3), area = new Float64Array(nT); let Atot = 0;
+    for (let t = 0; t < nT; t++) { const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2]; const ux = pos[b * 3] - pos[a * 3], uy = pos[b * 3 + 1] - pos[a * 3 + 1], uz = pos[b * 3 + 2] - pos[a * 3 + 2], vx = pos[c * 3] - pos[a * 3], vy = pos[c * 3 + 1] - pos[a * 3 + 1], vz = pos[c * 3 + 2] - pos[a * 3 + 2]; let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx; const l = Math.hypot(x, y, z); area[t] = l / 2; Atot += l / 2; if (l > 0) { x /= l; y /= l; z /= l; } fn[t * 3] = x; fn[t * 3 + 1] = y; fn[t * 3 + 2] = z; }
+    // qo'shni uchburchaklar (qirra orqali)
+    const em = new Map(), nb = new Int32Array(nT * 3).fill(-1);
+    for (let t = 0; t < nT; t++) for (let k = 0; k < 3; k++) { const a = idx[t * 3 + k], b = idx[t * 3 + (k + 1) % 3], key = a < b ? a * 4294967296 + b : b * 4294967296 + a, e = em.get(key); if (e === undefined) em.set(key, t * 3 + k); else if (e >= 0) { const u = (e / 3) | 0; nb[t * 3 + k] = u; nb[e] = t; em.set(key, -1); } else { /* ko'p qirrali — bog'lanmaydi */ } }
+    em.clear();
+    const chart = new Int32Array(nT).fill(-1), order = Array.from({ length: nT }, (_, i) => i).sort((p, q) => area[q] - area[p]), cosT = 0.62, charts = [];
+    const maxA = Math.max(Atot / 40, 1e-9);
+    for (const s of order) {
+        if (chart[s] >= 0) continue; const cid = charts.length, tris = [s]; chart[s] = cid; let nx = fn[s * 3] * area[s], ny = fn[s * 3 + 1] * area[s], nz = fn[s * 3 + 2] * area[s], A = area[s];
+        for (let q = 0; q < tris.length; q++) {
+            const t = tris[q]; const l = Math.hypot(nx, ny, nz) || 1, cx = nx / l, cy = ny / l, cz = nz / l;
+            for (let k = 0; k < 3; k++) { const u = nb[t * 3 + k]; if (u < 0 || chart[u] >= 0) continue; if (fn[u * 3] * cx + fn[u * 3 + 1] * cy + fn[u * 3 + 2] * cz < cosT || A > maxA) continue; chart[u] = cid; tris.push(u); nx += fn[u * 3] * area[u]; ny += fn[u * 3 + 1] * area[u]; nz += fn[u * 3 + 2] * area[u]; A += area[u]; }
+        }
+        const l = Math.hypot(nx, ny, nz) || 1; charts.push({ tris, n: [nx / l, ny / l, nz / l], A });
+    }
+    // mayda chartlar (1–4 uchburchak) qo'shni katta chartga qo'shiladi (shovqinli fotoskanlarda atlas maydalanib ketmasin)
+    for (let pass = 0; pass < 3; pass++) {
+        let moved = 0;
+        for (let ci = 0; ci < charts.length; ci++) {
+            const C = charts[ci]; if (!C.tris.length || C.tris.length > 4) continue; const keep = [];
+            for (const t of C.tris) {
+                let best = -1, bd = 0.3; for (let k = 0; k < 3; k++) { const u = nb[t * 3 + k]; if (u < 0) continue; const cj = chart[u]; if (cj === ci) continue; const D = charts[cj]; if (D.tris.length <= C.tris.length) continue; const d = fn[t * 3] * D.n[0] + fn[t * 3 + 1] * D.n[1] + fn[t * 3 + 2] * D.n[2]; if (d > bd) { bd = d; best = cj; } }
+                if (best >= 0) { chart[t] = best; charts[best].tris.push(t); moved++; } else keep.push(t);
+            }
+            C.tris = keep;
+        }
+        if (!moved) break;
+    }
+    for (let i = charts.length - 1; i >= 0; i--) if (!charts[i].tris.length) charts.splice(i, 1);
+    charts.forEach((C, ci) => { for (const t of C.tris) chart[t] = ci; });
+    // proyeksiya va aylantirish (PCA), ag'darilgan uchburchak alohida chart bo'ladi
+    const proj = (C) => {
+        const n = C.n; let ux = Math.abs(n[0]) < 0.9 ? 1 : 0, uy = Math.abs(n[0]) < 0.9 ? 0 : 1, uz = 0; let d = ux * n[0] + uy * n[1] + uz * n[2]; ux -= d * n[0]; uy -= d * n[1]; uz -= d * n[2]; let l = Math.hypot(ux, uy, uz); ux /= l; uy /= l; uz /= l;
+        const vx = n[1] * uz - n[2] * uy, vy = n[2] * ux - n[0] * uz, vz = n[0] * uy - n[1] * ux; const vm = new Map(), P2 = [];
+        for (const t of C.tris) for (let k = 0; k < 3; k++) { const v = idx[t * 3 + k]; if (!vm.has(v)) { vm.set(v, P2.length / 2); P2.push(pos[v * 3] * ux + pos[v * 3 + 1] * uy + pos[v * 3 + 2] * uz, pos[v * 3] * vx + pos[v * 3 + 1] * vy + pos[v * 3 + 2] * vz); } }
+        let mx = 0, my = 0; const np = P2.length / 2; for (let i = 0; i < np; i++) { mx += P2[i * 2]; my += P2[i * 2 + 1]; } mx /= np; my /= np; let sxx = 0, sxy = 0, syy = 0;
+        for (let i = 0; i < np; i++) { const x = P2[i * 2] - mx, y = P2[i * 2 + 1] - my; sxx += x * x; sxy += x * y; syy += y * y; }
+        const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), c = Math.cos(th), s = Math.sin(th); let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < np; i++) { const x = P2[i * 2] - mx, y = P2[i * 2 + 1] - my, X = x * c + y * s, Y = -x * s + y * c; P2[i * 2] = X; P2[i * 2 + 1] = Y; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+        for (let i = 0; i < np; i++) { P2[i * 2] -= x0; P2[i * 2 + 1] -= y0; }
+        C.vm = vm; C.p2 = P2; C.w = x1 - x0; C.h = y1 - y0;
+    };
+    for (let ci = 0; ci < charts.length; ci++) {
+        const C = charts[ci]; proj(C); if (C.tris.length < 2) continue; const bad = [];
+        for (const t of C.tris) { const a = C.vm.get(idx[t * 3]), b = C.vm.get(idx[t * 3 + 1]), c = C.vm.get(idx[t * 3 + 2]), P = C.p2; const ar = (P[b * 2] - P[a * 2]) * (P[c * 2 + 1] - P[a * 2 + 1]) - (P[c * 2] - P[a * 2]) * (P[b * 2 + 1] - P[a * 2 + 1]); if (!(ar > 0)) bad.push(t); }
+        if (bad.length) { const bs = new Set(bad); C.tris = C.tris.filter(t => !bs.has(t)); proj(C); for (const t of bad) { const D = { tris: [t], n: [fn[t * 3], fn[t * 3 + 1], fn[t * 3 + 2]], A: area[t] }; if (!(Math.hypot(...D.n) > 0)) D.n = [0, 0, 1]; charts.push(D); proj(D); } }
+    }
+    // javonli joylash: masshtab ikkilik qidiruv bilan
+    const ord = charts.map((_, i) => i).sort((p, q) => charts[q].h - charts[p].h || charts[q].w - charts[p].w);
+    const pack = (s, commit) => {
+        let x = pad, y = pad, rowH = 0;
+        for (const i of ord) { const C = charts[i]; let w = Math.ceil(C.w * s) + 1, h = Math.ceil(C.h * s) + 1; let rot = false; if (w > W - 2 * pad && h <= W - 2 * pad) { rot = true; const q = w; w = h; h = q; } if (w > W - 2 * pad) return false; if (x + w + pad > W) { x = pad; y += rowH + pad; rowH = 0; } if (y + h + pad > H) return false; if (commit) { C.x = x; C.y = y; C.rot = rot; } x += w + pad; if (h > rowH) rowH = h; }
+        return true;
+    };
+    let lo = 0, hi = Math.sqrt(W * H / Math.max(Atot, 1e-12)) * 1.2; while (pack(hi, false)) hi *= 1.5; for (let it = 0; it < 22; it++) { const mid = (lo + hi) / 2; if (pack(mid, false)) lo = mid; else hi = mid; }
+    const S = lo; pack(S, true);
+    // natija
+    const outPos = [], outUv = [], outSrc = [], outIdx = new Uint32Array(nT * 3);
+    for (const C of charts) {
+        const loc = new Map();
+        for (const t of C.tris) for (let k = 0; k < 3; k++) {
+            const v = idx[t * 3 + k]; let id = loc.get(v);
+            if (id === undefined) { id = outSrc.length; loc.set(v, id); const q = C.vm.get(v); let px = C.p2[q * 2] * S, py = C.p2[q * 2 + 1] * S; if (C.rot) { const z = px; px = py; py = z; } const X = C.x + px + 0.5, Y = C.y + py + 0.5; outSrc.push(v); outPos.push(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]); outUv.push(X / W, 1 - Y / H); }
+            outIdx[t * 3 + k] = id;
+        }
+    }
+    return { pos: new Float32Array(outPos), uv: new Float32Array(outUv), idx: outIdx, src: new Int32Array(outSrc), texelsPerUnit: S, charts: charts.length };
+}
+/* BVH (manba uchburchaklari uchun) */
+function miBvh(pos, idx) {
+    const nT = idx.length / 3, cen = new Float32Array(nT * 3), bb = new Float32Array(nT * 6), ord = new Int32Array(nT);
+    for (let t = 0; t < nT; t++) { ord[t] = t; let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity; for (let k = 0; k < 3; k++) { const v = idx[t * 3 + k], x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; } bb.set([x0, y0, z0, x1, y1, z1], t * 6); cen[t * 3] = (x0 + x1) / 2; cen[t * 3 + 1] = (y0 + y1) / 2; cen[t * 3 + 2] = (z0 + z1) / 2; }
+    const maxN = Math.max(1, 2 * Math.ceil(nT / 2)) * 2 + 8, nb = new Float32Array(maxN * 6), nl = new Int32Array(maxN * 2); let nn = 0; // nl: [chap bola yoki -birinchi-1, son]
+    const st = [[0, nT, nn++]];
+    while (st.length) {
+        const [s, e, node] = st.pop(); let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, c0 = [Infinity, Infinity, Infinity], c1 = [-Infinity, -Infinity, -Infinity];
+        for (let i = s; i < e; i++) { const t = ord[i]; if (bb[t * 6] < x0) x0 = bb[t * 6]; if (bb[t * 6 + 1] < y0) y0 = bb[t * 6 + 1]; if (bb[t * 6 + 2] < z0) z0 = bb[t * 6 + 2]; if (bb[t * 6 + 3] > x1) x1 = bb[t * 6 + 3]; if (bb[t * 6 + 4] > y1) y1 = bb[t * 6 + 4]; if (bb[t * 6 + 5] > z1) z1 = bb[t * 6 + 5]; for (let a = 0; a < 3; a++) { const c = cen[t * 3 + a]; if (c < c0[a]) c0[a] = c; if (c > c1[a]) c1[a] = c; } }
+        nb.set([x0, y0, z0, x1, y1, z1], node * 6);
+        if (e - s <= 4) { nl[node * 2] = -s - 1; nl[node * 2 + 1] = e - s; continue; }
+        let ax = 0; if (c1[1] - c0[1] > c1[ax] - c0[ax]) ax = 1; if (c1[2] - c0[2] > c1[ax] - c0[ax]) ax = 2;
+        const mid = (s + e) >> 1; // quickselect bo'yicha mediana
+        let lo = s, hi = e - 1; while (lo < hi) { const pv = cen[ord[(lo + hi) >> 1] * 3 + ax]; let i = lo, j = hi; while (i <= j) { while (cen[ord[i] * 3 + ax] < pv) i++; while (cen[ord[j] * 3 + ax] > pv) j--; if (i <= j) { const q = ord[i]; ord[i] = ord[j]; ord[j] = q; i++; j--; } } if (mid <= j) hi = j; else if (mid >= i) lo = i; else break; }
+        const L = nn++, R = nn++; nl[node * 2] = L; nl[node * 2 + 1] = 0; st.push([s, mid, L], [mid, e, R]);
+    }
+    return { nb, nl, ord, nn };
+}
+/* nur bilan kesishish: P + d*t, t in [t0,t1]; mo'ljal tw ga eng yaqin urilish -> {t, tri, u, v} */
+function miRay(B, pos, idx, ox, oy, oz, dx, dy, dz, t0, t1, tw, out) {
+    const nb = B.nb, nl = B.nl, ord = B.ord, st = miRay.st || (miRay.st = new Int32Array(256)); let sp = 0; st[sp++] = 0; let best = Infinity; out.tri = -1;
+    const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
+    while (sp) {
+        const n = st[--sp], o = n * 6; let ta = (nb[o] - ox) * ix, tb = (nb[o + 3] - ox) * ix, tmin = Math.min(ta, tb), tmax = Math.max(ta, tb);
+        ta = (nb[o + 1] - oy) * iy; tb = (nb[o + 4] - oy) * iy; tmin = Math.max(tmin, Math.min(ta, tb)); tmax = Math.min(tmax, Math.max(ta, tb));
+        ta = (nb[o + 2] - oz) * iz; tb = (nb[o + 5] - oz) * iz; tmin = Math.max(tmin, Math.min(ta, tb)); tmax = Math.min(tmax, Math.max(ta, tb));
+        if (tmax < Math.max(tmin, t0) || tmin > t1) continue;
+        const a = nl[n * 2];
+        if (a < 0) {
+            const s = -a - 1, e = s + nl[n * 2 + 1];
+            for (let i = s; i < e; i++) {
+                const t = ord[i], v0 = idx[t * 3] * 3, v1 = idx[t * 3 + 1] * 3, v2 = idx[t * 3 + 2] * 3;
+                const e1x = pos[v1] - pos[v0], e1y = pos[v1 + 1] - pos[v0 + 1], e1z = pos[v1 + 2] - pos[v0 + 2], e2x = pos[v2] - pos[v0], e2y = pos[v2 + 1] - pos[v0 + 1], e2z = pos[v2 + 2] - pos[v0 + 2];
+                const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x, det = e1x * px + e1y * py + e1z * pz; if (Math.abs(det) < 1e-20) continue; const inv = 1 / det;
+                const sx = ox - pos[v0], sy = oy - pos[v0 + 1], sz = oz - pos[v0 + 2], u = (sx * px + sy * py + sz * pz) * inv; if (u < -1e-6 || u > 1 + 1e-6) continue;
+                const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x, v = (dx * qx + dy * qy + dz * qz) * inv; if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+                const tt = (e2x * qx + e2y * qy + e2z * qz) * inv; if (tt < t0 || tt > t1) continue; const d = Math.abs(tt - tw); if (d < best) { best = d; out.t = tt; out.tri = t; out.u = u; out.v = v; }
+            }
+        } else { if (sp < 254) { st[sp++] = a; st[sp++] = a + 1; } }
+    }
+    return out.tri >= 0;
+}
+/* pishirish: dst (yangi uv bilan) teksturasini src (asl uv + materiallar) dan olish.
+   texs[material] = {w,h,data(RGBA)} yoki null; cols[material] = [r,g,b,a] (0..255). Natija RGBA W*H */
+function miBake(dst, src, texs, cols, W, H, onProg) {
+    const out = new Uint8ClampedArray(W * H * 4), pri = new Uint8Array(W * H), B = miBvh(src.pos, src.idx), nT = dst.idx.length / 3, hit = { t: 0, tri: -1, u: 0, v: 0 };
+    // dst normallari (birlashtirilgan joy bo'yicha silliq)
+    const nv = dst.pos.length / 3, nrm = new Float32Array(nv * 3), Wm = miWeld(dst.pos, new Uint32Array(0)).map, acc = new Float64Array(nv * 3);
+    for (let t = 0; t < nT; t++) { const a = dst.idx[t * 3], b = dst.idx[t * 3 + 1], c = dst.idx[t * 3 + 2], P = dst.pos; const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2], vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2], x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx; for (const v of [a, b, c]) { const p = Wm[v]; acc[p * 3] += x; acc[p * 3 + 1] += y; acc[p * 3 + 2] += z; } }
+    for (let v = 0; v < nv; v++) { const p = Wm[v], l = Math.hypot(acc[p * 3], acc[p * 3 + 1], acc[p * 3 + 2]) || 1; nrm[v * 3] = acc[p * 3] / l; nrm[v * 3 + 1] = acc[p * 3 + 1] / l; nrm[v * 3 + 2] = acc[p * 3 + 2] / l; }
+    const sample = (m, u, v, o) => { // bilinear, takrorlanuvchi
+        const T = texs[m], C = cols[m] || [255, 255, 255, 255]; if (!T) { o[0] = C[0]; o[1] = C[1]; o[2] = C[2]; o[3] = C[3]; return; }
+        let x = (u - Math.floor(u)) * T.w - 0.5, y = (1 - (v - Math.floor(v))) * T.h - 0.5; const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, d = T.data, w = T.w, h = T.h;
+        const X0 = ((x0 % w) + w) % w, X1 = (X0 + 1) % w, Y0 = ((y0 % h) + h) % h, Y1 = (Y0 + 1) % h;
+        for (let k = 0; k < 4; k++) { const a = d[(Y0 * w + X0) * 4 + k], b = d[(Y0 * w + X1) * 4 + k], c = d[(Y1 * w + X0) * 4 + k], e = d[(Y1 * w + X1) * 4 + k]; o[k] = ((a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + e * fx) * fy) * C[k] / 255; }
+    };
+    const smp = [0, 0, 0, 0];
+    for (let t = 0; t < nT; t++) {
+        const ia = dst.idx[t * 3], ib = dst.idx[t * 3 + 1], ic = dst.idx[t * 3 + 2];
+        const ax = dst.uv[ia * 2] * W, ay = (1 - dst.uv[ia * 2 + 1]) * H, bx = dst.uv[ib * 2] * W, by = (1 - dst.uv[ib * 2 + 1]) * H, cx = dst.uv[ic * 2] * W, cy = (1 - dst.uv[ic * 2 + 1]) * H;
+        const den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy); if (Math.abs(den) < 1e-12) continue;
+        const P = dst.pos, el = (Math.hypot(P[ib * 3] - P[ia * 3], P[ib * 3 + 1] - P[ia * 3 + 1], P[ib * 3 + 2] - P[ia * 3 + 2]) + Math.hypot(P[ic * 3] - P[ib * 3], P[ic * 3 + 1] - P[ib * 3 + 1], P[ic * 3 + 2] - P[ib * 3 + 2]) + Math.hypot(P[ia * 3] - P[ic * 3], P[ia * 3 + 1] - P[ic * 3 + 1], P[ia * 3 + 2] - P[ic * 3 + 2])) / 3, dl = Math.max(el * 0.6, 1e-5);
+        const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx) - 2)), x1 = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx) + 2)), y0 = Math.max(0, Math.floor(Math.min(ay, by, cy) - 2)), y1 = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy) + 2));
+        const e2 = [Math.hypot(bx - cx, by - cy), Math.hypot(cx - ax, cy - ay), Math.hypot(ax - bx, ay - by)];
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+            const px = x + 0.5, py = y + 0.5; let l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / den, l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / den, l3 = 1 - l1 - l2;
+            const inside = l1 >= 0 && l2 >= 0 && l3 >= 0, pi = y * W + x; let pr = 2;
+            if (!inside) { // chegara atrofidagi 1.5 teksel (chok uchun to'ldirish)
+                const dd = Math.max(-l1 * Math.abs(den) / (e2[0] || 1), -l2 * Math.abs(den) / (e2[1] || 1), -l3 * Math.abs(den) / (e2[2] || 1)); if (dd > 1.6 || pri[pi] >= 1) continue; pr = 1;
+                l1 = Math.max(0, l1); l2 = Math.max(0, l2); l3 = Math.max(0, l3); const s = l1 + l2 + l3; l1 /= s; l2 /= s; l3 /= s;
+            } else if (pri[pi] >= 2) continue;
+            const X = P[ia * 3] * l1 + P[ib * 3] * l2 + P[ic * 3] * l3, Y = P[ia * 3 + 1] * l1 + P[ib * 3 + 1] * l2 + P[ic * 3 + 1] * l3, Z = P[ia * 3 + 2] * l1 + P[ib * 3 + 2] * l2 + P[ic * 3 + 2] * l3;
+            let nx = nrm[ia * 3] * l1 + nrm[ib * 3] * l2 + nrm[ic * 3] * l3, ny = nrm[ia * 3 + 1] * l1 + nrm[ib * 3 + 1] * l2 + nrm[ic * 3 + 1] * l3, nz = nrm[ia * 3 + 2] * l1 + nrm[ib * 3 + 2] * l2 + nrm[ic * 3 + 2] * l3; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+            let ok = miRay(B, src.pos, src.idx, X + nx * dl, Y + ny * dl, Z + nz * dl, -nx, -ny, -nz, 0, 2 * dl, dl, hit);
+            if (!ok) ok = miRay(B, src.pos, src.idx, X + nx * dl * 4, Y + ny * dl * 4, Z + nz * dl * 4, -nx, -ny, -nz, 0, 8 * dl, 4 * dl, hit);
+            if (!ok) continue;
+            const s = hit.tri, w0 = 1 - hit.u - hit.v, A = src.idx[s * 3], Bv = src.idx[s * 3 + 1], Cv = src.idx[s * 3 + 2];
+            const m = src.vmat ? src.vmat[A] : 0, u = src.uv ? src.uv[A * 2] * w0 + src.uv[Bv * 2] * hit.u + src.uv[Cv * 2] * hit.v : 0, v = src.uv ? src.uv[A * 2 + 1] * w0 + src.uv[Bv * 2 + 1] * hit.u + src.uv[Cv * 2 + 1] * hit.v : 0;
+            sample(m, u, v, smp); if (src.col) { for (let k = 0; k < 3; k++) smp[k] *= (src.col[A * 4 + k] * w0 + src.col[Bv * 4 + k] * hit.u + src.col[Cv * 4 + k] * hit.v) / 255; }
+            out[pi * 4] = smp[0]; out[pi * 4 + 1] = smp[1]; out[pi * 4 + 2] = smp[2]; out[pi * 4 + 3] = smp[3]; pri[pi] = pr;
+        }
+        if (onProg && (t & 4095) === 0) onProg(t / nT);
+    }
+    miFill(out, pri, W, H); return out;
+}
+/* bo'sh tekselllarni atrofdagi rang bilan to'ldirish (push-pull) — mip darajalarida qora chiziq chiqmasin */
+function miFill(px, mask, W, H) {
+    const lv = []; let w = W, h = H, c = new Float32Array(W * H * 4), m = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) if (mask[i]) { m[i] = 1; c[i * 4] = px[i * 4]; c[i * 4 + 1] = px[i * 4 + 1]; c[i * 4 + 2] = px[i * 4 + 2]; c[i * 4 + 3] = px[i * 4 + 3]; }
+    lv.push({ c, m, w, h });
+    while (w > 1 || h > 1) {
+        const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1), nc = new Float32Array(nw * nh * 4), nm = new Float32Array(nw * nh);
+        for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) { let s = 0; const o = (y * nw + x) * 4; for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) { const X = Math.min(w - 1, x * 2 + dx), Y = Math.min(h - 1, y * 2 + dy), i = Y * w + X, k = m[i]; if (k > 0) { s += k; nc[o] += c[i * 4] * k; nc[o + 1] += c[i * 4 + 1] * k; nc[o + 2] += c[i * 4 + 2] * k; nc[o + 3] += c[i * 4 + 3] * k; } } if (s > 0) { nc[o] /= s; nc[o + 1] /= s; nc[o + 2] /= s; nc[o + 3] /= s; nm[y * nw + x] = 1; } }
+        c = nc; m = nm; w = nw; h = nh; lv.push({ c, m, w, h });
+    }
+    for (let l = lv.length - 2; l >= 0; l--) { const L = lv[l], U = lv[l + 1]; for (let y = 0; y < L.h; y++) for (let x = 0; x < L.w; x++) { const i = y * L.w + x; if (L.m[i] > 0) continue; const j = Math.min(U.h - 1, y >> 1) * U.w + Math.min(U.w - 1, x >> 1); L.c[i * 4] = U.c[j * 4]; L.c[i * 4 + 1] = U.c[j * 4 + 1]; L.c[i * 4 + 2] = U.c[j * 4 + 2]; L.c[i * 4 + 3] = U.c[j * 4 + 3]; L.m[i] = 1; } }
+    const L = lv[0]; for (let i = 0; i < W * H; i++) if (!mask[i]) { px[i * 4] = L.c[i * 4]; px[i * 4 + 1] = L.c[i * 4 + 1]; px[i * 4 + 2] = L.c[i * 4 + 2]; px[i * 4 + 3] = L.c[i * 4 + 3]; }
+}
+
+/* ===== MI: ishlov berish rejasi (Worker ichida): soddalashtirish darajalari, kerak bo'lsa yangi atlas + bake, kolliziya ===== */
+function miRekey(m) { // bir xil (joy, uv, material, rang) — bitta vertex (normal bo'yicha bo'linganlar birlashadi)
+    const n = m.pos.length / 3, pb = new Int32Array(m.pos.buffer, m.pos.byteOffset, n * 3), map = new Int32Array(n), keep = [];
+    let cap = 1; while (cap < n * 2) cap <<= 1; const tab = new Int32Array(cap).fill(-1), msk = cap - 1;
+    const uvk = i => m.uv ? [Math.round(m.uv[i * 2] * 1e6) | 0, Math.round(m.uv[i * 2 + 1] * 1e6) | 0] : [0, 0];
+    for (let i = 0; i < n; i++) {
+        const [u, v] = uvk(i), mt = m.vmat ? m.vmat[i] : 0, cc = m.col ? (m.col[i * 4] | m.col[i * 4 + 1] << 8 | m.col[i * 4 + 2] << 16 | m.col[i * 4 + 3] << 24) : 0;
+        let s = (Math.imul(pb[i * 3], 0x9E3779B1) ^ Math.imul(pb[i * 3 + 1], 0x85EBCA77) ^ Math.imul(pb[i * 3 + 2], 0xC2B2AE3D) ^ Math.imul(u, 0x27D4EB2F) ^ Math.imul(v, 0x165667B1) ^ Math.imul(mt + 1, 0x61C88647) ^ cc) >>> 0 & msk;
+        for (;;) { const e = tab[s]; if (e < 0) { tab[s] = i; map[i] = keep.length; keep.push(i); break; } const [eu, ev] = uvk(e); if (pb[e * 3] === pb[i * 3] && pb[e * 3 + 1] === pb[i * 3 + 1] && pb[e * 3 + 2] === pb[i * 3 + 2] && eu === u && ev === v && (m.vmat ? m.vmat[e] === mt : true) && (m.col ? (m.col[e * 4] | m.col[e * 4 + 1] << 8 | m.col[e * 4 + 2] << 16 | m.col[e * 4 + 3] << 24) === cc : true)) { map[i] = map[e]; break; } s = (s + 1) & msk; }
+    }
+    const k = keep.length, pos = new Float32Array(k * 3), uv = m.uv ? new Float32Array(k * 2) : null, vmat = m.vmat ? new Uint16Array(k) : null, col = m.col ? new Uint8Array(k * 4) : null;
+    keep.forEach((i, j) => { pos.set(m.pos.subarray(i * 3, i * 3 + 3), j * 3); if (uv) uv.set(m.uv.subarray(i * 2, i * 2 + 2), j * 2); if (vmat) vmat[j] = m.vmat[i]; if (col) col.set(m.col.subarray(i * 4, i * 4 + 4), j * 4); });
+    const idx = new Uint32Array(m.idx.length); let o = 0; for (let t = 0; t < m.idx.length; t += 3) { const a = map[m.idx[t]], b = map[m.idx[t + 1]], c = map[m.idx[t + 2]]; if (a === b || b === c || a === c) continue; idx[o++] = a; idx[o++] = b; idx[o++] = c; }
+    return { pos, uv, vmat, col, idx: idx.slice(0, o) };
+}
+/* P: {mesh, budget:{hi, sa, slod, colG5, colSa}, atlas:{hi, sa, slod}, srcTex:[{w,h,data}|null] (bake manbasi, material bo'yicha), cols:[[r,g,b,a]]}
+   Natija: {hi, sa, slod: {mesh, baked: RGBA|null, size}, colG5, colSa} — mesh larda nrm bor */
+function miProcess(P, post) {
+    const say = (s, f) => post({ prog: s, f: f == null ? -1 : f });
+    let M = miRekey(P.mesh); const B = P.budget, R = {}; let T0 = M.idx.length / 3;
+    if (T0 > 4.5e6) { M = miTiles(M, Math.max(B.hi * 4, 1.5e6), say); T0 = M.idx.length / 3; } // juda katta model: avval bo'laklab kamaytiriladi (xotira yetishi uchun)
+    // 1) choklarni saqlab soddalashtirish
+    const lv = [['hi', B.hi], ['sa', B.sa], ['slod', B.slod]];
+    say('Soddalashtirish (tekstura choklarini saqlab)…', 0);
+    let ext = 0; { const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < M.pos.length; i += 3) for (let k = 0; k < 3; k++) { const v = M.pos[i + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; } ext = Math.max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]); }
+    const ERR = { hi: Infinity, sa: 0.004 * ext, slod: 0.015 * ext }, OKF = { hi: 2, sa: 1.3, slod: 1.3 };
+    const lvT = P.forceBake ? [] : lv.filter(x => x[1] < T0), tgts = lvT.map(x => x[1]), snaps = tgts.length ? miSimplifyCore(M, tgts, f => say('Soddalashtirish (tekstura choklarini saqlab)…', f), lvT.map(x => ERR[x[0]])) : [];
+    const pick = t => { if (t >= T0) return M; const i = tgts.indexOf(t); return snaps[i]; };
+    let need = [], src = M; // bake manbasi: choklari saqlangan eng kichik nusxa
+    if (P.forceBake) need = lv.slice(); else for (const [k, t] of lv) { const s = pick(t); const tris = s.idx.length / 3; if (tris <= t * OKF[k]) R[k] = { mesh: s, baked: null }; else need.push([k, t]); if (tris < src.idx.length / 3 && ((s.err || 0) <= ERR.sa || k === 'hi')) src = s; } // bake manbasi: GTA 5 yuqori darajasi (asl UV bilan) — ko'zga farqsiz, ancha tez
+    // 2) choklar to'sib qolgan darajalar va kolliziya: faqat joy bo'yicha soddalashtirish (+ yangi atlas va bake)
+    const W = miWeld(src.pos, src.idx), pt = need.map(x => x[1]).concat([B.colG5, B.colSa]);
+    say('Shakl bo‘yicha soddalashtirish…', 0);
+    const ps = miSimplifyCore({ pos: W.pos, uv: null, idx: W.idx }, pt, f => say('Shakl bo‘yicha soddalashtirish…', f));
+    const byT = new Map(pt.map((t, i) => [t, ps[i]]));
+    const bake = (k, s) => { const size = P.atlas[k]; say('Yangi tekstura atlasi: ' + size + '×' + size + '…', 0);
+        const A = miAtlas(s.pos, s.idx, size, size, size >= 2048 ? 4 : 3);
+        say('Teksturani ko‘chirish (bake) ' + size + '×' + size + '…', 0);
+        const px = miBake({ pos: A.pos, uv: A.uv, idx: A.idx }, { pos: src.pos, uv: src.uv, idx: src.idx, vmat: src.vmat, col: src.col }, P.srcTex, P.cols, size, size, f => say('Teksturani ko‘chirish (bake) ' + size + '×' + size + '…', f));
+        return { mesh: { pos: A.pos, uv: A.uv, idx: A.idx, vmat: new Uint16Array(A.pos.length / 3), col: null }, baked: px, size }; };
+    for (const [k, t] of need) { R[k] = bake(k, byT.get(t)); R[k].p0 = byT.get(t); }
+    say('Normallar…', 0);
+    for (const k of ['hi', 'sa', 'slod']) { R[k].raw = R[k].mesh; R[k].mesh = miNormals(R[k].mesh, 80); }
+    // GTA SA: bitta DFF geometriyasida 60 000 tagacha vertex. Ozgina kamaytirish bilan sig'sa — 1 qism; aks holda 2–3 qism (sifat saqlanadi)
+    for (let it = 0; it < 3; it++) {
+        const nv = R.sa.mesh.pos.length / 3, nt = R.sa.mesh.idx.length / 3; let t2 = 0;
+        const pp = Math.min(3, Math.max(1, Math.ceil(nv * 0.8 / 56000))); if (nv > 58000 * pp) t2 = Math.floor(nt * 56000 * pp / nv); if (!t2) break; // eng kam qism, uchburchaklarni 20% dan ko'p kamaytirmasdan
+        say('GTA SA: vertexlar soni moslanmoqda (' + t2 + ' uchburchak)…', -1);
+        const p0 = R.sa.p0 || null;
+        if (R.sa.baked) { const s2 = miSimplifyCore({ pos: p0 ? p0.pos : W.pos, uv: null, idx: p0 ? p0.idx : W.idx }, [t2])[0]; R.sa = bake('sa', s2); R.sa.p0 = s2; }
+        else { const s2 = miSimplifyCore(R.sa.raw, [t2])[0]; if (s2.idx.length / 3 <= t2 * 1.1) R.sa = { mesh: s2, baked: null }; else { const s3 = miSimplifyCore({ pos: W.pos, uv: null, idx: W.idx }, [t2])[0]; R.sa = bake('sa', s3); R.sa.p0 = s3; } }
+        R.sa.raw = R.sa.mesh; R.sa.mesh = miNormals(R.sa.mesh, 80);
+    }
+    for (const k of ['hi', 'sa', 'slod']) { delete R[k].raw; delete R[k].p0; R[k].mesh = miTriOrder(R[k].mesh); }
+    let cg = byT.get(B.colG5), cs = byT.get(B.colSa); // kolliziya: soddalashtirish yetmasa — katakchalash
+    if (cg.idx.length / 3 > B.colG5 * 1.5) { say('Kolliziya shakli…', -1); cg = miCluster(W.pos, W.idx, B.colG5); }
+    if (cs.idx.length / 3 > B.colSa * 1.5) cs = miCluster(W.pos, W.idx, B.colSa);
+    R.colG5 = { pos: cg.pos, idx: cg.idx }; R.colSa = { pos: cs.pos, idx: cs.idx }; R.srcTris = T0;
+    return R;
+}
+
+/* juda katta modellar (5 mln+ uchburchak): XY bo'yicha bo'laklarga bo'lib, har birini alohida (chegaralari qulflangan holda) kamaytirish */
+function miTiles(M, target, say) {
+    const nT = M.idx.length / 3, nW = M.pos.length / 3, P = M.pos, I = M.idx, mn = [Infinity, Infinity], mx = [-Infinity, -Infinity];
+    for (let i = 0; i < nW; i++) for (let k = 0; k < 2; k++) { const v = P[i * 3 + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
+    const nTile = Math.ceil(nT / 2.5e6), gx = Math.max(1, Math.round(Math.sqrt(nTile * (mx[0] - mn[0]) / Math.max(1e-9, mx[1] - mn[1])))), gy = Math.max(1, Math.ceil(nTile / gx));
+    const tileOf = new Int32Array(nT); for (let t = 0; t < nT; t++) { let cx = 0, cy = 0; for (let k = 0; k < 3; k++) { cx += P[I[t * 3 + k] * 3]; cy += P[I[t * 3 + k] * 3 + 1]; } const x = Math.min(gx - 1, Math.max(0, Math.floor((cx / 3 - mn[0]) / Math.max(1e-9, mx[0] - mn[0]) * gx))), y = Math.min(gy - 1, Math.max(0, Math.floor((cy / 3 - mn[1]) / Math.max(1e-9, mx[1] - mn[1]) * gy))); tileOf[t] = y * gx + x; }
+    // bir nechta bo'lakda ishlatilgan wedge — chegara (qulf); joy bo'yicha ham (choklarning ikkinchi nusxasi)
+    const owner = new Int32Array(nW).fill(-1), border = new Uint8Array(nW);
+    for (let t = 0; t < nT; t++) for (let k = 0; k < 3; k++) { const w = I[t * 3 + k]; if (owner[w] < 0) owner[w] = tileOf[t]; else if (owner[w] !== tileOf[t]) border[w] = 1; }
+    { const Wd = miWeld(P, new Uint32Array(0)).map, pb = new Uint8Array(nW); for (let w = 0; w < nW; w++) if (border[w]) pb[Wd[w]] = 1; for (let w = 0; w < nW; w++) if (pb[Wd[w]]) border[w] = 1; }
+    const outMap = new Map(), pos = [], uv = M.uv ? [] : null, vmat = M.vmat ? [] : null, col = M.col ? [] : null, idx = [];
+    for (let ti = 0; ti < gx * gy; ti++) {
+        const loc = new Int32Array(nW).fill(-1), gl = []; const ix = []; for (let t = 0; t < nT; t++) if (tileOf[t] === ti) for (let k = 0; k < 3; k++) { const w = I[t * 3 + k]; if (loc[w] < 0) { loc[w] = gl.length; gl.push(w); } ix.push(loc[w]); }
+        if (!ix.length) continue; const n = gl.length, sp = new Float32Array(n * 3), su = M.uv ? new Float32Array(n * 2) : null, sm = M.vmat ? new Uint16Array(n) : null, sc = M.col ? new Uint8Array(n * 4) : null, lk = new Uint8Array(n);
+        gl.forEach((w, i) => { sp.set(P.subarray(w * 3, w * 3 + 3), i * 3); if (su) su.set(M.uv.subarray(w * 2, w * 2 + 2), i * 2); if (sm) sm[i] = M.vmat[w]; if (sc) sc.set(M.col.subarray(w * 4, w * 4 + 4), i * 4); lk[i] = border[w]; });
+        const tt = Math.max(1000, Math.round(ix.length / 3 * target / nT)); say('Katta model: ' + (ti + 1) + '/' + (gx * gy) + '-bo‘lak kamaytirilmoqda…', ti / (gx * gy));
+        const r = miSimplifyCore({ pos: sp, uv: su, idx: new Uint32Array(ix), vmat: sm, col: sc, lock: lk }, [tt])[0];
+        const nv = r.pos.length / 3, id2 = new Int32Array(nv);
+        for (let i = 0; i < nv; i++) { const ow = gl[r.src[i]]; let g = outMap.get(ow); if (g === undefined) { g = pos.length / 3; outMap.set(ow, g); pos.push(r.pos[i * 3], r.pos[i * 3 + 1], r.pos[i * 3 + 2]); if (uv) uv.push(r.uv[i * 2], r.uv[i * 2 + 1]); if (vmat) vmat.push(r.vmat[i]); if (col) col.push(r.col[i * 4], r.col[i * 4 + 1], r.col[i * 4 + 2], r.col[i * 4 + 3]); } id2[i] = g; }
+        for (let i = 0; i < r.idx.length; i++) idx.push(id2[r.idx[i]]);
+    }
+    return { pos: new Float32Array(pos), uv: uv ? new Float32Array(uv) : null, vmat: vmat ? new Uint16Array(vmat) : null, col: col ? new Uint8Array(col) : null, idx: new Uint32Array(idx) };
+}
+/* kolliziya uchun zaxira: vertexlarni katakchalarga yig'ish (topologiyani saqlamaydi, lekin istalgan songa yetadi) */
+function miCluster(pos, idx, target) {
+    const n = pos.length / 3, nT = idx.length / 3, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const v = pos[i * 3 + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
+    const ext = Math.max(1e-6, mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]), cid = new Int32Array(n);
+    const run = (res, build) => {
+        const cs = ext / res, map = new Map(); let nc = 0;
+        for (let i = 0; i < n; i++) { const k = Math.floor((pos[i * 3] - mn[0]) / cs) + Math.floor((pos[i * 3 + 1] - mn[1]) / cs) * 4096 + Math.floor((pos[i * 3 + 2] - mn[2]) / cs) * 16777216; let c = map.get(k); if (c === undefined) { c = nc++; map.set(k, c); } cid[i] = c; }
+        const seen = new Set(), out = [];
+        for (let t = 0; t < nT; t++) { let a = cid[idx[t * 3]], b = cid[idx[t * 3 + 1]], c = cid[idx[t * 3 + 2]]; if (a === b || b === c || a === c) continue; const s = [a, b, c].sort((x, y) => x - y), key = s[0] + ',' + s[1] + ',' + s[2]; if (seen.has(key)) continue; seen.add(key); out.push(a, b, c); }
+        if (!build) return out.length / 3;
+        const P = new Float64Array(nc * 3), cnt = new Float64Array(nc); for (let i = 0; i < n; i++) { const c = cid[i]; P[c * 3] += pos[i * 3]; P[c * 3 + 1] += pos[i * 3 + 1]; P[c * 3 + 2] += pos[i * 3 + 2]; cnt[c]++; }
+        const used = new Int32Array(nc).fill(-1), op = [], oi = new Uint32Array(out.length); let m = 0; for (let i = 0; i < out.length; i++) { const c = out[i]; if (used[c] < 0) { used[c] = m++; op.push(P[c * 3] / cnt[c], P[c * 3 + 1] / cnt[c], P[c * 3 + 2] / cnt[c]); } oi[i] = used[c]; }
+        return { pos: new Float32Array(op), idx: oi };
+    };
+    let lo = 4, hi = 4000; while (hi - lo > 2) { const mid = (lo + hi) >> 1; if (run(mid, false) <= target) lo = mid; else hi = mid; }
+    return run(lo, true);
+}
+
+/* uchburchaklar tartibi: vertex indeksi bo'yicha (bo'laklarga bo'linganda chegaradagi vertexlar kam takrorlansin) */
+function miTriOrder(m) {
+    const nT = m.idx.length / 3, key = new Float64Array(nT), ord = new Uint32Array(nT); for (let t = 0; t < nT; t++) { key[t] = Math.min(m.idx[t * 3], m.idx[t * 3 + 1], m.idx[t * 3 + 2]); ord[t] = t; }
+    ord.sort((a, b) => key[a] - key[b]); const idx = new Uint32Array(m.idx.length); for (let i = 0; i < nT; i++) { const t = ord[i]; idx[i * 3] = m.idx[t * 3]; idx[i * 3 + 1] = m.idx[t * 3 + 1]; idx[i * 3 + 2] = m.idx[t * 3 + 2]; }
+    return Object.assign({}, m, { idx });
+}
+
+/* ===== MI: Blender (.blend) o'quvchi — 2.8 … 4.x (siqilmagan yoki gzip). Mesh obyektlar, materiallar, ichiga joylangan rasmlar ===== */
+function miBlendRead(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(buf instanceof ArrayBuffer ? buf : u8.buffer, u8.byteOffset, u8.byteLength), td = new TextDecoder('latin1');
+    const str = (o, n) => { let e = o; const lim = o + n; while (e < lim && u8[e]) e++; return td.decode(u8.subarray(o, e)); };
+    if (str(0, 7) !== 'BLENDER') throw new Error('Bu .blend fayl emas (yoki siqilgan: Blender’da File → Save As → “Compress” ni o‘chirib saqlang).');
+    let ps, le, ver, p, big = false;
+    if (u8[7] === 95 || u8[7] === 45) { ps = u8[7] === 45 ? 8 : 4; le = u8[8] === 118; ver = +str(9, 3); p = 12; }
+    else { const hl = +str(7, 2); ps = u8[9] === 45 ? 8 : 4; le = u8[12] === 118; ver = +str(13, 4); p = hl; big = true; } // Blender 5: "BLENDER17-01v0500"
+    if (ps !== 8 && ps !== 4) throw new Error('.blend: notanish ko‘rsatkich o‘lchami'); if (!le) throw new Error('.blend: big-endian fayl qo‘llab-quvvatlanmaydi');
+    const i32 = o => dv.getInt32(o, true), u32 = o => dv.getUint32(o, true), f32 = o => dv.getFloat32(o, true), i16 = o => dv.getInt16(o, true), u16 = o => dv.getUint16(o, true);
+    const ptr = o => ps === 8 ? dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 4294967296 : dv.getUint32(o, true);
+    const blocks = [];
+    while (p + 16 < u8.length) {
+        const code = str(p, 4); let size, old, sdna, cnt, q;
+        if (big) { sdna = i32(p + 4); old = ptr(p + 8); size = Number(dv.getBigInt64(p + 16, true)); cnt = Number(dv.getBigInt64(p + 24, true)); q = p + 32; }
+        else { size = i32(p + 4); old = ptr(p + 8); q = p + 8 + ps; sdna = i32(q); cnt = i32(q + 4); q += 8; }
+        blocks.push({ code, size, old, sdna, cnt, off: q }); if (code === 'ENDB') break; p = q + size;
+    }
+    /* SDNA */
+    const dna = blocks.find(b => b.code === 'DNA1'); if (!dna) throw new Error('.blend: DNA topilmadi');
+    let o = dna.off; const b0 = o; const al = x => b0 + ((x - b0 + 3) & ~3);
+    const tag = s => { if (str(o, 4) !== s) throw new Error('.blend DNA: ' + s); o += 4; };
+    tag('SDNA'); tag('NAME'); let n = i32(o); o += 4; const names = []; for (let i = 0; i < n; i++) { let e = o; while (u8[e]) e++; names.push(td.decode(u8.subarray(o, e))); o = e + 1; }
+    o = al(o); tag('TYPE'); n = i32(o); o += 4; const types = []; for (let i = 0; i < n; i++) { let e = o; while (u8[e]) e++; types.push(td.decode(u8.subarray(o, e))); o = e + 1; }
+    o = al(o); tag('TLEN'); const tlen = []; for (let i = 0; i < types.length; i++) { tlen.push(i16(o)); o += 2; }
+    o = al(o); tag('STRC'); n = i32(o); o += 4; const structs = [], sidx = new Map();
+    for (let i = 0; i < n; i++) { const t = i16(o), nf = i16(o + 2); o += 4; const f = []; for (let j = 0; j < nf; j++) { f.push([types[i16(o)], names[i16(o + 2)]]); o += 4; } sidx.set(types[t], i); structs.push({ name: types[t], size: tlen[t], f }); }
+    const LAY = new Map();
+    const lay = sn => { let L = LAY.get(sn); if (L) return L; const si = sidx.get(sn); if (si == null) return null; L = {}; let off = 0;
+        for (const [ft, fn] of structs[si].f) { let sz; if (fn[0] === '*' || fn.startsWith('(*')) sz = ps; else { const ti = types.indexOf(ft); sz = tlen[ti]; } let mul = 1; fn.replace(/\[(\d+)\]/g, (_, k) => { mul *= +k; return ''; }); const key = fn.replace(/\[.*$/, '').replace(/^\**/, '').replace(/^\(\*/, '').replace(/\)\(.*$/, ''); L[key] = { o: off, t: ft, p: fn[0] === '*', n: mul }; off += sz * mul; }
+        L.__size = structs[si].size; LAY.set(sn, L); return L; };
+    const F = (sn, base, field) => { const L = lay(sn); return L && L[field] ? base + L[field].o : -1; };
+    /* manzil -> blok: ID bloklari global, DATA bloklari faqat o'z egasi (ID) doirasida (Blender 3.x vaqtincha massivlari bir xil manzilni qayta ishlatadi) */
+    const idMap = new Map(); let scope = null; const scopes = [];
+    for (const b of blocks) { if (b.code === 'DATA') { if (scope) scope.set(b.old, b); } else { scope = new Map(); scope.set(b.old, b); b.scope = scope; scopes.push(scope); if (b.code.length === 2 && b.code !== 'DN') idMap.set(b.old, b); } b.sc = scope; }
+    const deref = (sc, addr) => addr ? (sc && sc.get(addr)) || idMap.get(addr) || null : null;
+    const idName = b => { const o2 = F('ID', b.off, 'name'); return o2 >= 0 ? str(o2 + 2, 64) : ''; };
+    const lbFirst = (off) => ptr(off); // ListBase.first
+    /* materiallar */
+    const lin2s = v => { v = Math.max(0, Math.min(1, v)); return Math.round((v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055) * 255); };
+    const images = new Map(); // IM blok -> {name, path, data}
+    const imgOf = b => {
+        if (!b || b.code !== 'IM') return null; let r = images.get(b); if (r) return r;
+        const path = str(F('Image', b.off, 'name'), 1024).replace(/\\/g, '/'); let data = null;
+        const pf = deref(b.sc, ptr(F('Image', b.off, 'packedfile')));
+        if (pf) { const sz = i32(F('PackedFile', pf.off, 'size')), db = deref(b.sc, ptr(F('PackedFile', pf.off, 'data'))) || deref(pf.sc, ptr(F('PackedFile', pf.off, 'data'))); if (db) data = u8.slice(db.off, db.off + Math.min(sz, db.size)); }
+        r = { name: idName(b), path, data }; images.set(b, r); return r;
+    };
+    /* shader tugunlari: asosiy rang (rasm yoki taxminiy rang) — protsedur materiallar uchun rang rampalari/RGB/Mix o'rtachasi */
+    const evalTree = (ntb, depth) => {
+        if (!ntb || depth > 4) return null; const nodes = [], links = []; let a = lbFirst(F('bNodeTree', ntb.off, 'nodes'));
+        for (let g = 0; a && g < 5000; g++) { const nb = deref(ntb.sc, a); if (!nb) break; nodes.push(nb); a = ptr(nb.off); }
+        a = lbFirst(F('bNodeTree', ntb.off, 'links')); for (let g = 0; a && g < 20000; g++) { const lb = deref(ntb.sc, a); if (!lb) break; links.push({ fn: ptr(F('bNodeLink', lb.off, 'fromnode')), tn: ptr(F('bNodeLink', lb.off, 'tonode')), ts: ptr(F('bNodeLink', lb.off, 'tosock')) }); a = ptr(lb.off); }
+        const nid = nb => str(F('bNode', nb.off, 'idname'), 64), byAddr = new Map(nodes.map(nb => [nb.old, nb]));
+        const ins = nb => { const o2 = []; let s2 = lbFirst(F('bNode', nb.off, 'inputs')); for (let g = 0; s2 && g < 200; g++) { const sb = deref(ntb.sc, s2); if (!sb) break; o2.push(sb); s2 = ptr(sb.off); } return o2; };
+        const outs = nb => { const o2 = []; let s2 = lbFirst(F('bNode', nb.off, 'outputs')); for (let g = 0; s2 && g < 200; g++) { const sb = deref(ntb.sc, s2); if (!sb) break; o2.push(sb); s2 = ptr(sb.off); } return o2; };
+        const sname = sb => str(F('bNodeSocket', sb.off, 'name'), 64), stype = sb => i16(F('bNodeSocket', sb.off, 'type'));
+        const sval = sb => { const dvp = deref(ntb.sc, ptr(F('bNodeSocket', sb.off, 'default_value'))); if (!dvp) return null; const t = stype(sb); if (t === 2) { const vo = F('bNodeSocketValueRGBA', dvp.off, 'value'); return vo >= 0 ? [f32(vo), f32(vo + 4), f32(vo + 8), f32(vo + 12)] : null; } if (t === 0) { const vo = F('bNodeSocketValueFloat', dvp.off, 'value'); return vo >= 0 ? f32(vo) : null; } return null; };
+        const linkTo = (nb, sb) => links.find(l => l.tn === nb.old && l.ts === sb.old);
+        const ramp = nb => { const sb = deref(ntb.sc, ptr(F('bNode', nb.off, 'storage'))); if (!sb) return null; const tot = i16(F('ColorBand', sb.off, 'tot')), d0 = F('ColorBand', sb.off, 'data'), cs = lay('CBData') ? lay('CBData').__size : 24; if (!(tot > 0) || d0 < 0) return null; let c = [0, 0, 0]; for (let i = 0; i < tot; i++) for (let k = 0; k < 3; k++) c[k] += f32(d0 + i * cs + k * 4); return c.map(v => v / tot); };
+        const colorOf = (startAddr) => { // bog'lanish bo'ylab orqaga: rasm topilsa — rasm, aks holda topilgan ranglar o'rtachasi
+            const seen = new Set(), q = [startAddr], cols = [];
+            while (q.length && seen.size < 400) { const x = q.shift(); if (seen.has(x)) continue; seen.add(x); const nb = byAddr.get(x); if (!nb) continue; const id = nid(nb);
+                if (/TexImage/.test(id)) { const im = imgOf(deref(nb.sc, ptr(F('bNode', nb.off, 'id')))); if (im) return { img: im }; }
+                else if (/ValToRGB/.test(id)) { const c = ramp(nb); if (c) cols.push(c); }
+                else if (/ShaderNodeRGB$/.test(id)) { const o0 = outs(nb)[0], c = o0 && sval(o0); if (c) cols.push(c); }
+                else if (/ShaderNodeGroup/.test(id)) { const ev = evalTree(deref(nb.sc, ptr(F('bNode', nb.off, 'id'))), depth + 1); if (ev && ev.img) return ev; if (ev && ev.color) cols.push(ev.color); }
+                else if (/Mix/.test(id)) for (const sb of ins(nb)) if (stype(sb) === 2 && !linkTo(nb, sb)) { const c = sval(sb); if (c) cols.push(c); }
+                for (const l of links) if (l.tn === x) q.push(l.fn);
+            }
+            if (!cols.length) return null; const c = [0, 0, 0]; for (const v of cols) for (let k = 0; k < 3; k++) c[k] += v[k]; return { color: c.map(v => v / cols.length) };
+        };
+        let bsdf = nodes.find(nb => /BsdfPrincipled/.test(nid(nb))) || nodes.find(nb => /Bsdf(Diffuse|Glossy)|Emission/.test(nid(nb)));
+        if (!bsdf) { // material natijasi guruhdan kelsa
+            const outN = nodes.find(nb => /OutputMaterial|NodeGroupOutput/.test(nid(nb))); if (outN) { const sf = ins(outN)[0], L = sf && linkTo(outN, sf); if (L) { const fn = byAddr.get(L.fn); if (fn && /ShaderNodeGroup/.test(nid(fn))) return evalTree(deref(fn.sc, ptr(F('bNode', fn.off, 'id'))), depth + 1); } }
+            return null;
+        }
+        const bi = ins(bsdf), bc = bi.find(sb => /^(Base Color|Color)$/.test(sname(sb))), al3 = bi.find(sb => sname(sb) === 'Alpha'); let res = null;
+        if (bc) { const L = linkTo(bsdf, bc); if (L) res = colorOf(L.fn); if (!res) { const c = sval(bc); if (c) res = { color: c }; } }
+        if (al3 && !linkTo(bsdf, al3)) { const av = sval(al3); if (typeof av === 'number') (res = res || {}).alpha = av; }
+        return res;
+    };
+    const mats = new Map();
+    const matOf = b => {
+        if (!b) return null; let r = mats.get(b); if (r) return r;
+        r = { name: idName(b), color: [204, 204, 204, 255], img: null };
+        const rr = F('Material', b.off, 'r'); if (rr >= 0) r.color = [lin2s(f32(rr)), lin2s(f32(rr + 4)), lin2s(f32(rr + 8)), Math.round(Math.max(0, Math.min(1, f32(F('Material', b.off, 'a')) || 1)) * 255)];
+        const ntb = deref(b.sc, ptr(F('Material', b.off, 'nodetree')));
+        if (ntb) try { const ev = evalTree(ntb, 0); if (ev) { if (ev.img) { r.img = ev.img; r.color = [255, 255, 255, r.color[3]]; } else if (ev.color) r.color = [lin2s(ev.color[0]), lin2s(ev.color[1]), lin2s(ev.color[2]), r.color[3]]; if (ev.alpha != null && ev.alpha < 1) r.color[3] = Math.round(Math.max(0, ev.alpha) * 255); } } catch (e) { /* tugunlar o'qilmasa — oddiy rang */ }
+        mats.set(b, r); return r;
+    };
+    /* CustomData qatlamlari */
+    const cdLayers = (sc, off) => {
+        const lp = ptr(F('CustomData', off, 'layers')), n = i32(F('CustomData', off, 'totlayer')), lb = deref(sc, lp), out = []; if (!lb || !n) return out;
+        const st = lay('CustomDataLayer').__size; for (let i = 0; i < n; i++) { const lo = lb.off + i * st; out.push({ type: i32(F('CustomDataLayer', lo, 'type')), name: str(F('CustomDataLayer', lo, 'name'), 68), data: deref(sc, ptr(F('CustomDataLayer', lo, 'data'))), active: i32(F('CustomDataLayer', lo, 'active')), rnd: i32(F('CustomDataLayer', lo, 'active_rnd')) }); }
+        return out;
+    };
+    /* obyekt dunyo matritsasi: saqlangan obmat (2.8-4.0) yoki loc/rot/size + ota-ona (yangi versiyalar) */
+    const mul4 = (a, b) => { const r = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let rr = 0; rr < 4; rr++) for (let k = 0; k < 4; k++) r[c * 4 + rr] += a[k * 4 + rr] * b[c * 4 + k]; return r; };
+    const rd16 = o2 => { const r = []; for (let i = 0; i < 16; i++) r.push(f32(o2 + i * 4)); return r; };
+    const miObMat = (ob, depth) => {
+        const mo = F('Object', ob.off, 'obmat') >= 0 ? F('Object', ob.off, 'obmat') : F('Object', ob.off, 'object_to_world');
+        if (mo >= 0) { const m = rd16(mo); if (m.some(v => v !== 0)) return m; }
+        const L = F('Object', ob.off, 'loc'), R = F('Object', ob.off, 'rot'), S = F('Object', ob.off, 'size'), Qo = F('Object', ob.off, 'quat'), rm = i16(F('Object', ob.off, 'rotmode'));
+        const sx = f32(S), sy = f32(S + 4), sz = f32(S + 8); let r;
+        if (rm === 0 && Qo >= 0) { const w = f32(Qo), x = f32(Qo + 4), y = f32(Qo + 8), z = f32(Qo + 12); r = [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x), 2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; }
+        else { const ax = f32(R), ay = f32(R + 4), az = f32(R + 8), cx = Math.cos(ax), sx2 = Math.sin(ax), cy = Math.cos(ay), sy2 = Math.sin(ay), cz = Math.cos(az), sz2 = Math.sin(az); r = [cy * cz, cy * sz2, -sy2, sx2 * sy2 * cz - cx * sz2, sx2 * sy2 * sz2 + cx * cz, sx2 * cy, cx * sy2 * cz + sx2 * sz2, cx * sy2 * sz2 - sx2 * cz, cx * cy]; }
+        let m = [r[0] * sx, r[1] * sx, r[2] * sx, 0, r[3] * sy, r[4] * sy, r[5] * sy, 0, r[6] * sz, r[7] * sz, r[8] * sz, 0, f32(L), f32(L + 4), f32(L + 8), 1];
+        const par = idMap.get(ptr(F('Object', ob.off, 'parent'))); if (par && par.code === 'OB' && (depth || 0) < 32) { const pi = F('Object', ob.off, 'parentinv'); m = mul4(mul4(miObMat(par, (depth || 0) + 1), rd16(pi)), m); }
+        return m;
+    };
+    /* obyektlar */
+    const out = { parts: [], mats: [], images: [], version: ver };
+    const matIdx = new Map(); const gm = m => { if (!m) m = { name: 'default', color: [204, 204, 204, 255], img: null }; let i = matIdx.get(m); if (i === undefined) { i = out.mats.length; matIdx.set(m, i); out.mats.push(m); } return i; };
+    for (const ob of blocks) {
+        if (ob.code !== 'OB') continue; const ty = i16(F('Object', ob.off, 'type')); if (ty !== 1) continue; // faqat mesh
+        const vf = F('Object', ob.off, 'visibility_flag'); if (vf >= 0 && (u8[vf] & 4)) continue; // renderda yashirin
+        const me = idMap.get(ptr(F('Object', ob.off, 'data'))); if (!me || me.code !== 'ME') continue; const sc = me.sc;
+        const om = miObMat(ob);
+        const nv = i32(F('Mesh', me.off, 'totvert')), np = i32(F('Mesh', me.off, 'totpoly') >= 0 ? F('Mesh', me.off, 'totpoly') : F('Mesh', me.off, 'faces_num')), nl = i32(F('Mesh', me.off, 'totloop') >= 0 ? F('Mesh', me.off, 'totloop') : F('Mesh', me.off, 'corners_num'));
+        if (!(nv > 0 && np > 0 && nl > 0)) continue;
+        const vd = cdLayers(sc, F('Mesh', me.off, 'vdata') >= 0 ? F('Mesh', me.off, 'vdata') : F('Mesh', me.off, 'vert_data')), ld = cdLayers(sc, F('Mesh', me.off, 'ldata') >= 0 ? F('Mesh', me.off, 'ldata') : F('Mesh', me.off, 'corner_data')), pd = cdLayers(sc, F('Mesh', me.off, 'pdata') >= 0 ? F('Mesh', me.off, 'pdata') : F('Mesh', me.off, 'face_data'));
+        // joylar
+        const P = new Float32Array(nv * 3); let ok = false;
+        const lv = vd.find(l => l.type === 0 && l.data), lp3 = vd.find(l => l.type === 48 && l.name === 'position' && l.data);
+        if (lv) { const st = lv.data.size / nv, co = F('MVert', 0, 'co'); for (let i = 0; i < nv; i++) { const q = lv.data.off + i * st + co; P[i * 3] = f32(q); P[i * 3 + 1] = f32(q + 4); P[i * 3 + 2] = f32(q + 8); } ok = true; }
+        else if (lp3) { for (let i = 0; i < nv * 3; i++) P[i] = f32(lp3.data.off + i * 4); ok = true; }
+        if (!ok) continue;
+        // poligonlar
+        const pStart = new Int32Array(np + 1), pMat = new Int32Array(np); let lvV = null;
+        const lpoly = pd.find(l => l.type === 25 && l.data), lloop = ld.find(l => l.type === 26 && l.data);
+        if (lpoly && lloop) { const st = lpoly.data.size / np, ls = F('MPoly', 0, 'loopstart'), lt = F('MPoly', 0, 'totloop'), lm = F('MPoly', 0, 'mat_nr'); for (let i = 0; i < np; i++) { const q = lpoly.data.off + i * st; pStart[i] = i32(q + ls); pMat[i] = i16(q + lm); } pStart[np] = nl; const lst = lloop.data.size / nl, lvo = F('MLoop', 0, 'v'); lvV = new Int32Array(nl); for (let i = 0; i < nl; i++) lvV[i] = i32(lloop.data.off + i * lst + lvo); }
+        else {
+            const offB = deref(sc, ptr(F('Mesh', me.off, 'poly_offset_indices') >= 0 ? F('Mesh', me.off, 'poly_offset_indices') : F('Mesh', me.off, 'face_offset_indices'))); const cv = ld.find(l => l.type === 11 && l.name === '.corner_vert' && l.data);
+            if (!offB || !cv) continue; for (let i = 0; i <= np; i++) pStart[i] = i32(offB.off + i * 4); lvV = new Int32Array(nl); for (let i = 0; i < nl; i++) lvV[i] = i32(cv.data.off + i * 4);
+            const mi = pd.find(l => l.type === 11 && l.name === 'material_index' && l.data); if (mi) for (let i = 0; i < np; i++) pMat[i] = i32(mi.data.off + i * 4);
+        }
+        // UV (renderdagi faol)
+        const uvL = ld.filter(l => (l.type === 16 || l.type === 49) && l.data); let UV = null;
+        if (uvL.length) { const L0 = uvL.find(l => l.rnd === 1) || uvL[0], st = L0.data.size / nl; UV = new Float32Array(nl * 2); for (let i = 0; i < nl; i++) { UV[i * 2] = f32(L0.data.off + i * st); UV[i * 2 + 1] = f32(L0.data.off + i * st + 4); } }
+        // material slotlari
+        const totcol = Math.max(i16(F('Mesh', me.off, 'totcol')), i32(F('Object', ob.off, 'totcol'))), slots = [];
+        const mArr = deref(sc, ptr(F('Mesh', me.off, 'mat'))), oArr = deref(ob.sc, ptr(F('Object', ob.off, 'mat'))), bits = deref(ob.sc, ptr(F('Object', ob.off, 'matbits')));
+        for (let i = 0; i < Math.max(1, totcol); i++) { let mb = null; if (bits && u8[bits.off + i] && oArr) mb = idMap.get(ptr(oArr.off + i * ps)); if (!mb && mArr && i * ps < mArr.size) mb = idMap.get(ptr(mArr.off + i * ps)); slots.push(gm(mb ? matOf(mb) : null)); }
+        // dunyo koordinatasi (Blender: Z yuqori)
+        const W = new Float32Array(nv * 3); for (let i = 0; i < nv; i++) { const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; W[i * 3] = om[0] * x + om[4] * y + om[8] * z + om[12]; W[i * 3 + 1] = om[1] * x + om[5] * y + om[9] * z + om[13]; W[i * 3 + 2] = om[2] * x + om[6] * y + om[10] * z + om[14]; }
+        const det = om[0] * (om[5] * om[10] - om[6] * om[9]) - om[4] * (om[1] * om[10] - om[2] * om[9]) + om[8] * (om[1] * om[6] - om[2] * om[5]);
+        out.parts.push({ name: idName(ob), pos: W, np, pStart, pMat: pMat.map(m => slots[Math.max(0, Math.min(slots.length - 1, m))]), loopV: lvV, uv: UV, flip: det < 0 });
+    }
+    for (const [, im] of images) out.images.push(im);
+    return out;
+}
+/* .blend natijasini umumiy mesh ko'rinishiga: wedge (v, uv, material) bo'yicha */
+function miBlendToMesh(B) {
+    const pos = [], uv = [], vmat = [], idx = []; let hasUV = false;
+    for (const pt of B.parts) {
+        const key = new Map();
+        const wid = (l, m) => { const v = pt.loopV[l], u = pt.uv ? pt.uv[l * 2] : 0, w = pt.uv ? pt.uv[l * 2 + 1] : 0, k = v + '|' + m + '|' + (pt.uv ? Math.round(u * 1e5) + ',' + Math.round(w * 1e5) : ''); let i = key.get(k); if (i === undefined) { i = pos.length / 3; key.set(k, i); pos.push(pt.pos[v * 3], pt.pos[v * 3 + 1], pt.pos[v * 3 + 2]); uv.push(u, w); vmat.push(m); } return i; };
+        if (pt.uv) hasUV = true;
+        for (let f = 0; f < pt.np; f++) {
+            const s = pt.pStart[f], e = pt.pStart[f + 1], n = e - s, m = pt.pMat[f]; if (n < 3) continue; const ids = []; for (let l = s; l < e; l++) ids.push(wid(l, m));
+            if (n === 3 || n === 4) { const tr = n === 3 ? [0, 1, 2] : [0, 1, 2, 0, 2, 3]; for (let k = 0; k < tr.length; k += 3) pt.flip ? idx.push(ids[tr[k]], ids[tr[k + 2]], ids[tr[k + 1]]) : idx.push(ids[tr[k]], ids[tr[k + 1]], ids[tr[k + 2]]); continue; }
+            const pts = ids.map(i => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]), tr = miEarcut3(pts);
+            for (let k = 0; k < tr.length; k += 3) pt.flip ? idx.push(ids[tr[k]], ids[tr[k + 2]], ids[tr[k + 1]]) : idx.push(ids[tr[k]], ids[tr[k + 1]], ids[tr[k + 2]]);
+        }
+    }
+    return { pos: new Float32Array(pos), uv: hasUV ? new Float32Array(uv) : null, idx: new Uint32Array(idx), vmat: new Uint16Array(vmat), col: null };
+}
+/* ko'pburchakni uchburchaklarga (tekislikka proyeksiya + quloq kesish; noto'g'ri bo'lsa yelpig'ich) */
+function miEarcut3(P) {
+    const n = P.length; let nx = 0, ny = 0, nz = 0; for (let i = 0; i < n; i++) { const a = P[i], b = P[(i + 1) % n]; nx += (a[1] - b[1]) * (a[2] + b[2]); ny += (a[2] - b[2]) * (a[0] + b[0]); nz += (a[0] - b[0]) * (a[1] + b[1]); }
+    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz), drop = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2, i0 = drop === 0 ? 1 : 0, i1 = drop === 2 ? 1 : 2;
+    const Q = P.map(p => [p[i0], p[i1]]); let A2 = 0; for (let i = 0; i < n; i++) { const a = Q[i], b = Q[(i + 1) % n]; A2 += a[0] * b[1] - b[0] * a[1]; } const sg = A2 >= 0 ? 1 : -1;
+    const area = (a, b, c) => ((Q[b][0] - Q[a][0]) * (Q[c][1] - Q[a][1]) - (Q[c][0] - Q[a][0]) * (Q[b][1] - Q[a][1])) * sg;
+    const V = Array.from({ length: n }, (_, i) => i), out = []; let guard = 0;
+    while (V.length > 3 && guard++ < n * n) {
+        let cut = false;
+        for (let i = 0; i < V.length; i++) {
+            const a = V[(i + V.length - 1) % V.length], b = V[i], c = V[(i + 1) % V.length]; if (area(a, b, c) <= 1e-12) continue; let inside = false;
+            for (const d of V) { if (d === a || d === b || d === c) continue; if (area(a, b, d) >= 0 && area(b, c, d) >= 0 && area(c, a, d) >= 0) { inside = true; break; } }
+            if (inside) continue; out.push(a, b, c); V.splice(i, 1); cut = true; break;
+        }
+        if (!cut) break;
+    }
+    if (V.length === 3) out.push(V[0], V[1], V[2]); else if (V.length > 3) { for (let i = 1; i + 1 < V.length; i++) out.push(V[0], V[i], V[i + 1]); }
+    return out;
+}
+
+/* ===== MI: glTF 2.0 (.glb / .gltf) o'quvchi — Sketchfab "glTF" yuklamalari ===== */
+async function miGltfRead(buf, getFile) { // getFile(nomi) -> Promise<ArrayBuffer|null> (tashqi .bin / rasmlar uchun)
+    let u8 = new Uint8Array(buf), json, bin = null; const td = new TextDecoder();
+    if (u8.length >= 12 && u8[0] === 0x67 && u8[1] === 0x6C && u8[2] === 0x54 && u8[3] === 0x46) { // GLB
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength); let p = 12;
+        while (p + 8 <= u8.length) { const len = dv.getUint32(p, true), ty = dv.getUint32(p + 4, true); if (ty === 0x4E4F534A) json = JSON.parse(td.decode(u8.subarray(p + 8, p + 8 + len))); else if (ty === 0x004E4942) bin = u8.subarray(p + 8, p + 8 + len); p += 8 + len; }
+    } else json = JSON.parse(td.decode(u8));
+    if (!json) throw new Error('glTF: JSON topilmadi');
+    const ext = json.extensionsRequired || []; if (ext.includes('KHR_draco_mesh_compression') || ext.includes('EXT_meshopt_compression')) throw new Error('Bu glTF siqilgan (Draco/Meshopt) — siqilmagan glTF yoki OBJ/FBX/BLEND variantini yuklang.');
+    const bufs = []; for (const [i, b] of (json.buffers || []).entries()) {
+        if (b.uri == null) bufs[i] = bin; else if (/^data:/.test(b.uri)) { const s = atob(b.uri.split(',')[1]); const a = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) a[k] = s.charCodeAt(k); bufs[i] = a; }
+        else { const ab = await getFile(decodeURIComponent(b.uri)); if (!ab) throw new Error('glTF: tashqi fayl topilmadi: ' + b.uri); bufs[i] = new Uint8Array(ab); }
+    }
+    const view = i => { const v = json.bufferViews[i], b = bufs[v.buffer || 0]; return { u8: b.subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength), stride: v.byteStride || 0 }; };
+    const NC = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }, CS = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
+    const acc = i => {
+        const a = json.accessors[i], nc = NC[a.type], cs = CS[a.componentType], out = new Float32Array(a.count * nc);
+        if (a.bufferView != null) {
+            const v = view(a.bufferView), st = v.stride || nc * cs, dv = new DataView(v.u8.buffer, v.u8.byteOffset + (a.byteOffset || 0)), nz = !!a.normalized;
+            for (let k = 0; k < a.count; k++) for (let c = 0; c < nc; c++) { const o = k * st + c * cs; let x;
+                switch (a.componentType) { case 5126: x = dv.getFloat32(o, true); break; case 5125: x = dv.getUint32(o, true); break; case 5123: x = dv.getUint16(o, true); if (nz) x /= 65535; break; case 5122: x = dv.getInt16(o, true); if (nz) x = Math.max(-1, x / 32767); break; case 5121: x = dv.getUint8(o); if (nz) x /= 255; break; default: x = dv.getInt8(o); if (nz) x = Math.max(-1, x / 127); }
+                out[k * nc + c] = x; }
+        }
+        if (a.sparse) { const s = a.sparse, iv = view(s.indices.bufferView), vv = view(s.values.bufferView), idv = new DataView(iv.u8.buffer, iv.u8.byteOffset + (s.indices.byteOffset || 0)), vdv = new DataView(vv.u8.buffer, vv.u8.byteOffset + (s.values.byteOffset || 0)), ics = CS[s.indices.componentType];
+            for (let k = 0; k < s.count; k++) { const ix = ics === 4 ? idv.getUint32(k * 4, true) : ics === 2 ? idv.getUint16(k * 2, true) : idv.getUint8(k); for (let c = 0; c < nc; c++) out[ix * nc + c] = a.componentType === 5126 ? vdv.getFloat32((k * nc + c) * 4, true) : 0; } }
+        return out;
+    };
+    /* materiallar */
+    const lin2s = v => Math.round(Math.max(0, Math.min(1, v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)) * 255);
+    const imgCache = new Map();
+    const image = async ti => {
+        if (ti == null || !json.textures || !json.textures[ti]) return null; const t = json.textures[ti]; let si = t.source; if (si == null && t.extensions) { for (const k in t.extensions) if (t.extensions[k] && t.extensions[k].source != null) si = t.extensions[k].source; } if (si == null) return null;
+        if (imgCache.has(si)) return imgCache.get(si); const im = json.images[si]; let r = null;
+        if (im.bufferView != null) r = { name: im.name || ('image' + si), data: view(im.bufferView).u8.slice(), mime: im.mimeType };
+        else if (im.uri && /^data:/.test(im.uri)) { const s = atob(im.uri.split(',')[1]); const a = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) a[k] = s.charCodeAt(k); r = { name: 'image' + si, data: a }; }
+        else if (im.uri) r = { name: decodeURIComponent(im.uri), path: decodeURIComponent(im.uri), data: null };
+        imgCache.set(si, r); return r;
+    };
+    const mats = [];
+    for (const [i, m] of (json.materials || []).entries()) {
+        const pb = m.pbrMetallicRoughness || {}, sg = m.extensions && m.extensions.KHR_materials_pbrSpecularGlossiness; let f = pb.baseColorFactor || (sg && sg.diffuseFactor) || [1, 1, 1, 1];
+        const tex = pb.baseColorTexture ? await image(pb.baseColorTexture.index) : sg && sg.diffuseTexture ? await image(sg.diffuseTexture.index) : null;
+        mats.push({ name: m.name || ('mat' + i), color: [lin2s(f[0]), lin2s(f[1]), lin2s(f[2]), Math.round(Math.max(0, Math.min(1, f[3] == null ? 1 : f[3])) * 255)], img: tex, alpha: m.alphaMode || 'OPAQUE', uvSet: pb.baseColorTexture ? (pb.baseColorTexture.texCoord || 0) : 0 });
+    }
+    const defMat = mats.length; mats.push({ name: 'default', color: [204, 204, 204, 255], img: null });
+    /* tugunlar daraxti */
+    const mul = (a, b) => { const r = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let rr = 0; rr < 4; rr++) for (let k = 0; k < 4; k++) r[c * 4 + rr] += a[k * 4 + rr] * b[c * 4 + k]; return r; };
+    const local = n => { if (n.matrix) return n.matrix.slice(); const t = n.translation || [0, 0, 0], q = n.rotation || [0, 0, 0, 1], s = n.scale || [1, 1, 1], [x, y, z, w] = q;
+        return [(1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y + w * z) * s[0], 2 * (x * z - w * y) * s[0], 0, 2 * (x * y - w * z) * s[1], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z + w * x) * s[1], 0, 2 * (x * z + w * y) * s[2], 2 * (y * z - w * x) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0, t[0], t[1], t[2], 1]; };
+    const pos = [], uv = [], col = [], vmat = [], idx = []; let anyCol = false, anyUV = false;
+    const addPrim = (pr, M) => {
+        const mode = pr.mode == null ? 4 : pr.mode; if (mode < 4) return; const A = pr.attributes; if (A.POSITION == null) return;
+        const mi = pr.material != null ? pr.material : defMat, P = acc(A.POSITION), n = P.length / 3, set = mats[mi] ? mats[mi].uvSet || 0 : 0, T = A['TEXCOORD_' + set] != null ? acc(A['TEXCOORD_' + set]) : null, C = A.COLOR_0 != null ? acc(A.COLOR_0) : null, cn = C ? C.length / n : 0;
+        const base = pos.length / 3, det = M[0] * (M[5] * M[10] - M[6] * M[9]) - M[4] * (M[1] * M[10] - M[2] * M[9]) + M[8] * (M[1] * M[6] - M[2] * M[5]);
+        for (let i = 0; i < n; i++) { const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; pos.push(M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14]); uv.push(T ? T[i * 2] : 0, T ? 1 - T[i * 2 + 1] : 0); vmat.push(mi); if (C) { anyCol = true; col.push(Math.round(Math.min(1, C[i * cn]) * 255), Math.round(Math.min(1, C[i * cn + 1]) * 255), Math.round(Math.min(1, C[i * cn + 2]) * 255), cn > 3 ? Math.round(Math.min(1, C[i * cn + 3]) * 255) : 255); } else col.push(255, 255, 255, 255); }
+        if (T) anyUV = true; const I = pr.indices != null ? acc(pr.indices) : Float32Array.from({ length: n }, (_, i) => i), fl = det < 0;
+        const tri = (a, b, c) => { if (fl) idx.push(base + a, base + c, base + b); else idx.push(base + a, base + b, base + c); };
+        if (mode === 4) for (let i = 0; i + 2 < I.length; i += 3) tri(I[i], I[i + 1], I[i + 2]);
+        else if (mode === 5) for (let i = 0; i + 2 < I.length; i++) (i & 1) ? tri(I[i + 1], I[i], I[i + 2]) : tri(I[i], I[i + 1], I[i + 2]);
+        else if (mode === 6) for (let i = 1; i + 1 < I.length; i++) tri(I[0], I[i], I[i + 1]);
+    };
+    const walk = (ni, P, d) => { const n = json.nodes[ni]; if (!n || d > 64) return; const M = mul(P, local(n)); if (n.mesh != null) for (const pr of json.meshes[n.mesh].primitives) addPrim(pr, M); for (const c of n.children || []) walk(c, M, d + 1); };
+    const I4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], sc = json.scenes ? json.scenes[json.scene || 0] : null;
+    if (sc) for (const r of sc.nodes || []) walk(r, I4, 0); else if (json.meshes) json.meshes.forEach(m => m.primitives.forEach(pr => addPrim(pr, I4)));
+    return { mesh: { pos: new Float32Array(pos), uv: anyUV ? new Float32Array(uv) : null, col: anyCol ? new Uint8Array(col) : null, vmat: new Uint16Array(vmat), idx: new Uint32Array(idx) }, mats, upHint: 'y' };
+}
+
+/* ===== MI: "Model qo'shish" — Sketchfab/boshqa ZIP, OBJ, BLEND, GLB/GLTF -> sifatli GTA 5 + GTA SA mod (Modlar bo'limi) =====
+   Hamma ish brauzerda: fayl serverga yuborilmaydi. Natija brauzer xotirasida (IndexedDB) saqlanadi va Modlar ro'yxatida qoladi. */
+const MI = { recs: new Map(), db: null, busy: false };
+const MI_Q = {
+    hi: { name: 'Yuqori (tavsiya)', g5: 300000, sa: 60000, slod: 15000, colG5: 12000, colSa: 4000, g5Tex: 100e6, saTex: 16e6, g5Max: 4096, saMax: 2048, atlas: { hi: 4096, sa: 2048, slod: 1024 } },
+    mid: { name: 'O‘rta', g5: 150000, sa: 35000, slod: 9000, colG5: 8000, colSa: 3000, g5Tex: 32e6, saTex: 8e6, g5Max: 4096, saMax: 2048, atlas: { hi: 4096, sa: 2048, slod: 1024 } },
+    low: { name: 'Yengil (kuchsiz kompyuter)', g5: 70000, sa: 20000, slod: 5000, colG5: 5000, colSa: 2000, g5Tex: 16e6, saTex: 4e6, g5Max: 2048, saMax: 1024, atlas: { hi: 2048, sa: 1024, slod: 512 } }
+};
+/* --- IndexedDB --- */
+function miDb() { return new Promise((res, rej) => { if (MI.db) return res(MI.db); const r = indexedDB.open('itshakh_uy_model_import', 1); r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('mods')) r.result.createObjectStore('mods', { keyPath: 'id' }); }; r.onsuccess = () => res(MI.db = r.result); r.onerror = () => rej(r.error); }); }
+async function miDbOp(mode, fn) { const db = await miDb(); return new Promise((res, rej) => { const tx = db.transaction('mods', mode), st = tx.objectStore('mods'), q = fn(st); tx.oncomplete = () => res(q && q.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB: bekor qilindi')); }); }
+/* --- ZIP (ichma-ich ZIP ham, katta fayllar: bo'lak-bo'lak, xotiraga to'liq yuklamasdan) --- */
+async function miZip(blob, base, depth) {
+    const len = blob.size, tl = Math.min(len, 65557 + 22), tail = new Uint8Array(await blob.slice(len - tl).arrayBuffer()), td = new DataView(tail.buffer); let e = -1;
+    for (let i = tail.length - 22; i >= 0; i--) if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6) { e = i; break; }
+    if (e < 0) throw new Error('ZIP buzilgan yoki ZIP emas: ' + (base || 'fayl'));
+    let n = td.getUint16(e + 10, true), cs = td.getUint32(e + 12, true), co = td.getUint32(e + 16, true);
+    if ((co === 0xFFFFFFFF || n === 0xFFFF) && e >= 20 && td.getUint32(e - 20, true) === 0x07064b50) { const zo = Number(td.getBigUint64(e - 12, true)), z = new DataView(await blob.slice(zo, zo + 56).arrayBuffer()); n = Number(z.getBigUint64(32, true)); cs = Number(z.getBigUint64(40, true)); co = Number(z.getBigUint64(48, true)); }
+    const cd = new Uint8Array(await blob.slice(co, co + cs).arrayBuffer()), cv = new DataView(cd.buffer), out = []; let p = 0; const u8d = new TextDecoder('utf-8', { fatal: true }), l1 = new TextDecoder('ibm866');
+    for (let i = 0; i < n && p + 46 <= cd.length; i++) {
+        if (cv.getUint32(p, true) !== 0x02014b50) break; const fl = cv.getUint16(p + 8, true), me = cv.getUint16(p + 10, true); let csz = cv.getUint32(p + 20, true), usz = cv.getUint32(p + 24, true), lho = cv.getUint32(p + 42, true); const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
+        const nb = cd.subarray(p + 46, p + 46 + nl); let name; try { name = u8d.decode(nb); } catch (x) { name = l1.decode(nb); }
+        let q = p + 46 + nl; const qe = q + xl; while (q + 4 <= qe) { const id = cv.getUint16(q, true), sz = cv.getUint16(q + 2, true); if (id === 1) { let r = q + 4; if (usz === 0xFFFFFFFF) { usz = Number(cv.getBigUint64(r, true)); r += 8; } if (csz === 0xFFFFFFFF) { csz = Number(cv.getBigUint64(r, true)); r += 8; } if (lho === 0xFFFFFFFF) lho = Number(cv.getBigUint64(r, true)); } q += 4 + sz; }
+        p = qe + cl; if (/\/$/.test(name) || /(^|\/)__MACOSX\//.test(name)) continue;
+        const ent = { path: (base ? base + '/' : '') + name, size: usz, csz, me, lho, zip: blob, enc: !!(fl & 1) };
+        if (/\.zip$/i.test(name) && (depth || 0) < 4 && !ent.enc) { try { out.push(...await miZip(await miEntBlob(ent), ent.path.replace(/\.zip$/i, ''), (depth || 0) + 1)); continue; } catch (x) { console.warn(x); } }
+        out.push(ent);
+    }
+    return out;
+}
+async function miEntRaw(e) { const h = new DataView(await e.zip.slice(e.lho, e.lho + 30).arrayBuffer()), s = e.lho + 30 + h.getUint16(26, true) + h.getUint16(28, true); return e.zip.slice(s, s + e.csz); }
+async function miEntStream(e) { if (e.file) return e.file.stream(); if (e.enc) throw new Error('ZIP ichidagi fayl parol bilan himoyalangan: ' + e.path); const raw = await miEntRaw(e); if (e.me === 0) return raw.stream(); if (e.me === 8) return raw.stream().pipeThrough(new DecompressionStream('deflate-raw')); throw new Error('ZIP siqish usuli qo‘llab-quvvatlanmaydi (' + e.me + '): ' + e.path); }
+async function miEntBlob(e) { if (e.file) return e.file; if (e.me === 0 && !e.enc) return miEntRaw(e); return new Response(await miEntStream(e)).blob(); }
+async function miEntBuf(e) { return (await miEntBlob(e)).arrayBuffer(); }
+async function miCollect(files) {
+    const out = []; for (const f of files) { if (/\.zip$/i.test(f.name)) out.push(...await miZip(f, f.name.replace(/\.zip$/i, ''), 0)); else out.push({ path: f.name, size: f.size, file: f }); }
+    for (const e of out) { e.base = baseName(e.path).toLowerCase(); e.ext = extOf(e.path); } return out;
+}
+const MI_IMG = ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'tga'];
+function miFindFile(files, ref) { // tekstura nomi bo'yicha (papkasiz, katta-kichik harfsiz; kengaytmasi boshqa bo'lsa ham)
+    if (!ref) return null; const b = baseName(String(ref).replace(/\\/g, '/')).toLowerCase(); let f = files.find(e => e.base === b); if (f) return f;
+    const st = b.replace(/\.[^.]+$/, ''); return files.find(e => MI_IMG.includes(e.ext) && e.base.replace(/\.[^.]+$/, '') === st) || null;
+}
+/* --- rasmlar: katta (16K) JPG ni ham kichraytirib o'qiydi; TGA ni o'zi ochadi --- */
+function miTga(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), idl = u8[0], cmt = u8[1], ty = u8[2], w = dv.getUint16(12, true), h = dv.getUint16(14, true), bpp = u8[16], ds = u8[17];
+    if (cmt || ![2, 3, 10, 11].includes(ty)) throw new Error('TGA formati qo‘llab-quvvatlanmaydi'); const bp = bpp >> 3, px = new Uint8ClampedArray(w * h * 4); let p = 18 + idl, i = 0;
+    const put = o => { if (bp === 1) { px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = u8[o]; px[i * 4 + 3] = 255; } else { px[i * 4] = u8[o + 2]; px[i * 4 + 1] = u8[o + 1]; px[i * 4 + 2] = u8[o]; px[i * 4 + 3] = bp === 4 ? u8[o + 3] : 255; } i++; };
+    if (ty < 9) while (i < w * h) { put(p); p += bp; } else while (i < w * h) { const c = u8[p++], n = (c & 127) + 1; if (c & 128) { for (let k = 0; k < n && i < w * h; k++) put(p); p += bp; } else for (let k = 0; k < n && i < w * h; k++) { put(p); p += bp; } }
+    if (!(ds & 32)) { const row = w * 4, t = new Uint8ClampedArray(row); for (let y = 0; y < h >> 1; y++) { const a = y * row, b = (h - 1 - y) * row; t.set(px.subarray(a, a + row)); px.copyWithin(a, b, b + row); px.set(t, b); } }
+    const c = canvasOf(w, h); c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0); return c;
+}
+async function miImgSize(blob) { // JPG/PNG o'lchamini sarlavhadan (butun rasmni ochmasdan)
+    const u = new Uint8Array(await blob.slice(0, Math.min(blob.size, 1 << 19)).arrayBuffer()), dv = new DataView(u.buffer);
+    if (u[0] === 0x89 && u[1] === 0x50) return [dv.getUint32(16), dv.getUint32(20)];
+    if (u[0] === 0xFF && u[1] === 0xD8) { let p = 2; while (p + 9 < u.length) { if (u[p] !== 0xFF) { p++; continue; } const mk = u[p + 1], L = dv.getUint16(p + 2); if (mk >= 0xC0 && mk <= 0xCF && mk !== 0xC4 && mk !== 0xC8 && mk !== 0xCC) return [dv.getUint16(p + 7), dv.getUint16(p + 5)]; p += 2 + L; } }
+    return null;
+}
+const miPow2 = n => { let p = 1; while (p * 2 <= n) p *= 2; return p; };
+async function miDecode(blob, name, maxSide) { // -> {canvas (2 ning darajasi), w0,h0 (asl), alpha}
+    let cv, w0, h0;
+    if (/\.tga$/i.test(name || '')) { cv = miTga(new Uint8Array(await blob.arrayBuffer())); w0 = cv.width; h0 = cv.height; }
+    else { const sz = await miImgSize(blob); let bm; if (sz) { w0 = sz[0]; h0 = sz[1]; } else { bm = await createImageBitmap(blob); w0 = bm.width; h0 = bm.height; }
+        const tw = Math.min(maxSide, miPow2(Math.max(4, w0 * 1.25))), th = Math.min(maxSide, miPow2(Math.max(4, h0 * 1.25))), k = Math.min(1, maxSide / Math.max(tw, th)), W = Math.max(4, tw * k | 0), H = Math.max(4, th * k | 0);
+        if (bm) bm.close(); try { bm = await createImageBitmap(blob, { resizeWidth: W, resizeHeight: H, resizeQuality: 'high' }); } catch (x) { bm = await createImageBitmap(blob); }
+        cv = canvasOf(W, H); const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bm, 0, 0, W, H); bm.close(); }
+    if (cv.width > maxSide || cv.height > maxSide || cv.width !== miPow2(cv.width) || cv.height !== miPow2(cv.height)) { const W = Math.min(maxSide, miPow2(cv.width)), H = Math.min(maxSide, miPow2(cv.height)); cv = resampleCanvas(cv, W, H); }
+    return { canvas: cv, w0, h0, alpha: hasAlphaPixels(cv) };
+}
+/* --- model fayllarini o'qish --- */
+const MI_FMT = { glb: 60, gltf: 55, obj: 50, blend: 45, fbx: 30, '3ds': 25, ply: 20, stl: 15, dae: 10, dff: 5 };
+function miPickModel(files) {
+    const c = files.filter(e => MI_FMT[e.ext]); if (!c.length) return null;
+    c.sort((a, b) => (MI_FMT[b.ext] - MI_FMT[a.ext]) || (b.size - a.size)); return c[0];
+}
+async function miLoadModel(files, onProg) { // -> {mesh, mats:[{name,color,img:{blob,name}|null}], up, src}
+    const f = miPickModel(files); if (!f) throw new Error('ZIP ichida 3D model topilmadi (OBJ, GLB/GLTF, BLEND, 3DS, PLY, STL kerak).');
+    const hint = { glb: 'y', gltf: 'y', obj: 'y', blend: 'z', '3ds': 'z', ply: 'z', stl: 'z', dff: 'z' }[f.ext] || 'y';
+    if (f.ext === 'fbx') throw new Error('FBX hozircha ochilmaydi. Sketchfab’dan shu modelning “glTF” yoki “OBJ” variantini yuklab, o‘shani tanlang.');
+    if (f.ext === 'dae') throw new Error('DAE (Collada) hozircha ochilmaydi. glTF, OBJ yoki BLEND variantini tanlang.');
+    const imgRef = async (ref, data) => { if (data && data.length) return { blob: new Blob([data]), name: ref || 'img.png' }; const e = miFindFile(files, ref); return e ? { blob: await miEntBlob(e), name: e.path } : null; };
+    if (f.ext === 'obj') {
+        const r = await miParseObjStream(await miEntStream(f), f.size, (d, t) => onProg && onProg('OBJ o‘qilmoqda… ' + Math.round(d / 1048576) + ' MB', d / Math.max(1, f.size)));
+        let mtl = {}; for (const lib of r.mtllibs) { const e = miFindFile(files, lib); if (e) Object.assign(mtl, miParseMtl(TD.decode(await miEntBuf(e)))); }
+        if (!Object.keys(mtl).length) for (const e of files) if (e.ext === 'mtl') Object.assign(mtl, miParseMtl(TD.decode(await miEntBuf(e))));
+        const mats = []; for (const nm of r.mats) { const m = mtl[nm] || { name: nm, color: [204, 204, 204, 255], tex: null }; let img = m.tex ? await imgRef(m.tex) : null;
+            if (!img && r.mats.length === 1 && !m.tex) { const ims = files.filter(e => MI_IMG.includes(e.ext) && !/normal|_nrm|bump|rough|metal|spec|_ao|height|disp/i.test(e.base)); if (ims.length === 1) img = await imgRef(ims[0].path); } // fotoskan: MTL siz yagona tekstura
+            const col = m.color.slice(); if (img && (!m.kdSet || (col[0] > 150 && Math.abs(col[0] - col[1]) < 8 && Math.abs(col[1] - col[2]) < 8))) { col[0] = col[1] = col[2] = 255; }
+            mats.push({ name: nm, color: col, img }); }
+        return { mesh: r, mats, up: hint, src: f, srcTris: r.idx.length / 3 };
+    }
+    onProg && onProg('Fayl o‘qilmoqda: ' + baseName(f.path), -1); const buf = await miEntBuf(f);
+    if (f.ext === 'blend') {
+        let ab = buf, u = new Uint8Array(ab); if (u[0] === 0x1F && u[1] === 0x8B) ab = await new Response(new Blob([ab]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        else if (u[0] === 0x28 && u[1] === 0xB5 && u[2] === 0x2F && u[3] === 0xFD) throw new Error('Bu .blend fayl siqilgan (zstd). Blender’da: File → Save As → ⚙ → “Compress” ni o‘chirib qayta saqlang.');
+        const B = miBlendRead(ab), mesh = miBlendToMesh(B); if (!mesh.idx.length) throw new Error('.blend ichida ko‘rinadigan mesh topilmadi.');
+        const mats = []; for (const m of B.mats) mats.push({ name: m.name, color: m.color.slice(), img: m.img ? await imgRef(m.img.path || m.img.name, m.img.data) : null });
+        return { mesh, mats, up: 'z', src: f, srcTris: mesh.idx.length / 3 };
+    }
+    if (f.ext === 'glb' || f.ext === 'gltf') {
+        const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : '';
+        const G = await miGltfRead(buf, async u => { const e = files.find(x => x.path === dir + u) || miFindFile(files, u); return e ? miEntBuf(e) : null; });
+        const mats = []; for (const m of G.mats) mats.push({ name: m.name, color: m.color.slice(), img: m.img ? await imgRef(m.img.path || m.img.name, m.img.data) : null });
+        return { mesh: G.mesh, mats, up: 'y', src: f, srcTris: G.mesh.idx.length / 3 };
+    }
+    // 3DS / PLY / STL / DFF — sahifadagi mavjud o'quvchilar
+    const res = { files: [], find: () => null }, r = f.ext === '3ds' ? import3ds(buf, f.path) : f.ext === 'ply' ? importPly(buf, f.path) : f.ext === 'stl' ? importStl(buf, f.path) : importDff(buf, f.path); void res;
+    const pos = [], uv = [], idx = [], vmat = []; let any = false;
+    for (const me of r.meshes) { const b = pos.length / 3, n = me.pos.length / 3; for (let i = 0; i < n; i++) { pos.push(me.pos[i * 3], me.pos[i * 3 + 1], me.pos[i * 3 + 2]); if (me.uv) { any = true; uv.push(me.uv[i * 2], me.uv[i * 2 + 1]); } else uv.push(0, 0); vmat.push(0); } const nt = me.idx.length / 3; for (let t = 0; t < nt; t++) { const mi = me.tm ? me.tm[t] : 0; for (let k = 0; k < 3; k++) { const v = b + me.idx[t * 3 + k]; vmat[v] = mi; idx.push(v); } } }
+    const mats = []; for (const m of r.mats) mats.push({ name: m.name, color: (m.color || [204, 204, 204, 255]).slice(), img: m.tex ? await imgRef(m.tex) : null });
+    return { mesh: { pos: new Float32Array(pos), uv: any ? new Float32Array(uv) : null, idx: new Uint32Array(idx), vmat: new Uint16Array(vmat), col: null }, mats, up: r.up === 'y' ? 'y' : 'z', src: f, srcTris: idx.length / 3 };
+}
+/* --- yo'nalish: qaysi o'q "tepaga" — yuzalar normallari asimmetriyasi (yer/tom tepaga qaraydi) --- */
+function miGuessUp(mesh, hint) {
+    const P = mesh.pos, I = mesh.idx, nT = I.length / 3, st = Math.max(1, Math.floor(nT / 300000)), pp = [0, 0, 0], nn = [0, 0, 0];
+    for (let t = 0; t < nT; t += st) { const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3, ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2], n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]; for (let k = 0; k < 3; k++) { if (n[k] > 0) pp[k] += n[k]; else nn[k] -= n[k]; } }
+    const as = [0, 1, 2].map(k => (pp[k] - nn[k]) / Math.max(1e-12, pp[k] + nn[k])); let bi = 0; for (let k = 1; k < 3; k++) if (Math.abs(as[k]) > Math.abs(as[bi])) bi = k;
+    if (Math.abs(as[bi]) > 0.22) return (as[bi] < 0 ? '-' : '') + 'xyz'[bi]; return hint || 'y';
+}
+const MI_UP = { z: p => [p[0], p[1], p[2]], '-z': p => [p[0], -p[1], -p[2]], y: p => [p[0], -p[2], p[1]], '-y': p => [p[0], p[2], -p[1]], x: p => [-p[2], p[1], p[0]], '-x': p => [p[2], p[1], -p[0]] };
+function miBox(P, up) { const f = MI_UP[up], mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], st = Math.max(3, Math.floor(P.length / 3 / 400000) * 3); for (let i = 0; i < P.length; i += st) { const q = f([P[i], P[i + 1], P[i + 2]]); for (let k = 0; k < 3; k++) { if (q[k] < mn[k]) mn[k] = q[k]; if (q[k] > mx[k]) mx[k] = q[k]; } } return { mn, mx, size: [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]] }; }
+function miOrient(mesh, up, s) { // joyida: Z tepaga, X/Y markazi 0, eng past nuqta Z=0, metrga masshtab
+    const P = mesh.pos, f = MI_UP[up], n = P.length / 3, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) { const q = f([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]); P[i * 3] = q[0]; P[i * 3 + 1] = q[1]; P[i * 3 + 2] = q[2]; for (let k = 0; k < 3; k++) { if (q[k] < mn[k]) mn[k] = q[k]; if (q[k] > mx[k]) mx[k] = q[k]; } }
+    // yer sathi: eng past nuqta emas, yuzalar bo'yicha 1% kvantil (fotoskanlardagi pastga osilgan shovqin uchlari modelni ko'tarib yubormasin)
+    const I = mesh.idx, nT = I.length / 3, st = Math.max(1, Math.floor(nT / 200000)), zs = []; let A = 0;
+    for (let t = 0; t < nT; t += st) { const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3, ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2], ar = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx); if (ar > 0) { zs.push([Math.min(P[a + 2], P[b + 2], P[c + 2]), ar]); A += ar; } }
+    zs.sort((p, q) => p[0] - q[0]); let g = mn[2], acc = 0; for (const [z, ar] of zs) { acc += ar; if (acc >= A * 0.01) { g = z; break; } } if (!(g >= mn[2])) g = mn[2];
+    const cx = (mn[0] + mx[0]) / 2, cy = (mn[1] + mx[1]) / 2; for (let i = 0; i < n; i++) { P[i * 3] = (P[i * 3] - cx) * s; P[i * 3 + 1] = (P[i * 3 + 1] - cy) * s; P[i * 3 + 2] = (P[i * 3 + 2] - g) * s; }
+    return (mx[2] - g) * s; // yerdan eng baland nuqtagacha
+}
+/* --- Worker (og'ir hisob alohida oqimda: sahifa qotmaydi) --- */
+function miWorker() {
+    const fns = [miSimplifyCore, miWeld, miNormals, miAtlas, miBvh, miRay, miBake, miFill, miRekey, miProcess, miTiles, miCluster, miTriOrder];
+    const src = fns.map(f => f.toString()).join('\n') + '\nonmessage = e => { try { const R = miProcess(e.data, m => postMessage(m)); const tr = []; for (const k of ["hi", "sa", "slod"]) { const r = R[k]; for (const a of [r.mesh.pos, r.mesh.nrm, r.mesh.uv, r.mesh.idx, r.mesh.vmat]) if (a && a.buffer && tr.indexOf(a.buffer) < 0) tr.push(a.buffer); if (r.baked && tr.indexOf(r.baked.buffer) < 0) tr.push(r.baked.buffer); } postMessage({ done: R }, tr); } catch (err) { postMessage({ err: String(err && err.stack || err) }); } };';
+    return new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+}
+function miRun(P, onProg) { return new Promise((res, rej) => { const w = miWorker(); w.onmessage = e => { const d = e.data; if (d.prog) onProg(d.prog, d.f); else if (d.done) { w.terminate(); res(d.done); } else if (d.err) { w.terminate(); rej(new Error(d.err)); } }; w.onerror = e => { w.terminate(); rej(new Error(e.message || 'Worker xatosi')); }; const tr = [P.mesh.pos.buffer, P.mesh.idx.buffer]; if (P.mesh.uv) tr.push(P.mesh.uv.buffer); if (P.mesh.vmat) tr.push(P.mesh.vmat.buffer); if (P.mesh.col) tr.push(P.mesh.col.buffer); for (const t of P.srcTex) if (t && tr.indexOf(t.data.buffer) < 0) tr.push(t.data.buffer); w.postMessage(P, tr); }); }
+/* --- nom --- */
+function miFileName(s) { let b = String(s || 'model').toLowerCase().replace(/\.(zip|obj|glb|gltf|blend|3ds|ply|stl|fbx)$/i, ''); const tr = { 'ў': 'o', 'ғ': 'g', 'қ': 'q', 'ҳ': 'h', 'ш': 'sh', 'ч': 'ch', 'ж': 'j', 'ё': 'yo', 'ю': 'yu', 'я': 'ya', 'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'x', 'ц': 's', 'ы': 'i', 'э': 'e' }; b = b.replace(/[а-яёўғқҳ]/g, c => tr[c] || ''); b = b.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const w = b.split('_').filter(Boolean); let r = ''; for (const x of w) { if ((r ? r + '_' : '').length + x.length > 12) { if (!r) r = x.slice(0, 12); break; } r = r ? r + '_' + x : x; } r = r || 'model'; if (/^\d/.test(r)) r = 'm' + r.slice(0, 11);
+    let n = r, k = 2; while (MODS.some(d => d.file === n)) { n = r.slice(0, 10) + k; k++; } return n; }
+/* --- asosiy: import oynasi --- */
+function miImportCard(box) {
+    const card = el('div', 'card micard'); box.appendChild(card);
+    card.appendChild(el('b', '', '📥 O‘z modelingizni qo‘shish (uy, bino, haykal…)'));
+    card.appendChild(el('div', 'note', 'Sketchfab yoki boshqa saytdan yuklangan <b>ZIP</b> ni (ichida ZIP bo‘lsa ham) yoki model fayllarini tanlang: <b>OBJ</b> (+MTL, rasmlar), <b>GLB/GLTF</b>, <b>BLEND</b>, 3DS, PLY, STL. Sahifa o‘zi: poligonlarni sifatni saqlab kamaytiradi (fotoskanlar 2–3 mln uchburchakdan), teksturani GTA 5 uchun 4096, GTA SA uchun 2048 qiladi, kerak bo‘lsa yangi tekstura atlasi “pishiradi”, kolliziya va LOD yasaydi. Natija shu ro‘yxatda doimiy turadi (brauzer xotirasida) — keyin GTA 5 yoki GTA SA paketini oling.'));
+    const a = el('div', 'acts'), lb = el('label', 'btn pri', '📂 ZIP yoki model fayllarini tanlash'), inp = el('input'); inp.type = 'file'; inp.multiple = true; inp.accept = '.zip,.obj,.mtl,.glb,.gltf,.bin,.blend,.3ds,.ply,.stl,.fbx,.jpg,.jpeg,.png,.webp,.tga,.bmp'; inp.style.display = 'none'; lb.appendChild(inp); lb.style.flex = '1 1 100%'; a.appendChild(lb); card.appendChild(a);
+    inp.addEventListener('change', () => { const fl = Array.from(inp.files || []); inp.value = ''; if (fl.length) miOpen(fl); });
+    card.addEventListener('dragover', e => { e.preventDefault(); card.style.outline = '2px dashed var(--cyan)'; }); card.addEventListener('dragleave', () => { card.style.outline = ''; });
+    card.addEventListener('drop', e => { e.preventDefault(); card.style.outline = ''; const fl = Array.from(e.dataTransfer.files || []); if (fl.length) miOpen(fl); });
+    if (MI.recs.size) card.appendChild(el('div', 'note', 'Yuklangan modellar: <b>' + MI.recs.size + '</b> ta (pastda, “Yuklangan model” belgisi bilan).'));
+}
+function miModal() {
+    let ov = $('miModal'); if (ov) return ov; ov = el('div'); ov.id = 'miModal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(3,6,14,.78);z-index:80;display:none;place-items:center;padding:14px';
+    ov.innerHTML = '<div id="miBox" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(820px,100%);max-height:94vh;overflow:auto;padding:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)"></div>';
+    document.body.appendChild(ov); return ov;
+}
+function miProgUI(box) {
+    const w = el('div'); w.innerHTML = '<div id="miStep" style="font-weight:700;margin:6px 0 6px">…</div><div style="height:8px;border-radius:6px;background:var(--panel2);overflow:hidden;border:1px solid var(--line)"><div id="miBar" style="height:100%;width:0;background:var(--grad);transition:width .2s"></div></div><div id="miLog" class="note" style="margin-top:8px;white-space:pre-line;max-height:180px;overflow:auto"></div>';
+    box.appendChild(w); let last = '';
+    return (s, f) => { const key = String(s).replace(/[\d.,]+\s*(MB|%)?/g, '#'); if (key !== last) { last = key; const lg = $('miLog'); if (lg) { lg.textContent += (lg.textContent ? '\n' : '') + '• ' + s; lg.scrollTop = 1e9; } } const st = $('miStep'); if (st) st.textContent = s; const b = $('miBar'); if (b) { if (f == null || f < 0) { b.style.width = '100%'; b.style.opacity = '.35'; } else { b.style.opacity = '1'; b.style.width = Math.round(Math.max(0, Math.min(1, f)) * 100) + '%'; } } };
+}
+async function miOpen(fl) {
+    if (MI.busy) { toast('Bitta model konvert qilinmoqda — tugashini kuting.', true); return; }
+    MI.busy = true; const ov = miModal(), box = $('miBox'); box.innerHTML = ''; ov.style.display = 'grid';
+    box.appendChild(el('div', 'h', '📥 Model qo‘shish'));
+    const say = miProgUI(box), y = () => new Promise(r => setTimeout(r, 0));
+    const close = () => { ov.style.display = 'none'; box.innerHTML = ''; MI.busy = false; if (MI.v3) { try { MI.v3.r.dispose(); } catch (e) {} MI.v3 = null; } };
+    try {
+        say('Fayllar ochilmoqda…', -1); await y();
+        const files = await miCollect(fl), zipName = (fl.find(f => /\.zip$/i.test(f.name)) || fl[0]).name;
+        const L = await miLoadModel(files, (s, f) => say(s, f)); await y();
+        const nT = L.mesh.idx.length / 3; if (!nT) throw new Error('Modelda uchburchak yo‘q.');
+        say('Tahlil: ' + nT.toLocaleString() + ' uchburchak, ' + L.mats.filter(m => m.img).length + ' tekstura (' + baseName(L.src.path) + ')', 1);
+        await miConfirm(box, L, zipName, close, say);
+    } catch (e) { console.error(e); say('❌ Xato: ' + e.message, 1); const a = el('div', 'acts'); btn(a, 'Yopish', close); box.appendChild(a); MI.busy = false; }
+}
+/* tasdiqlash: oldindan ko'rish (3D), yuqori tomoni, haqiqiy balandligi, nomi, sifat */
+async function miConfirm(box, L, zipName, close, say) {
+    const up0 = miGuessUp(L.mesh, L.up); let up = up0;
+    const ui = el('div'); box.appendChild(ui);
+    const cv = el('canvas'); cv.style.cssText = 'width:100%;height:320px;border-radius:10px;background:#0a1122;display:block;margin:10px 0'; ui.appendChild(cv);
+    const info = el('div', 'note'); ui.appendChild(info);
+    const nm = el('label', 'f', '<span>Nomi (ro‘yxatda)</span>'), ni = el('input', 'in'); ni.value = (t => t.charAt(0).toUpperCase() + t.slice(1))(zipName.replace(/\.(zip|obj|glb|gltf|blend|3ds|ply|stl)$/i, '').replace(/[-_]+/g, ' ').trim()); nm.appendChild(ni); ui.appendChild(nm);
+    const ul = el('div', 'lbl', 'Yuqori tomoni (model yotib qolsa — boshqasini tanlang)'); ui.appendChild(ul); const ua = el('div', 'acts'); ui.appendChild(ua);
+    const hw = el('label', 'f', '<span>Haqiqiy balandligi (metr)</span>'), hi = el('input', 'in'); hi.type = 'number'; hi.step = '0.1'; hi.min = '0.5'; hi.max = '2000'; hw.appendChild(hi); ui.appendChild(hw);
+    ui.appendChild(el('div', 'note', 'Model birligi har doim metr emas (ayniqsa dron/fotoskanlarda). Eng baland nuqtaning <b>haqiqiy</b> balandligini yozing — masalan, Registondagi Ulug‘bek madrasasi minoralari ~33 m.'));
+    const qw = el('label', 'f', '<span>Sifat</span>'), qs = el('select', 'in'); for (const k in MI_Q) { const o = el('option', '', MI_Q[k].name); o.value = k; qs.appendChild(o); } qw.appendChild(qs); ui.appendChild(qw);
+    const qn = el('div', 'note'); ui.appendChild(qn); const updQ = () => { const q = MI_Q[qs.value]; qn.innerHTML = 'GTA 5: ' + q.g5.toLocaleString() + ' uchburchakgacha, tekstura ' + q.g5Max + ' gacha (+2 ta LOD). GTA SA: ' + q.sa.toLocaleString() + ' uchburchakgacha, tekstura ' + q.saMax + ' gacha. Kolliziya: alohida soddalashtirilgan shakl.'; }; qs.addEventListener('change', updQ); updQ();
+    // oldindan ko'rish
+    const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true }); R.setPixelRatio(Math.min(2, window.devicePixelRatio || 1)); R.setClearColor(0x0a1122); const sc = new THREE.Scene(); sc.add(new THREE.AmbientLight(0xffffff, 0.75)); const dl = new THREE.DirectionalLight(0xffffff, 0.55); dl.position.set(1, 2, 1.5); sc.add(dl);
+    const cam = new THREE.PerspectiveCamera(40, 1, 0.01, 1e6), ctl = new THREE.OrbitControls(cam, cv); MI.v3 = { r: R };
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(L.mesh.pos, 3)); if (L.mesh.uv) g.setAttribute('uv', new THREE.BufferAttribute(L.mesh.uv, 2));
+    const groups = new Map(), pst = Math.max(1, Math.ceil(L.mesh.idx.length / 3 / 4e6)); { const I = L.mesh.idx, vm = L.mesh.vmat; for (let t = 0; t < I.length / 3; t += pst) { const m = vm ? vm[I[t * 3]] : 0; let a = groups.get(m); if (!a) groups.set(m, a = []); a.push(t); } }
+    const ix = new Uint32Array(Math.ceil(L.mesh.idx.length / 3 / pst) * 3), mats3 = []; { let p = 0, gi = 0; for (const [m, ts] of groups) { const s = p; for (const t of ts) { ix[p++] = L.mesh.idx[t * 3]; ix[p++] = L.mesh.idx[t * 3 + 1]; ix[p++] = L.mesh.idx[t * 3 + 2]; } g.addGroup(s, p - s, gi++); const M = L.mats[m] || { color: [204, 204, 204, 255] }; mats3.push(new THREE.MeshLambertMaterial({ color: new THREE.Color(M.color[0] / 255, M.color[1] / 255, M.color[2] / 255), side: THREE.DoubleSide })); M._3 = mats3[mats3.length - 1]; } }
+    g.setIndex(new THREE.BufferAttribute(ix.subarray(0, Array.from(groups.values()).reduce((a, b) => a + b.length * 3, 0)), 1)); g.computeVertexNormals(); const mesh = new THREE.Mesh(g, mats3); const piv = new THREE.Group(); piv.add(mesh); sc.add(piv); let alive = true;
+    (async () => { for (const M of L.mats) { if (!alive) return; if (!M.img || !M._3) continue; try { const d = await miDecode(M.img.blob, M.img.name, 2048); const tx = new THREE.CanvasTexture(d.canvas); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = 4; M._3.map = tx; M._3.needsUpdate = true; M._prev = d; } catch (e) { console.warn(e); } } })();
+    const ROT = { z: [0, 0, 0], '-z': [Math.PI, 0, 0], y: [Math.PI / 2, 0, 0], '-y': [-Math.PI / 2, 0, 0], x: [0, -Math.PI / 2, 0], '-x': [0, Math.PI / 2, 0] };
+    const fit = () => {
+        const B = miBox(L.mesh.pos, up), s = B.size, D = Math.max(s[0], s[1], s[2]) || 1; piv.position.set(0, 0, 0); piv.rotation.set(-Math.PI / 2, 0, 0); mesh.rotation.set(...ROT[up]); mesh.position.set(0, 0, 0);
+        piv.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(mesh), c = bb.getCenter(new THREE.Vector3()); mesh.position.sub(new THREE.Vector3().copy(c).applyMatrix4(new THREE.Matrix4().copy(piv.matrixWorld).invert())); piv.updateMatrixWorld(true);
+        const bb2 = new THREE.Box3().setFromObject(mesh); piv.position.y = -bb2.min.y; cam.near = D / 500; cam.far = D * 50; cam.position.set(D * 0.75, D * 0.38 + s[2] * 0.35, D * 0.95); ctl.target.set(0, s[2] * 0.45, 0); cam.updateProjectionMatrix(); ctl.update();
+        const H0 = s[2]; let hv = H0; if (H0 > 1500) hv = H0 / 100; else if (H0 < 0.3) hv = H0 * 100; hi.value = String(Math.round(Math.max(0.5, Math.min(2000, hv)) * 10) / 10);
+        info.innerHTML = 'Asl model: <b>' + (L.srcTris).toLocaleString() + '</b> uchburchak, ' + L.mats.length + ' material, ' + L.mats.filter(m => m.img).length + ' tekstura · fayl: ' + esc(baseName(L.src.path)) + (pst > 1 ? ' · <i>oldindan ko‘rishda har ' + pst + '-uchburchak ko‘rsatilgan (model juda katta)</i>' : '') + '<br>O‘lchami (model birligida): ' + s.map(v => v < 10 ? v.toFixed(2) : v.toFixed(1)).join(' × ') + ' (eni × bo‘yi × balandligi)' + (H0 > 1500 ? ' — juda katta, ehtimol santimetrda; balandlik 100 ga bo‘lindi.' : '');
+        ua.querySelectorAll('button').forEach(b => b.classList.toggle('pri', b.dataset.u === up));
+    };
+    for (const [u, t] of [['z', 'Z ↑'], ['y', 'Y ↑'], ['-z', '−Z ↑'], ['-y', '−Y ↑'], ['x', 'X ↑'], ['-x', '−X ↑']]) { const b = btn(ua, t + (u === up0 ? ' (avto)' : ''), () => { up = u; fit(); }); b.dataset.u = u; }
+    const loop = () => { if (!alive) return; const w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== Math.round(w * R.getPixelRatio()) || cv.height !== Math.round(h * R.getPixelRatio())) { R.setSize(w, h, false); cam.aspect = w / Math.max(1, h); cam.updateProjectionMatrix(); } ctl.update(); R.render(sc, cam); requestAnimationFrame(loop); };
+    fit(); loop();
+    const acts = el('div', 'acts'); ui.appendChild(acts);
+    const stop = () => { alive = false; g.dispose(); mats3.forEach(m => { if (m.map) m.map.dispose(); m.dispose(); }); };
+    const go = btn(acts, '✅ Konvert qilish (GTA 5 + GTA SA)', async () => {
+        const H = parseFloat(hi.value); if (!(H > 0.1)) { toast('Balandlikni kiriting.', true); return; }
+        go.disabled = true; R.domElement.style.opacity = '.5'; let pv = null; try { R.render(sc, cam); pv = miThumb(cv); } catch (e) {}
+        stop(); ui.querySelectorAll('input,select,button').forEach(x => x.disabled = true);
+        try { await miConvert(L, { up, H, name: ni.value.trim() || 'Model', file: miFileName(zipName), q: MI_Q[qs.value], qk: qs.value, pv }, say); const fin = el('div', 'acts'); const b = btn(fin, 'Yopish va ro‘yxatga o‘tish', () => { close(); renderMods(); const c = document.querySelector('#pMod .card.miNew'); if (c) c.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 'pri'); b.style.flex = '1 1 100%'; box.appendChild(fin); MI.busy = false; }
+        catch (e) { console.error(e); say('❌ Xato: ' + e.message, 1); const a = el('div', 'acts'); btn(a, 'Yopish', close); box.appendChild(a); MI.busy = false; }
+    }, 'pri'); go.style.flex = '1 1 60%';
+    btn(acts, 'Bekor qilish', () => { stop(); close(); });
+}
+function miThumb(cv) { const c = canvasOf(480, 300), g = c.getContext('2d'); g.fillStyle = '#0a1122'; g.fillRect(0, 0, 480, 300); const k = Math.min(480 / cv.width, 300 / cv.height); g.drawImage(cv, (480 - cv.width * k) / 2, (300 - cv.height * k) / 2, cv.width * k, cv.height * k); return c.toDataURL('image/jpeg', 0.85); }
+const miTexSize = (n, budget, mx) => { let s = mx; while (s > 256 && n * s * s > budget) s >>= 1; return s; };
+/* konvert: worker -> SA DFF/TXD, GTA 5 darajalari -> IndexedDB */
+async function miConvert(L, o, say) {
+    const y = () => new Promise(r => setTimeout(r, 0)), q = o.q, id = 'mi_' + Date.now().toString(36), file = o.file;
+    const B0 = miBox(L.mesh.pos, o.up), s = o.H / Math.max(1e-9, B0.size[2]), zTop = miOrient(L.mesh, o.up, s);
+    // teksturalar (GTA 5 o'lchamida) va bake manbalari
+    const texd = L.mats.map(() => null), used = new Set(); { const vm = L.mesh.vmat, I = L.mesh.idx; for (let i = 0; i < I.length; i += 3) used.add(vm ? vm[I[i]] : 0); }
+    const nImg = L.mats.filter((m, i) => m.img && used.has(i)).length, g5S = miTexSize(Math.max(1, nImg), q.g5Tex, q.g5Max);
+    for (let i = 0; i < L.mats.length; i++) { const m = L.mats[i]; if (!m.img || !used.has(i)) continue; say('Tekstura: ' + baseName(m.img.name) + '…', i / L.mats.length); try { texd[i] = await miDecode(m.img.blob, m.img.name, g5S); } catch (e) { console.warn(e); say('⚠ Tekstura ochilmadi: ' + baseName(m.img.name) + ' (' + e.message + ') — rang ishlatiladi', -1); } await y(); }
+    const srcTex = texd.map(t => t ? { w: t.canvas.width, h: t.canvas.height, data: new Uint8Array(t.canvas.getContext('2d').getImageData(0, 0, t.canvas.width, t.canvas.height).data.buffer) } : null);
+    const cols = L.mats.map(m => [m.color[0], m.color[1], m.color[2], 255]);
+    const hasCol = !!L.mesh.col && !texd.some(Boolean);
+    say('Og‘ir hisob boshlandi (alohida oqimda — sahifa qotmaydi)…', 0);
+    const R = await miRun({ mesh: L.mesh, budget: { hi: q.g5, sa: q.sa, slod: q.slod, colG5: q.colG5, colSa: q.colSa }, atlas: q.atlas, srcTex, cols, forceBake: hasCol }, (s2, f) => say(s2, f));
+    // darajalar -> materiallar + teksturalar
+    const tex = new Map(), keyOf = i => file + '_t' + i;
+    for (let i = 0; i < texd.length; i++) if (texd[i]) tex.set(keyOf(i), { canvas: texd[i].canvas, alpha: texd[i].alpha, max: g5S });
+    const lvl = (k, r, size) => {
+        const me = r.mesh, nT = me.idx.length / 3, tm = new Uint16Array(nT);
+        if (r.baked) { const key = file + '_' + { hi: 'hd', sa: 'sa', slod: 'sl' }[k], c = canvasOf(r.size, r.size), px = new Uint8ClampedArray(r.baked.buffer); for (let i = 3; i < px.length; i += 4) px[i] = 255; c.getContext('2d').putImageData(new ImageData(px, r.size, r.size), 0, 0); tex.set(key, { canvas: c, alpha: false, max: size }); return { mesh: { pos: me.pos, nrm: me.nrm, uv: me.uv, idx: me.idx, tm }, mats: [{ name: key, color: [255, 255, 255, 255], tex: key }] }; }
+        for (let t = 0; t < nT; t++) tm[t] = me.vmat ? me.vmat[me.idx[t * 3]] : 0;
+        return { mesh: { pos: me.pos, nrm: me.nrm, uv: me.uv, idx: me.idx, tm }, mats: L.mats.map((m, i) => ({ name: m.name || ('mat' + i), color: m.color.slice(), tex: texd[i] ? keyOf(i) : '' })) };
+    };
+    const LV = { hi: lvl('hi', R.hi, q.atlas.hi), lod: lvl('sa', R.sa, q.atlas.sa), slod: lvl('slod', R.slod, q.atlas.slod) };
+    const g5Real = R.hi.baked ? R.hi.size : Math.max(4, ...texd.filter(Boolean).map(t => Math.max(t.canvas.width, t.canvas.height)));
+    // GTA SA: DFF + TXD
+    say('GTA SA: DFF va TXD yozilmoqda…', -1); await y();
+    const sa = LV.lod, saKeys = Array.from(new Set(sa.mats.map(m => m.tex).filter(Boolean))), saS = miTexSize(Math.max(1, saKeys.length), q.saTex, q.saMax);
+    const dffR = exportDff({ name: file, meshes: [Object.assign({ name: file }, sa.mesh)], mats: sa.mats.map(m => ({ name: m.name, color: m.color.slice(), tex: m.tex, spec: 0 })), tex }, { single: true, prelit: false });
+    const txdR = buildTxd({ tex }, saKeys, { fmt: 'dxt', pot: true, maxSize: saS });
+    // GTA 5 teksturalari (siqilgan rasm sifatida saqlanadi)
+    say('Teksturalar saqlanmoqda…', -1); const g5k = new Set(); for (const k of ['hi', 'lod', 'slod']) for (const m of LV[k].mats) if (m.tex) g5k.add(m.tex);
+    const texs = []; for (const k of g5k) { const t = tex.get(k); const blob = await new Promise(r => t.canvas.toBlob(r, t.alpha ? 'image/png' : 'image/jpeg', 0.93)); texs.push({ key: k, blob, alpha: t.alpha, max: t.max }); }
+    const def = { id, name: o.name, file, draw: Math.round(Math.max(300, Math.min(1500, Math.max(B0.size[0], B0.size[1], B0.size[2]) * s * 10))), realH: Math.round(zTop * 10) / 10, desc: 'Yuklangan model (' + baseName(L.src.path) + ') — sifat: ' + q.name + '.', imp: true, pv: o.pv };
+    const rec = { id, v: 1, def, created: Date.now(), src: { file: baseName(L.src.path), tris: L.srcTris, q: o.qk }, sa: { dff: dffR.bytes, txd: txdR.bytes, parts: dffR.parts, texSize: R.sa.baked ? q.atlas.sa : Math.min(saS, g5Real) }, colSa: R.colSa, g5: { hi: LV.hi, lod: LV.lod, slod: LV.slod, col: R.colG5, texs, texSize: g5Real } };
+    say('Brauzer xotirasiga saqlanmoqda…', -1); await miDbOp('readwrite', st => st.put(rec));
+    MI.recs.set(id, rec); if (!MODS.some(d => d.id === id)) MODS.push(def); MI.fresh = id;
+    const info = 'GTA 5: ' + (LV.hi.mesh.idx.length / 3).toLocaleString() + ' uchburchak (LOD: ' + (LV.lod.mesh.idx.length / 3).toLocaleString() + ' / ' + (LV.slod.mesh.idx.length / 3).toLocaleString() + '), tekstura ' + (R.hi.baked ? q.atlas.hi + ' (yangi atlas)' : g5Real) + '. GTA SA: ' + (sa.mesh.idx.length / 3).toLocaleString() + ' uchburchak' + (dffR.parts > 1 ? ' (' + dffR.parts + ' qism)' : '') + ', tekstura ' + (R.sa.baked ? q.atlas.sa + ' (yangi atlas)' : Math.min(saS, g5Real)) + ', DFF ' + (dffR.bytes.length / 1048576).toFixed(1) + ' MB, TXD ' + (txdR.bytes.length / 1048576).toFixed(1) + ' MB. Kolliziya: GTA 5 ' + (R.colG5.idx.length / 3).toLocaleString() + ', SA ' + (R.colSa.idx.length / 3).toLocaleString() + ' uchburchak.';
+    say('✅ Tayyor: «' + o.name + '» Modlar ro‘yxatiga qo‘shildi. ' + info, 1); toast('Model qo‘shildi: ' + o.name + '. ' + info);
+}
+/* --- yuklangan modni Modlar tizimiga berish --- */
+function miModLoad(id) {
+    let m = MODC.get(id); if (m) return m; const rec = MI.recs.get(id); if (!rec) return null; const def = MODS.find(x => x.id === id) || rec.def;
+    const r = importDff(rec.sa.dff, def.file), texs = new Map(); for (const t of parseTxdBuf(rec.sa.txd)) texs.set(texKey(t.name), { canvas: t.canvas, alpha: t.alpha || hasAlphaPixels(t.canvas) });
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity]; let tris = 0, verts = 0;
+    for (const me of r.meshes) { const P = me.pos; verts += P.length / 3; tris += me.idx.length / 3; for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { const v = P[i + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; } }
+    mn[2] = 0; // yer sathi = 0 (GTA 5 va SA darajalari bir xil koordinatada; soddalashtirishda eng past nuqta o'zgarsa ham model siljimaydi)
+    m = { id, def, dff: rec.sa.dff, txd: rec.sa.txd, r, texs, mn, mx, tris, verts, size: [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]], parts: null, col: null, colSa: rec.colSa, g5: Object.assign({ tex: null }, rec.g5), rec };
+    MODC.set(id, m); return m;
+}
+async function miG5Ready(m) { if (!m || !m.g5 || m.g5.tex) return; const T = new Map(); for (const t of m.g5.texs) { const bm = await createImageBitmap(t.blob), c = canvasOf(bm.width, bm.height); c.getContext('2d').drawImage(bm, 0, 0); bm.close(); T.set(t.key, { canvas: c, alpha: t.alpha, max: t.max }); } m.g5.tex = T; }
+async function miG5ReadyAll() { for (const it of modInst()) if (it.on !== false && MI.recs.has(it.id)) await miG5Ready(modLoad(it.id)); }
+/* GTA 5 uchun: yuqori daraja mats/tex/meshes/col ga qo'shiladi (k — masshtab, a — burilish radian, ox,oy,oz — siljish); LOD lar acc ga */
+function miG5Build(m, id, k, ox, oy, oz, a, mats, tex, meshes, col, acc) {
+    const G = m.g5, ca = Math.cos(a || 0), sa = Math.sin(a || 0);
+    const xf = s => { const n = s.pos.length / 3, pos = new Float32Array(n * 3), nrm = s.nrm ? new Float32Array(n * 3) : null; for (let i = 0; i < n; i++) { const x = s.pos[i * 3] * k, y = s.pos[i * 3 + 1] * k; pos[i * 3] = x * ca - y * sa + ox; pos[i * 3 + 1] = x * sa + y * ca + oy; pos[i * 3 + 2] = s.pos[i * 3 + 2] * k + oz; if (nrm) { const nx = s.nrm[i * 3], ny = s.nrm[i * 3 + 1]; nrm[i * 3] = nx * ca - ny * sa; nrm[i * 3 + 1] = nx * sa + ny * ca; nrm[i * 3 + 2] = s.nrm[i * 3 + 2]; } } return { pos, nrm }; };
+    const add = (lv, M, T, Ms) => { const base = M.length; for (const mt of lv.mats) { let key = ''; if (mt.tex && G.tex && G.tex.get(mt.tex)) { key = mt.tex; T.set(key, G.tex.get(mt.tex)); } M.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 }); } const X = xf(lv.mesh), me = { name: m.def.file, pos: X.pos, nrm: X.nrm, uv: lv.mesh.uv, idx: lv.mesh.idx, tm: Uint32Array.from(lv.mesh.tm, v => v + base) }; Ms.push(me); return me; };
+    const hiMe = add(G.hi, mats, tex, meshes); { const X = xf(G.col); col.push({ pos: X.pos, idx: G.col.idx }); }
+    if (acc) { acc.hi = acc.hi || new Set(); acc.hi.add(hiMe); acc.list = acc.list || []; acc.list.push({ m, xf, add }); }
+    return hiMe;
+}
+/* LOD modellari: hamma narsa (uy, boshqa modlar) o'zgarishsiz, yuklangan modlarning yuqori darajasi o'rniga ularning LOD lari */
+function miLodFinish(meshes, mats, tex, acc) {
+    if (!acc || !acc.list || !acc.list.length) return null; const out = {};
+    for (const L of ['lod', 'slod']) { const M = { meshes: meshes.filter(x => !acc.hi.has(x)), mats: mats.slice(), tex: new Map(tex) }; for (const q of acc.list) q.add(q.m.g5[L], M.mats, M.tex, M.meshes); out[L] = M; }
+    return out;
+}
+function miLodAttach(model, LL, E, tsh) { for (const L of ['lod', 'slod']) if (LL && LL[L]) { model[L] = LL[L]; model[L].texOf = g5TexOf(LL[L], E.g5tx, tsh); } }
+/* kartochkadagi qo'shimchalar */
+function miCardExtras(card, def, m) {
+    const rec = MI.recs.get(def.id); if (!rec) return; if (MI.fresh === def.id) { card.classList.add('miNew'); card.style.outline = '2px solid var(--ok)'; MI.fresh = null; }
+    const g = rec.g5, t = x => (x.mesh.idx.length / 3).toLocaleString();
+    card.insertBefore(el('div', 'note', '📥 <b>Yuklangan model</b> · asl: ' + esc(rec.src.file) + ' (' + rec.src.tris.toLocaleString() + ' △) · GTA 5: ' + t(g.hi) + ' △ + LOD ' + t(g.lod) + '/' + t(g.slod) + ', tekstura ' + g.texSize + ' · GTA SA: ' + t(g.lod) + ' △, tekstura ' + rec.sa.texSize), card.children[2] || null);
+    const a = el('div', 'acts'); card.appendChild(a);
+    btn(a, '🗑 Brauzerdan o‘chirish', async () => {
+        if (!confirm('«' + def.name + '» brauzer xotirasidan butunlay o‘chiriladi (loyihadagi nusxalari ham). Davom etamizmi?')) return;
+        try { await miDbOp('readwrite', st => st.delete(def.id)); } catch (e) { console.error(e); }
+        MI.recs.delete(def.id); MODC.delete(def.id); const i = MODS.findIndex(d => d.id === def.id); if (i >= 0) MODS.splice(i, 1); const L = modInst(); for (let j = L.length - 1; j >= 0; j--) if (L[j].id === def.id) L.splice(j, 1); commit(); updateMods(); renderMods(); toast('O‘chirildi: ' + def.name);
+    });
+}
+async function miInit() {
+    try { const all = await miDbOp('readonly', st => st.getAll()); for (const rec of all || []) { if (!rec || !rec.def || !rec.sa) continue; MI.recs.set(rec.id, rec); if (!MODS.some(d => d.id === rec.id)) MODS.push(rec.def); } if (all && all.length) { try { renderMods(); updateMods(); } catch (e) {} } }
+    catch (e) { console.warn('IndexedDB:', e); }
+}
+/* GTA SA kolliziyasi: oldindan soddalashtirilgan shakldan (har qism uchun bir xil) */
+function miColSa(m, k, name, id) { const pos = Float32Array.from(m.colSa.pos, v => v * k), cm = { pos, idx: m.colSa.idx, tm: new Uint32Array(m.colSa.idx.length / 3) }; return exportCol({ name, meshes: [cm], mats: [{ name: 'c', color: [255, 255, 255, 255], tex: '', spec: 0 }], tex: new Map(), bb: boundsOf([cm]) }, { name, id, mode: 'mesh', minSize: 0, maxTris: 30000, surface: 0 }); }
+
+window.addEventListener('load', () => setTimeout(miInit, 200)); // yuklangan modellar (brauzer xotirasidan)
+window.__MI = { MI, mods: () => MODS, load: id => modLoad(id), parts: (m, k) => modParts(m, k), packSA: (...a) => exportModPack(...a), packG5: (...a) => exportModSoloG5(...a), g5: () => G5UI.initCore() };
 /* ===== MODLAR: sahifaga doimiy joylangan tayyor GTA SA modellari (DFF + TXD) ===== */
 const MODS = [
     { id: 'tvtower', name: 'Toshkent teleminorasi', file: 'tashkent_tv', draw: 1500, realH: 375, desc: 'Toshkent teleradio minorasi — tayyor DFF + TXD (7 qism, teksturali). Sahifaga doimiy kiritilgan.' }
@@ -6358,6 +7477,7 @@ function tvHdApply(m) {
 (function () { try { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); TV_HD.cv = c; try { if (tvHdApply(MODC.get('tvtower')) && typeof renderMods === 'function') renderMods(); } catch (e) {} }; im.src = 'data:image/jpeg;base64,' + TV_HD_JPG; } catch (e) {} })();
 function modLoad(id) {
     let m = MODC.get(id); if (m) return m;
+    if (MI.recs.has(id)) return miModLoad(id);
     if (!MODDATA) MODDATA = JSON.parse($('moddata').textContent); const src = MODDATA[id]; if (!src) return null; const def = MODS.find(x => x.id === id);
     const dff = b64u8(src.dff), txd = b64u8(src.txd), r = importDff(dff, def.file), texs = new Map();
     for (const t of parseTxdBuf(txd)) texs.set(texKey(t.name), { canvas: t.canvas, alpha: t.alpha || hasAlphaPixels(t.canvas) });
@@ -6439,8 +7559,8 @@ function drawModsPlan() {
     }
 }
 /* --- GTA paketi uchun --- */
-const modColOf = (m, k, name, id) => exportCol({ name, meshes: modScaled(m, k).meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
-const modColPart = (m, k, p, name, id) => exportCol({ name, meshes: p.meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
+const modColOf = (m, k, name, id) => m.colSa ? miColSa(m, k, name, id) : exportCol({ name, meshes: modScaled(m, k).meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
+const modColPart = (m, k, p, name, id) => m.colSa ? miColSa(m, k, name, id) : exportCol({ name, meshes: p.meshes, mats: m.r.mats }, { name, id, mode: 'auto', minSize: Math.max(0.1, 0.5 * Math.min(1, k)), maxTris: 30000, surface: 0 });
 const modDraw = (def, k) => Math.round(Math.min(3000, Math.max(100, def.draw * k)));
 function modQuat(rz) { const h = (rz || 0) * Math.PI / 360; return [0, 0, -Math.sin(h), Math.cos(h)].map(v => String(Math.round(v * 10000) / 10000)).join(', '); }
 const fmtN = v => String(Math.round(v * 10000) / 10000);
@@ -7351,8 +8471,9 @@ async function exportModSoloG5(id, bt) {
         if (bt) bt.disabled = true; const m = modLoad(id), def = m.def, c = modSolo(id), E = S.P.exp, k = c.k > 0 ? c.k : 1; g5Defaults(E);
         toast('GTA 5 paketi tayyorlanmoqda: ' + def.name + ' (alohida)…'); await new Promise(r => setTimeout(r, 30));
         const mats = [], tex = new Map(), meshes = [], col = [], oz = -m.mn[2] * k; // pastki qismi Z = 0 (yer)
-        for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const tk = texKey(mt.tex), t = m.texs.get(tk); if (t) { key = 'mod_' + id + '_' + tk; tex.set(key, t); } } mats.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 }); }
-        for (const me of m.r.meshes) {
+        const miAcc = {}; if (m.g5) { await miG5Ready(m); miG5Build(m, id, k, 0, 0, oz, 0, mats, tex, meshes, col, miAcc); } // yuklangan model: GTA 5 uchun alohida yuqori sifat + LOD
+        if (!m.g5) for (const mt of m.r.mats) { let key = ''; if (mt.tex) { const tk = texKey(mt.tex), t = m.texs.get(tk); if (t) { key = 'mod_' + id + '_' + tk; tex.set(key, t); } } mats.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 }); }
+        for (const me of (m.g5 ? [] : m.r.meshes)) {
             const nV = me.pos.length / 3, pos = new Float32Array(nV * 3);
             for (let i = 0; i < nV; i++) { pos[i * 3] = me.pos[i * 3] * k; pos[i * 3 + 1] = me.pos[i * 3 + 1] * k; pos[i * 3 + 2] = me.pos[i * 3 + 2] * k + oz; }
             meshes.push({ name: me.name, pos, nrm: me.nrm ? Float32Array.from(me.nrm) : null, uv: me.uv, idx: me.idx, tm: Uint32Array.from(me.tm) }); col.push({ pos, idx: me.idx });
@@ -7370,6 +8491,7 @@ async function exportModSoloG5(id, bt) {
         const tvFt = id === 'tvtower' ? tvFeet(m, k, oz) : null; // 🦵 oyoqlar yerga kirib tursin (asl modelda uchlari yerdan ~2.5 m balandda)
         if (tvFt) { meshes.push(tvFt); col.push({ pos: tvFt.pos, idx: tvFt.idx }); }
         const model = { name: def.file, meshes, mats, tex, lights: id === 'tvtower' ? (c.glow !== false ? tvNightLights(k, oz, +c.glowPow || 1) : []).concat(tvOk ? tvInteriorLights(tvIn) : []) : null }, tsh = {}, d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
+        if (miAcc.list) miLodAttach(model, miLodFinish(meshes, mats, tex, miAcc), E, tsh);
         const R = await g5Api().buildHouseDlc({ name: def.file, model, colModel: { meshes: col }, texOf: g5TexOf(model, E.g5tx, tsh), doors: [], x: +c.gx || 0, y: +c.gy || 0, z: +c.gz || 0, heading: +c.grot || 0, lodDist: Math.max(3000, modDraw(def, k) * 2),
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const rd = g5Readme(R, { g5x: +c.gx || 0, g5y: +c.gy || 0, g5z: +c.gz || 0, g5rot: +c.grot || 0, g5gar: 'in' }, 0).split('\r\n').filter(l => !/eshik|Eshik|garaj|Garaj/.test(l))
@@ -7419,15 +8541,17 @@ function modAdd(id, again) {
 function renderMods() {
     const box = $('pMod'); if (!box) return; box.innerHTML = '';
     box.appendChild(el('div', 'h', 'Tayyor modlar'));
+    miImportCard(box);
     box.appendChild(el('div', 'note', 'Bu modellar sahifaning ichiga <b>doimiy</b> joylangan (yuklash shart emas). “Loyihaga qo‘shish” — uy bilan birga xaritaga eksport bo‘ladi; yoki alohida GTA paketi qilib saqlang.'));
     for (const def of MODS) {
         const card = el('div', 'card modcard'); let m = null; try { m = modLoad(def.id); } catch (e) { console.error(e); }
-        if (!MODDATA) MODDATA = JSON.parse($('moddata').textContent); const pv = MODDATA[def.id] && MODDATA[def.id].pv; if (pv) { const im = el('img', 'modimg'); im.src = pv; im.alt = def.name; card.appendChild(im); }
+        if (!MODDATA) MODDATA = JSON.parse($('moddata').textContent); const pv = def.pv || (MODDATA[def.id] && MODDATA[def.id].pv); if (pv) { const im = el('img', 'modimg'); im.src = pv; im.alt = def.name; card.appendChild(im); }
         card.appendChild(el('b', '', esc(def.name))); card.appendChild(el('div', 'note', esc(def.desc)));
         if (m) card.appendChild(el('div', 'stat', m.r.meshes.length + ' qism · ' + m.tris.toLocaleString() + ' △ · ' + m.texs.size + ' tekstura · o‘lcham ' + m.size.map(v => v.toFixed(0)).join(' × ') + ' m · DFF ' + (m.dff.length / 1024).toFixed(0) + ' KB, TXD ' + (m.txd.length / 1024).toFixed(0) + ' KB'));
         const a = el('div', 'acts'); card.appendChild(a); const have = modInst().some(i => i.id === def.id), add = btn(a, have ? '👁 Loyihada bor — ko‘rish' : '＋ Loyihaga qo‘shish', () => modAdd(def.id), 'pri'); add.style.flex = '1 1 100%'; if (have) btn(a, '＋ Yana bitta', () => modAdd(def.id, true));
         btn(a, 'GTA paketi (alohida)', () => exportModPack(def.id, modK(modInst().find(i => i.id === def.id)))); btn(a, 'DFF', () => { dlFile(m.dff, def.file + '.dff'); const na = modParts(m, 1).length; if (na > 1) toast('DFF saqlandi. ⚠ Unda ' + na + ' atomik bor — GTA faqat birinchisini ko‘rsatadi. Xaritaga qo‘yish uchun “GTA paketi (alohida)” yoki “Loyihaga qo‘shish” + paket eksportidan foydalaning (u qismlarga ajratadi).', true); }); btn(a, 'TXD', () => dlFile(m.txd, def.file + '.txd')); box.appendChild(card);
         if (m) modSoloUI(card, def, m);
+        if (def.imp) miCardExtras(card, def, m);
     }
     box.appendChild(el('div', 'h', 'Loyihadagi modlar'));
     const list = modInst(); if (!list.length) box.appendChild(el('div', 'note', 'Hozircha yo‘q.'));
@@ -8508,8 +9632,9 @@ async function buildHouseDlc(o) {
     const bsR = y => Math.max(y.radius, Math.hypot(...[0, 1, 2].map(a => Math.max(Math.abs(y.bbMin[a] - y.center[a]), Math.abs(y.bbMax[a] - y.center[a])))));
     const houseMats = matsOf(o.model, o.texOf);
     const ydr = await buildYdr({ name: N, meshes: o.model.meshes, mats: houseMats, colMeshes: o.colModel ? o.colModel.meshes : null, lights: o.model.lights || null });
-    const ydrLod = await buildYdr({ name: N + '_lod', meshes: o.model.meshes, mats: houseMats, colMeshes: null });
-    const ydrSlod = await buildYdr({ name: N + '_slod', meshes: o.model.meshes, mats: houseMats, colMeshes: null });
+    const lodM = o.model.lod, slodM = o.model.slod; // yuklangan modellar: LOD lar haqiqatan soddalashtirilgan (o'z materiallari bilan)
+    const ydrLod = await buildYdr({ name: N + '_lod', meshes: lodM ? lodM.meshes : o.model.meshes, mats: lodM ? matsOf(lodM, lodM.texOf) : houseMats, colMeshes: null });
+    const ydrSlod = await buildYdr({ name: N + '_slod', meshes: slodM ? slodM.meshes : o.model.meshes, mats: slodM ? matsOf(slodM, slodM.texOf) : houseMats, colMeshes: null });
     const lod = Math.max(50, Math.min(4000, +o.lodDist || 1500)), pos = [+o.x || 0, +o.y || 0, +o.z || 0], hd = +o.heading || 0, hr = hd * Math.PI / 180, ch = Math.cos(hr), sh = Math.sin(hr);
     const hdLod = Math.min(350, Math.max(150, Math.round(lod * 0.25)));
     const midLod = Math.max(hdLod + 50, Math.round((hdLod + lod) / 2));
@@ -8526,7 +9651,7 @@ async function buildHouseDlc(o) {
         const L = d.local, wpos = [pos[0] + L[0] * ch - L[1] * sh, pos[1] + L[0] * sh + L[1] * ch, pos[2] + L[2]];
         doors.push({ name: dn, ydr: dy, pos: wpos, heading: (((d.phi || 0) + hd) % 360 + 360) % 360, W: mx[0] - mn[0], H: mx[2] - mn[2], garage: G });
     }
-    const used = new Set([ydr].concat(doors.map(x => x.ydr)).flatMap(y => y.shaders.map(s => s.tex))), texs = [];
+    const used = new Set([ydr, ydrLod, ydrSlod].concat(doors.map(x => x.ydr)).flatMap(y => y.shaders.map(s => s.tex))), texs = [];
     for (const [k, t] of texByKey) if (used.has(k)) texs.push({ name: k, enc: texEncode(t) });
     const ytd = await buildYtd(texs);
     const rad = bsR(ydr), hdTexD = Math.min(180, hdLod);
@@ -8589,10 +9714,11 @@ function renderExportG5(box, E) {
 function g5Merge(X) {
     const list = modInst().filter(i => i.on !== false), colBase = X.colModel || X.model;
     if (!list.length) return { model: X.model, colModel: colBase, nMods: 0 };
-    const meshes = X.model.meshes.slice(), mats = X.model.mats.slice(), tex = new Map(X.model.tex), col = colBase.meshes.slice(), lights = []; let n = 0;
+    const meshes = X.model.meshes.slice(), mats = X.model.mats.slice(), tex = new Map(X.model.tex), col = colBase.meshes.slice(), lights = []; let n = 0; const miAcc = {};
     for (const it of list) {
         const m = modLoad(it.id); if (!m) continue;
         const k = modK(it), a = (it.rz || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), ox = it.x - X.c[0], oy = it.y - X.c[1], oz = it.z || 0, base = mats.length;
+        if (m.g5) { miG5Build(m, it.id, k, ox, oy, oz, a, mats, tex, meshes, col, miAcc); n++; continue; } // yuklangan model
         for (const mt of m.r.mats) {
             let key = ''; if (mt.tex) { const tk = texKey(mt.tex), t = m.texs.get(tk); if (t) { key = 'mod_' + it.id + '_' + tk; tex.set(key, t); } }
             mats.push({ name: mt.name, color: (mt.color || [255, 255, 255, 255]).slice(), tex: key, spec: 0 });
@@ -8615,7 +9741,7 @@ function g5Merge(X) {
         }
         n++;
     }
-    return { model: Object.assign({}, X.model, { meshes, mats, tex, lights: lights.length ? lights : null }), colModel: Object.assign({}, colBase, { meshes: col }), nMods: n };
+    return { model: Object.assign({}, X.model, { meshes, mats, tex, lights: lights.length ? lights : null, miLod: miLodFinish(meshes, mats, tex, miAcc) }), colModel: Object.assign({}, colBase, { meshes: col }), nMods: n };
 }
 /* material -> tekstura (2 ning darajasi, <= maks.): rang teksturaga qo'shiladi (GTA 5 shaderida material rangi yo'q) */
 function g5TexOf(model, txMax, sh) { // sh: uy va eshiklar uchun umumiy nomlar ro'yxati (bir xil nom — bir xil tekstura)
@@ -8628,7 +9754,7 @@ function g5TexOf(model, txMax, sh) { // sh: uy va eshiklar uchun umumiy nomlar r
         let r = cache.get(key); if (r) return r;
         let w = 8, h = 8, px;
         if (t) {
-            const cv0 = t.canvas, mx = t.hd ? 4096 : Math.max(4, txMax || 1024); /* 4K minora teksturasi: chegarasiz */ w = isPow2(cv0.width) ? cv0.width : nearPow2(cv0.width); h = isPow2(cv0.height) ? cv0.height : nearPow2(cv0.height);
+            const cv0 = t.canvas, mx = t.max ? t.max : t.hd ? 4096 : Math.max(4, txMax || 1024); /* 4K minora teksturasi: chegarasiz */ w = isPow2(cv0.width) ? cv0.width : nearPow2(cv0.width); h = isPow2(cv0.height) ? cv0.height : nearPow2(cv0.height);
             while (w > mx || h > mx) { w = Math.max(4, w >> 1); h = Math.max(4, h >> 1); } w = Math.max(4, w); h = Math.max(4, h);
             px = new Uint8ClampedArray(resampleCanvas(cv0, w, h).getContext('2d').getImageData(0, 0, w, h).data);
             if (!white) for (let p = 0; p < px.length; p += 4) { px[p] = px[p] * col[0] / 255; px[p + 1] = px[p + 1] * col[1] / 255; px[p + 2] = px[p + 2] * col[2] / 255; px[p + 3] = px[p + 3] * col[3] / 255; }
@@ -8671,7 +9797,7 @@ async function exportG5() {
     try {
         if (bt) bt.disabled = true; toast('GTA 5 paketi tayyorlanmoqda… (model, tekstura, kolliziya)'); await new Promise(r => setTimeout(r, 30));
         const X = await prepExport(); if (!X) return; const E = X.E; g5Defaults(E);
-        const M = g5Merge(X), d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
+        await miG5ReadyAll(); const M = g5Merge(X), d = new Date(), mon = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][d.getUTCMonth()];
         const gm = E.g5gar === 'out' || E.g5gar === 'swing' ? E.g5gar : 'in';
         // garaj: GTA 5 ning o'z garaj eshigi turi (yaqinlashganda o'zi yuqoriga ko'tariladi); koordinata boshi — eshik pastki markazi
         const tsh = {}, doors = (X.doors || []).map((dr, k) => {
@@ -8679,6 +9805,7 @@ async function exportG5() {
             const pr = dr.phi * Math.PI / 180, off = gar ? dr.W / 2 : 0;
             return { model: lm, texOf: g5TexOf(lm, E.g5tx, tsh), local: [dr.x + Math.cos(pr) * off - X.c[0], dr.y + Math.sin(pr) * off - X.c[1], dr.z], phi: dr.phi + (gar && gm === 'out' ? 180 : 0), garage: gar };
         }).filter(Boolean);
+        if (M.model.miLod) miLodAttach(M.model, M.model.miLod, E, tsh);
         const R = await g5Api().buildHouseDlc({ name: X.name, model: M.model, colModel: M.colModel, texOf: g5TexOf(M.model, E.g5tx, tsh), doors, x: E.g5x, y: E.g5y, z: E.g5z, heading: E.g5rot || 0, lodDist: E.g5draw,
             stamp: String(d.getUTCDate()).padStart(2, '0') + ' ' + mon + ' ' + d.getUTCFullYear() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') });
         const files = [{ name: R.name + '/dlc.rpf', data: R.rpf }, { name: 'README.txt', data: TE.encode(g5Readme(R, E, M.nMods)) }].concat([{ name: 'alohida/_manifest.ymf', data: R.files.ymf }, { name: 'alohida/' + R.name + '_lod.ydr', data: R.files.ydrLod }, { name: 'alohida/' + R.name + '_slod.ydr', data: R.files.ydrSlod }, { name: 'alohida/' + R.name + '_lod.ymap', data: R.files.ymapLod }], ['ydr', 'ytd', 'ytyp', 'ymap'].map(k => ({ name: 'alohida/' + R.name + '.' + k, data: R.files[k] })), R.doorFiles.map(f => ({ name: 'alohida/' + f.name, data: f.data })));
