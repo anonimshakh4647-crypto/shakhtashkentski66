@@ -26914,10 +26914,572 @@ GV.V5CARS={cls:["SEDAN", "COUPE", "COMPACT", "SPORT", "SPORT_CLASSIC", "SUPER", 
  * Har fayl CRC32 bilan tekshiriladi. Faqat brauzer/Node standart imkoniyatlari (tashqi kutubxonasiz). */
 function rar5Crc32(u8){let t=rar5Crc32.T;if(!t){t=rar5Crc32.T=new Int32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c;}}
   let c=-1;for(let i=0;i<u8.length;i++)c=t[(c^u8[i])&255]^(c>>>8);return(c^-1)>>>0;}
+/* RAR4 (RAR 2.9–4.x, «Rar!\x1a\x07\x00») arxiv o'quvchi: ro'yxat + ochish. «store» va RAR 2.9 siqish (LZ + Huffman,
+ * PPMd var.H, standart filtrlar E8/E8E9/ITANIUM/DELTA/RGB/AUDIO), «solid» arxivlar ham. Shifrlangan va ko'p tomli arxivlar -- xato bilan.
+ * Har fayl CRC32 bilan tekshiriladi. Tashqi kutubxonasiz (unrar algoritmining ochiq tavsifi asosida o'zimiz yozgan kod). */
+function rar4Crc32(u8, s, e) { let t = rar4Crc32.T; if (!t) { t = rar4Crc32.T = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } }
+  let c = -1; for (let i = s || 0, n = e == null ? u8.length : e; i < n; i++) c = t[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+function rar4IsSig(u8) { return u8.length > 7 && u8[0] === 0x52 && u8[1] === 0x61 && u8[2] === 0x72 && u8[3] === 0x21 && u8[4] === 0x1a && u8[5] === 0x07 && u8[6] === 0x00; }
+function rar4Name(nb, uni) { // fayl nomi: unicode bayrog'i bo'lsa RAR ning siqilgan UTF-16 ko'rinishi
+  const z = nb.indexOf(0);
+  if (!uni) { try { return new TextDecoder('utf-8', { fatal: true }).decode(nb); } catch (e) { return new TextDecoder('ibm866').decode(nb); } }
+  if (z < 0) return new TextDecoder('utf-8').decode(nb);
+  const name = nb.subarray(0, z), enc = nb.subarray(z + 1), out = []; let ep = 0, dp = 0; const hi = enc[ep++]; let fl = 0, fb = 0;
+  while (ep < enc.length) {
+    if (fb === 0) { fl = enc[ep++]; fb = 8; }
+    switch (fl >> 6) {
+      case 0: out[dp++] = enc[ep++]; break;
+      case 1: out[dp++] = enc[ep++] + (hi << 8); break;
+      case 2: out[dp++] = enc[ep] + (enc[ep + 1] << 8); ep += 2; break;
+      case 3: { let len = enc[ep++]; if (len & 0x80) { const cor = enc[ep++]; for (len = (len & 0x7f) + 2; len > 0; len--, dp++) out[dp] = ((name[dp] + cor) & 0xff) + (hi << 8); } else for (len += 2; len > 0; len--, dp++) out[dp] = name[dp]; } break;
+    }
+    fl = (fl << 2) & 0xff; fb -= 2;
+  }
+  return String.fromCharCode.apply(null, out.filter(x => x !== undefined));
+}
+function rar4List(u8) {
+  if (!rar4IsSig(u8)) throw new Error('RAR4 sarlavhasi topilmadi');
+  const u16 = o => u8[o] | u8[o + 1] << 8, u32 = o => (u8[o] | u8[o + 1] << 8 | u8[o + 2] << 16 | u8[o + 3] << 24) >>> 0;
+  let p = 7; const out = [];
+  while (p + 7 <= u8.length) {
+    const typ = u8[p + 2], fl = u16(p + 3), hs = u16(p + 5); if (hs < 7) throw new Error('RAR4 sarlavhasi buzilgan');
+    let add = 0; if ((fl & 0x8000) || typ === 0x74 || typ === 0x7a) add = u32(p + 7);
+    if (typ === 0x73) { if (fl & 0x0080) throw new Error('Arxiv sarlavhalari parol bilan shifrlangan — avval WinRAR da oching'); if (fl & 0x0001) { /* tom: faqat birinchi tom bo'lsa ham fayllar uzilgan bo'lishi mumkin */ } }
+    if (typ === 0x74) {
+      let pk = u32(p + 7), us = u32(p + 11); const crc = u32(p + 16), uv = u8[p + 24], me = u8[p + 25], nl = u16(p + 26); let o = p + 32;
+      if (fl & 0x100) { pk += u32(o) * 4294967296; us += u32(o + 4) * 4294967296; o += 8; }
+      const name = rar4Name(u8.subarray(o, o + nl), !!(fl & 0x200)).replace(/\\/g, '/');
+      const hos = u8[p + 15], at = u32(p + 28);
+      out.push({ name, dir: (fl & 0xE0) === 0xE0 || ((hos === 0 || hos === 2) && (at & 0x10) !== 0), size: us, packed: pk, crc, unpVer: uv, method: me, solid: !!(fl & 0x10), enc: !!(fl & 0x04), split: !!(fl & 0x03), dataPos: p + hs, r4: true, i: out.length });
+      add = pk;
+    }
+    if (typ === 0x7b) break;
+    p += hs + add;
+  }
+  return out;
+}
+/* ---------- RAR 2.9 ochuvchi ---------- */
+const R4_NC = 299, R4_DC = 60, R4_LDC = 17, R4_RC = 28, R4_BC = 20, R4_HUFF = R4_NC + R4_DC + R4_LDC + R4_RC;
+const R4_LDecode = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224], R4_LBits = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5];
+const R4_SDDecode = [0, 4, 8, 16, 32, 64, 128, 192], R4_SDBits = [2, 2, 3, 4, 5, 6, 6, 6];
+const R4_DDecode = new Int32Array(R4_DC), R4_DBits = new Uint8Array(R4_DC);
+(function () { const cnt = [4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14, 0, 12]; let d = 0, s = 0; for (let bl = 0; bl < cnt.length; bl++) for (let c = 0; c < cnt[bl]; c++, s++) { R4_DDecode[s] = d; R4_DBits[s] = bl; d += 1 << bl; } })();
+const R4_STD = [[53, 0xad576887, 'E8'], [57, 0x3cd7e57e, 'E8E9'], [120, 0x3769893f, 'ITANIUM'], [29, 0x0e06077d, 'DELTA'], [149, 0x1c2c5dc8, 'RGB'], [216, 0xbc85e701, 'AUDIO'], [40, 0x46b9c560, 'UPCASE']];
+function r4MkDec(n) { return { n, len: new Int32Array(16), pos: new Int32Array(16), num: new Uint16Array(n), qb: n === R4_NC ? 10 : 7, ql: null, qn: null }; }
+function r4MakeTab(L, off, D) {
+  const n = D.n, cnt = new Int32Array(16); for (let i = 0; i < n; i++) cnt[L[off + i] & 15]++; cnt[0] = 0; D.num.fill(0); D.pos[0] = 0; D.len[0] = 0; let up = 0;
+  for (let i = 1; i < 16; i++) { up += cnt[i]; const la = up << (16 - i); up *= 2; D.len[i] = la; D.pos[i] = D.pos[i - 1] + cnt[i - 1]; }
+  const cp = D.pos.slice(); for (let i = 0; i < n; i++) { const b = L[off + i] & 15; if (b) { D.num[cp[b]] = i; cp[b]++; } }
+  const qs = 1 << D.qb; if (!D.ql) { D.ql = new Uint8Array(qs); D.qn = new Uint16Array(qs); } let cb = 1;
+  for (let c = 0; c < qs; c++) { const bf = c << (16 - D.qb); while (cb < 16 && bf >= D.len[cb]) cb++; D.ql[c] = cb; let dist = bf - D.len[cb - 1]; dist >>>= (16 - cb); let p; D.qn[c] = (cb < 16 && (p = D.pos[cb] + dist) < n) ? D.num[p] : 0; }
+}
+/* PPMd var.H (RAR ning diapazonli kodlovchisi bilan) */
+function R4Ppm(io) {
+  const UNIT = 12, N_IDX = 38, TOP = 1 << 24, BOT = 1 << 15, INT_BITS = 7, PERIOD_BITS = 7, TOT_BITS = 14, INTERVAL = 128, BIN_SCALE = 1 << 14, MAX_FREQ = 124, MAX_O = 64;
+  const ExpEscape = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2], InitBinEsc = [0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051];
+  const I2U = new Uint8Array(N_IDX), U2I = new Uint8Array(128); { let i = 0, k = 1; for (; i < 4; i++, k += 1) I2U[i] = k; for (k++; i < 8; i++, k += 2) I2U[i] = k; for (k++; i < 12; i++, k += 3) I2U[i] = k; for (k++; i < 38; i++, k += 4) I2U[i] = k; for (i = 0, k = 0; k < 128; k++) { i += (I2U[i] < k + 1) ? 1 : 0; U2I[k] = i; } }
+  let H = null, allocSize = 0, HeapStart = UNIT, HeapEnd = 0, S0 = 0, pText = 0, UnitsStart = 0, LoUnit = 0, HiUnit = 0, FakeUnitsStart = 0, GlueCount = 0; const FL = new Int32Array(N_IDX);
+  const r16 = o => H[o] | H[o + 1] << 8, w16 = (o, v) => { H[o] = v; H[o + 1] = v >> 8; }, r32 = o => (H[o] | H[o + 1] << 8 | H[o + 2] << 16 | H[o + 3] << 24) >>> 0, w32 = (o, v) => { H[o] = v; H[o + 1] = v >>> 8; H[o + 2] = v >>> 16; H[o + 3] = v >>> 24; };
+  const ins = (p, i) => { w32(p, FL[i]); FL[i] = p; }, rem = i => { const r = FL[i]; FL[i] = r32(r); return r; };
+  const start = mb => { const sz = mb << 20; if (allocSize !== sz) { allocSize = sz; H = new Uint8Array(sz + UNIT * 4); } HeapEnd = HeapStart + sz - UNIT; S0 = HeapStart + sz + UNIT; };
+  const initSA = () => { FL.fill(0); pText = HeapStart; const Size2 = UNIT * (Math.floor(allocSize / 8 / UNIT) * 7), Size1 = allocSize - Size2; LoUnit = UnitsStart = HeapStart + Size1; FakeUnitsStart = HeapStart + Size1; HiUnit = LoUnit + Size2; GlueCount = 0; };
+  const split = (pv, oi, ni) => { let ud = I2U[oi] - I2U[ni], p = pv + UNIT * I2U[ni], i; if (I2U[i = U2I[ud - 1]] !== ud) { ins(p, --i); p += UNIT * (i = I2U[i]); ud -= i; } ins(p, U2I[ud - 1]); };
+  const glue = () => {
+    if (LoUnit !== HiUnit) H[LoUnit] = 0;
+    w32(S0 + 4, S0); w32(S0 + 8, S0);
+    const insAt = (p, q) => { const nx = r32(q + 4); w32(p + 8, q); w32(p + 4, nx); w32(nx + 8, p); w32(q + 4, p); }, remv = p => { const pv = r32(p + 8), nx = r32(p + 4); w32(pv + 4, nx); w32(nx + 8, pv); };
+    for (let i = 0; i < N_IDX; i++) while (FL[i]) { const p = rem(i); insAt(p, S0); w16(p, 0xFFFF); w16(p + 2, I2U[i]); }
+    for (let p = r32(S0 + 4); p !== S0; p = r32(p + 4)) { let p1; while (r16(p1 = p + UNIT * r16(p + 2)) === 0xFFFF && r16(p + 2) + r16(p1 + 2) < 0x10000) { remv(p1); w16(p + 2, r16(p + 2) + r16(p1 + 2)); } }
+    let p; while ((p = r32(S0 + 4)) !== S0) { remv(p); let sz = r16(p + 2); for (; sz > 128; sz -= 128, p += UNIT * 128) ins(p, N_IDX - 1); let i; if (I2U[i = U2I[sz - 1]] !== sz) { const k = sz - I2U[--i]; ins(p + UNIT * (sz - k), k - 1); } ins(p, i); }
+  };
+  const allocRare = indx => {
+    if (!GlueCount) { GlueCount = 255; glue(); if (FL[indx]) return rem(indx); }
+    let i = indx; do { if (++i === N_IDX) { GlueCount = (GlueCount - 1) & 255; const b = UNIT * I2U[indx]; if (FakeUnitsStart - pText > b) { FakeUnitsStart -= b; UnitsStart -= b; return UnitsStart; } return 0; } } while (!FL[i]);
+    const r = rem(i); split(r, i, indx); return r;
+  };
+  const allocUnits = nu => { const indx = U2I[nu - 1]; if (FL[indx]) return rem(indx); const r = LoUnit; LoUnit += UNIT * I2U[indx]; if (LoUnit <= HiUnit) return r; LoUnit -= UNIT * I2U[indx]; return allocRare(indx); };
+  const allocCtx = () => { if (HiUnit !== LoUnit) return (HiUnit -= UNIT); if (FL[0]) return rem(0); return allocRare(0); };
+  const expandUnits = (old, onu) => { const i0 = U2I[onu - 1], i1 = U2I[onu]; if (i0 === i1) return old; const p = allocUnits(onu + 1); if (p) { H.copyWithin(p, old, old + UNIT * onu); ins(old, i0); } return p; };
+  const shrinkUnits = (old, onu, nnu) => { const i0 = U2I[onu - 1], i1 = U2I[nnu - 1]; if (i0 === i1) return old; if (FL[i1]) { const p = rem(i1); H.copyWithin(p, old, old + UNIT * nnu); ins(old, i0); return p; } split(old, i0, i1); return old; };
+  const freeUnits = (p, onu) => ins(p, U2I[onu - 1]);
+  // model
+  let MinContext = 0, MaxContext = 0, FoundState = 0, NumMasked = 0, InitEsc = 0, OrderFall = 0, MaxOrder = 0, RunLength = 0, InitRL = 0, EscCount = 0, PrevSuccess = 0, HiBitsFlag = 0;
+  const CharMask = new Uint8Array(256), NS2Indx = new Uint8Array(256), NS2BSIndx = new Uint8Array(256), HB2Flag = new Uint8Array(256), BinSumm = new Uint16Array(128 * 64);
+  const SeeSumm = new Uint16Array(401), SeeShift = new Uint8Array(401), SeeCount = new Uint8Array(401), DUMMY = 400;
+  let low = 0, code = 0, range = 0, LowCount = 0, HighCount = 0, scale = 0;
+  // holat (STATE, 6 bayt): Symbol, Freq, Successor(u32)
+  const sSym = s => H[s], sFreq = s => H[s + 1], sSucc = s => r32(s + 2), setSucc = (s, v) => w32(s + 2, v);
+  const swapS = (a, b) => { for (let k = 0; k < 6; k++) { const t = H[a + k]; H[a + k] = H[b + k]; H[b + k] = t; } };
+  const seeInit = (i, v) => { SeeShift[i] = PERIOD_BITS - 4; SeeSumm[i] = v << SeeShift[i]; SeeCount[i] = 4; };
+  const seeMean = i => { const r = (SeeSumm[i] & 0xffff) >>> SeeShift[i]; SeeSumm[i] = SeeSumm[i] - r; return r + (r === 0 ? 1 : 0); };
+  const seeUpd = i => { if (SeeShift[i] < PERIOD_BITS && --SeeCount[i] === 0) { SeeSumm[i] = SeeSumm[i] + SeeSumm[i]; SeeCount[i] = 3 << SeeShift[i]++; } };
+  const restart = () => {
+    CharMask.fill(0); initSA(); InitRL = -(MaxOrder < 12 ? MaxOrder : 12) - 1;
+    MinContext = MaxContext = allocCtx(); if (!MinContext) throw new Error('PPMd: xotira yetmadi'); w32(MinContext + 8, 0); OrderFall = MaxOrder;
+    w16(MinContext, 256); w16(MinContext + 2, 257); FoundState = allocUnits(128); if (!FoundState) throw new Error('PPMd: xotira yetmadi'); w32(MinContext + 4, FoundState);
+    RunLength = InitRL; PrevSuccess = 0; for (let i = 0; i < 256; i++) { const s = FoundState + i * 6; H[s] = i; H[s + 1] = 1; w32(s + 2, 0); }
+    for (let i = 0; i < 128; i++) for (let k = 0; k < 8; k++) for (let m = 0; m < 64; m += 8) BinSumm[i * 64 + k + m] = BIN_SCALE - Math.floor(InitBinEsc[k] / (i + 2));
+    for (let i = 0; i < 25; i++) for (let k = 0; k < 16; k++) seeInit(i * 16 + k, 5 * i + 10);
+  };
+  const startModel = mo => {
+    EscCount = 1; MaxOrder = mo; restart(); NS2BSIndx[0] = 0; NS2BSIndx[1] = 2; NS2BSIndx.fill(4, 2, 11); NS2BSIndx.fill(6, 11, 256);
+    let i; for (i = 0; i < 3; i++) NS2Indx[i] = i; for (let m = i, k = 1, step = 1; i < 256; i++) { NS2Indx[i] = m; if (!--k) { k = ++step; m++; } }
+    HB2Flag.fill(0, 0, 0x40); HB2Flag.fill(0x08, 0x40, 0x100); SeeShift[DUMMY] = PERIOD_BITS;
+  };
+  const rescale = ctx => {
+    const OldNS = r16(ctx); let i = OldNS - 1, p, stats = r32(ctx + 4);
+    for (p = FoundState; p !== stats; p -= 6) swapS(p, p - 6);
+    H[stats + 1] += 4; w16(ctx + 2, r16(ctx + 2) + 4);
+    let EscFreq = r16(ctx + 2) - H[p + 1]; const Adder = OrderFall !== 0 ? 1 : 0;
+    H[p + 1] = (H[p + 1] + Adder) >> 1; let summ = H[p + 1];
+    do {
+      p += 6; EscFreq -= H[p + 1]; H[p + 1] = (H[p + 1] + Adder) >> 1; summ += H[p + 1];
+      if (H[p + 1] > H[p - 5]) { const tmp = H.slice(p, p + 6); let p1 = p; do { H.copyWithin(p1, p1 - 6, p1); p1 -= 6; } while (p1 !== stats && tmp[1] > H[p1 - 5]); H.set(tmp, p1); }
+    } while (--i);
+    w16(ctx + 2, summ);
+    if (H[p + 1] === 0) {
+      do { i++; p -= 6; } while (H[p + 1] === 0);
+      EscFreq += i; const ns = OldNS - i; w16(ctx, ns);
+      if (ns === 1) { const tmp = H.slice(stats, stats + 6); do { tmp[1] -= tmp[1] >> 1; EscFreq >>= 1; } while (EscFreq > 1); freeUnits(stats, (OldNS + 1) >> 1); FoundState = ctx + 2; H.set(tmp, ctx + 2); return; }
+    }
+    EscFreq -= EscFreq >> 1; w16(ctx + 2, r16(ctx + 2) + EscFreq);
+    const n0 = (OldNS + 1) >> 1, n1 = (r16(ctx) + 1) >> 1; if (n0 !== n1) { stats = shrinkUnits(stats, n0, n1); w32(ctx + 4, stats); }
+    FoundState = stats;
+  };
+  const createChild = (ctx, pStats, fsSym, fsFreq, fsSucc) => { const pc = allocCtx(); if (pc) { w16(pc, 1); H[pc + 2] = fsSym; H[pc + 3] = fsFreq; w32(pc + 4, fsSucc); w32(pc + 8, ctx); setSucc(pStats, pc); } return pc; };
+  const ps = new Int32Array(MAX_O + 2);
+  const createSuccessors = (Skip, p1) => {
+    let pc = MinContext; const UpBranch = sSucc(FoundState); let p, n = 0;
+    let noLoop = false;
+    if (!Skip) { ps[n++] = FoundState; if (!r32(pc + 8)) noLoop = true; }
+    let entered = false;
+    if (!noLoop && p1) { p = p1; pc = r32(pc + 8); entered = true; }
+    if (!noLoop) for (;;) {
+      if (!entered) {
+        pc = r32(pc + 8);
+        if (r16(pc) !== 1) { p = r32(pc + 4); if (H[p] !== H[FoundState]) do { p += 6; } while (H[p] !== H[FoundState]); }
+        else p = pc + 2;
+      }
+      entered = false;
+      if (sSucc(p) !== UpBranch) { pc = sSucc(p); break; }
+      if (n >= MAX_O) return 0;
+      ps[n++] = p;
+      if (!r32(pc + 8)) break;
+    }
+    if (n === 0) return pc;
+    const usSym = H[UpBranch], usSucc = UpBranch + 1; let usFreq;
+    if (r16(pc) !== 1) {
+      if (pc <= pText) return 0;
+      p = r32(pc + 4); if (H[p] !== usSym) do { p += 6; } while (H[p] !== usSym);
+      const cf = H[p + 1] - 1, s0 = r16(pc + 2) - r16(pc) - cf;
+      usFreq = 1 + ((2 * cf <= s0) ? (5 * cf > s0 ? 1 : 0) : Math.floor((2 * cf + 3 * s0 - 1) / (2 * s0)));
+    } else usFreq = H[pc + 3];
+    do { pc = createChild(pc, ps[--n], usSym, usFreq & 255, usSucc); if (!pc) return 0; } while (n);
+    return pc;
+  };
+  const updateModel = () => {
+    const fsSym = H[FoundState], fsFreq = H[FoundState + 1]; let fsSucc = sSucc(FoundState), p = 0, pc, Successor;
+    if (fsFreq < MAX_FREQ / 4 && (pc = r32(MinContext + 8)) !== 0) {
+      if (r16(pc) !== 1) {
+        if (H[p = r32(pc + 4)] !== fsSym) { do { p += 6; } while (H[p] !== fsSym); if (H[p + 1] >= H[p - 5]) { swapS(p, p - 6); p -= 6; } }
+        if (H[p + 1] < MAX_FREQ - 9) { H[p + 1] += 2; w16(pc + 2, r16(pc + 2) + 2); }
+      } else { p = pc + 2; if (H[p + 1] < 32) H[p + 1]++; }
+    }
+    if (!OrderFall) { MinContext = MaxContext = createSuccessors(true, p); setSucc(FoundState, MinContext); if (!MinContext) { restartModel(); return; } return; }
+    H[pText++] = fsSym; Successor = pText;
+    if (pText >= FakeUnitsStart) { restartModel(); return; }
+    if (fsSucc) {
+      if (fsSucc <= pText && (fsSucc = createSuccessors(false, p)) === 0) { restartModel(); return; }
+      if (!--OrderFall) { Successor = fsSucc; pText -= (MaxContext !== MinContext) ? 1 : 0; }
+    } else { setSucc(FoundState, Successor); fsSucc = MinContext; }
+    const ns = r16(MinContext), s0 = r16(MinContext + 2) - ns - (fsFreq - 1);
+    for (pc = MaxContext; pc !== MinContext; pc = r32(pc + 8)) {
+      let ns1 = r16(pc);
+      if (ns1 !== 1) {
+        if ((ns1 & 1) === 0) { const st = expandUnits(r32(pc + 4), ns1 >> 1); if (!st) { restartModel(); return; } w32(pc + 4, st); }
+        w16(pc + 2, r16(pc + 2) + ((2 * ns1 < ns) ? 1 : 0) + 2 * (((4 * ns1 <= ns) ? 1 : 0) & ((r16(pc + 2) <= 8 * ns1) ? 1 : 0)));
+      } else {
+        const q = allocUnits(1); if (!q) { restartModel(); return; }
+        H.copyWithin(q, pc + 2, pc + 8); w32(pc + 4, q);
+        if (H[q + 1] < MAX_FREQ / 4 - 1) H[q + 1] += H[q + 1]; else H[q + 1] = MAX_FREQ - 4;
+        w16(pc + 2, H[q + 1] + InitEsc + (ns > 3 ? 1 : 0));
+      }
+      let cf = 2 * fsFreq * (r16(pc + 2) + 6); const sf = s0 + r16(pc + 2);
+      if (cf < 6 * sf) { cf = 1 + (cf > sf ? 1 : 0) + (cf >= 4 * sf ? 1 : 0); w16(pc + 2, r16(pc + 2) + 3); }
+      else { cf = 4 + (cf >= 9 * sf ? 1 : 0) + (cf >= 12 * sf ? 1 : 0) + (cf >= 15 * sf ? 1 : 0); w16(pc + 2, r16(pc + 2) + cf); }
+      const q = r32(pc + 4) + ns1 * 6; setSucc(q, Successor); H[q] = fsSym; H[q + 1] = cf; w16(pc, ++ns1);
+    }
+    MaxContext = MinContext = fsSucc;
+  };
+  const restartModel = () => { restart(); EscCount = 0; };
+  const getChar = io.getChar;
+  const norm = () => { for (;;) { if (((low ^ ((low + range) >>> 0)) >>> 0) >= TOP) { if (range >= BOT) break; range = ((-low) >>> 0) & (BOT - 1); } code = ((code << 8) | getChar()) >>> 0; range = (range << 8) >>> 0; low = (low << 8) >>> 0; } };
+  const curCount = () => { range = Math.floor(range / scale) >>> 0; return Math.floor(((code - low) >>> 0) / range); };
+  const decodeRange = () => { low = (low + range * LowCount) >>> 0; range = (range * (HighCount - LowCount)) >>> 0; };
+  const binSymbol = () => {
+    const rs = MinContext + 2; HiBitsFlag = HB2Flag[H[FoundState]];
+    const bi = (H[rs + 1] - 1) * 64 + PrevSuccess + NS2BSIndx[r16(r32(MinContext + 8)) - 1] + HiBitsFlag + 2 * HB2Flag[H[rs]] + ((RunLength >> 26) & 0x20);
+    let bs = BinSumm[bi]; range = range >>> TOT_BITS; const cnt = Math.floor(((code - low) >>> 0) / range);
+    if (cnt < bs) { FoundState = rs; if (H[rs + 1] < 128) H[rs + 1]++; LowCount = 0; HighCount = bs; BinSumm[bi] = (bs + INTERVAL - ((bs + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS)) & 0xffff; PrevSuccess = 1; RunLength++; }
+    else { LowCount = bs; BinSumm[bi] = (bs - ((bs + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS)) & 0xffff; HighCount = BIN_SCALE; InitEsc = ExpEscape[BinSumm[bi] >> 10]; NumMasked = 1; CharMask[H[rs]] = EscCount; PrevSuccess = 0; FoundState = 0; }
+  };
+  const update1 = (ctx, p) => { FoundState = p; H[p + 1] += 4; w16(ctx + 2, r16(ctx + 2) + 4); if (H[p + 1] > H[p - 5]) { swapS(p, p - 6); FoundState = p -= 6; if (H[p + 1] > MAX_FREQ) rescale(ctx); } };
+  const symbol1 = ctx => {
+    scale = r16(ctx + 2); let p = r32(ctx + 4), i, HiCnt; const count = curCount(); if (count >= scale) return false;
+    if (count < (HiCnt = H[p + 1])) { PrevSuccess = (2 * (HighCount = HiCnt) > scale) ? 1 : 0; RunLength += PrevSuccess; FoundState = p; H[p + 1] = (HiCnt += 4); w16(ctx + 2, r16(ctx + 2) + 4); if (HiCnt > MAX_FREQ) rescale(ctx); LowCount = 0; return true; }
+    else if (FoundState === 0) return false;
+    PrevSuccess = 0; i = r16(ctx) - 1;
+    while ((HiCnt += H[(p += 6) + 1]) <= count) if (--i === 0) {
+      HiBitsFlag = HB2Flag[H[FoundState]]; LowCount = HiCnt; CharMask[H[p]] = EscCount; i = (NumMasked = r16(ctx)) - 1; FoundState = 0;
+      do { CharMask[H[p -= 6]] = EscCount; } while (--i); HighCount = scale; return true;
+    }
+    LowCount = (HighCount = HiCnt) - H[p + 1]; update1(ctx, p); return true;
+  };
+  const update2 = (ctx, p) => { FoundState = p; H[p + 1] += 4; w16(ctx + 2, r16(ctx + 2) + 4); if (H[p + 1] > MAX_FREQ) rescale(ctx); EscCount = (EscCount + 1) & 255; RunLength = InitRL; };
+  const escFreq2 = (ctx, Diff) => {
+    const ns = r16(ctx); let si;
+    if (ns !== 256) { si = NS2Indx[Diff - 1] * 16 + ((Diff < r16(r32(ctx + 8)) - ns) ? 1 : 0) + 2 * ((r16(ctx + 2) < 11 * ns) ? 1 : 0) + 4 * ((NumMasked > Diff) ? 1 : 0) + HiBitsFlag; scale = seeMean(si); }
+    else { si = DUMMY; scale = 1; }
+    return si;
+  };
+  const pps = new Int32Array(256);
+  const symbol2 = ctx => {
+    let i = r16(ctx) - NumMasked; const si = escFreq2(ctx, i); let p = r32(ctx + 4) - 6, HiCnt = 0, n = 0;
+    do { do { p += 6; } while (CharMask[H[p]] === EscCount); HiCnt += H[p + 1]; if (n >= 256) return false; pps[n++] = p; } while (--i);
+    scale += HiCnt; const count = curCount(); if (count >= scale) return false;
+    let k = 0; p = pps[0];
+    if (count < HiCnt) { HiCnt = 0; while ((HiCnt += H[p + 1]) <= count) { k++; if (k >= n) return false; p = pps[k]; } LowCount = (HighCount = HiCnt) - H[p + 1]; seeUpd(si); update2(ctx, p); }
+    else { LowCount = HiCnt; HighCount = scale; i = r16(ctx) - NumMasked; k = -1; do { CharMask[H[pps[++k]]] = EscCount; } while (--i); SeeSumm[si] = SeeSumm[si] + scale; NumMasked = r16(ctx); }
+    return true;
+  };
+  const clearMask = () => { EscCount = 1; CharMask.fill(0); };
+  const self = {
+    alloc: () => allocSize,
+    init(escRef) {
+      let mo = getChar(); const reset = (mo & 0x20) !== 0; let mb = 0;
+      if (reset) mb = getChar(); else if (!allocSize) return false;
+      if (mo & 0x40) escRef.esc = getChar();
+      low = 0; code = 0; range = 0xFFFFFFFF; for (let i = 0; i < 4; i++) code = ((code << 8) | getChar()) >>> 0;
+      if (reset) { mo = (mo & 0x1f) + 1; if (mo > 16) mo = 16 + (mo - 16) * 3; if (mo === 1) { allocSize = 0; H = null; return false; } start(mb + 1); startModel(mo); }
+      return MinContext !== 0;
+    },
+    cleanUp() { allocSize = 0; start(1); startModel(2); },
+    decodeChar() {
+      if (MinContext <= pText || MinContext > HeapEnd) return -1;
+      if (r16(MinContext) !== 1) { const st = r32(MinContext + 4); if (st <= pText || st > HeapEnd) return -1; if (!symbol1(MinContext)) return -1; }
+      else binSymbol();
+      decodeRange();
+      while (!FoundState) {
+        norm();
+        do { OrderFall++; MinContext = r32(MinContext + 8); if (MinContext <= pText || MinContext > HeapEnd) return -1; } while (r16(MinContext) === NumMasked);
+        if (!symbol2(MinContext)) return -1;
+        decodeRange();
+      }
+      const sym = H[FoundState];
+      if (!OrderFall && sSucc(FoundState) > pText) MinContext = MaxContext = sSucc(FoundState);
+      else { updateModel(); if (EscCount === 0) clearMask(); }
+      norm();
+      return sym;
+    }
+  };
+  return self;
+}
+/* bitta "solid" guruh uchun ochuvchi holati: chiziqli oyna (guruhdagi barcha fayllar ketma-ket) */
+const R4_WSZ = 1 << 23, R4_WM = R4_WSZ - 1, R4_FLUSH = 1 << 22; // aylanma oyna 8 MB (lug'at <= 4 MB)
+function R4Unpack() {
+  const W = new Uint8Array(R4_WSZ); let ptr = 0, wr = 0, out = null, fs = 0, fend = 0;
+  const flush = () => { if (out) { const end = Math.min(ptr, fend); while (wr < end) { const a = wr & R4_WM, n = Math.min(end - wr, R4_WSZ - a); out.set(W.subarray(a, a + n), wr - fs); wr += n; } } if (ptr > wr) wr = ptr; };
+  let inb = null, inLen = 0, ia = 0, ib = 0;
+  const getbits = () => (((inb[ia] << 16) | (inb[ia + 1] << 8) | inb[ia + 2]) >>> (8 - ib)) & 0xffff;
+  const addbits = n => { ib += n; ia += ib >> 3; ib &= 7; };
+  const io = { getChar: () => inb[ia++] | 0 };
+  const LD = r4MkDec(R4_NC), DD = r4MkDec(R4_DC), LDD = r4MkDec(R4_LDC), RD = r4MkDec(R4_RC), BD = r4MkDec(R4_BC);
+  const OldTable = new Uint8Array(R4_HUFF), Table = new Uint8Array(R4_HUFF), OldDist = new Int32Array(4), esc = { esc: 2 };
+  let TablesRead = false, LastLength = 0, LastDist = 0, PrevLowDist = 0, LowDistRepCount = 0, blockPPM = false, ppm = null;
+  const filters = [], oldFilterLengths = [], filterTypes = []; let lastFilter = 0; const pending = [];
+  const decNum = D => {
+    const bf = getbits() & 0xfffe;
+    if (bf < D.len[D.qb]) { const c = bf >> (16 - D.qb); addbits(D.ql[c]); return D.qn[c]; }
+    let bits = 15; for (let i = D.qb + 1; i < 15; i++) if (bf < D.len[i]) { bits = i; break; }
+    addbits(bits); let pos = D.pos[bits] + ((bf - D.len[bits - 1]) >>> (16 - bits)); if (pos >= D.n) pos = 0; return D.num[pos];
+  };
+  const copy = (len, dist) => { let s = ptr - dist; if (s < 0) { for (; len > 0; len--, s++) W[ptr++ & R4_WM] = s >= 0 ? W[s & R4_WM] : 0; return; } for (; len > 0; len--) W[ptr++ & R4_WM] = W[s++ & R4_WM]; };
+  const readTables = () => {
+    if (ib) addbits(8 - ib);
+    const bf = getbits();
+    if (bf & 0x8000) { blockPPM = true; if (!ppm) ppm = R4Ppm(io); return ppm.init(esc); }
+    blockPPM = false; PrevLowDist = 0; LowDistRepCount = 0;
+    if (!(bf & 0x4000)) OldTable.fill(0); addbits(2);
+    const BL = new Uint8Array(R4_BC);
+    for (let i = 0; i < R4_BC; i++) { const len = getbits() >>> 12; addbits(4); if (len === 15) { let zc = getbits() >>> 12; addbits(4); if (zc === 0) BL[i] = 15; else { zc += 2; while (zc-- > 0 && i < R4_BC) BL[i++] = 0; i--; } } else BL[i] = len; }
+    r4MakeTab(BL, 0, BD);
+    for (let i = 0; i < R4_HUFF;) {
+      if (ia > inLen + 8) return false;
+      const n = decNum(BD);
+      if (n < 16) { Table[i] = (n + OldTable[i]) & 15; i++; }
+      else if (n < 18) { let N; if (n === 16) { N = (getbits() >>> 13) + 3; addbits(3); } else { N = (getbits() >>> 9) + 11; addbits(7); } if (i === 0) return false; while (N-- > 0 && i < R4_HUFF) { Table[i] = Table[i - 1]; i++; } }
+      else { let N; if (n === 18) { N = (getbits() >>> 13) + 3; addbits(3); } else { N = (getbits() >>> 9) + 11; addbits(7); } while (N-- > 0 && i < R4_HUFF) Table[i++] = 0; }
+    }
+    TablesRead = true; if (ia > inLen + 8) return false;
+    r4MakeTab(Table, 0, LD); r4MakeTab(Table, R4_NC, DD); r4MakeTab(Table, R4_NC + R4_DC, LDD); r4MakeTab(Table, R4_NC + R4_DC + R4_LDC, RD); OldTable.set(Table);
+    return true;
+  };
+  const vmRead = (b) => { // RarVM::ReadData
+    let d = b.get16();
+    switch (d & 0xc000) {
+      case 0: b.add(6); return (d >> 10) & 0xf;
+      case 0x4000: if ((d & 0x3c00) === 0) { d = (0xffffff00 | ((d >> 2) & 0xff)) >>> 0; b.add(14); } else { d = (d >> 6) & 0xff; b.add(10); } return d;
+      case 0x8000: b.add(2); d = b.get16(); b.add(16); return d;
+      default: b.add(2); d = b.get16() << 16; b.add(16); d = (d | b.get16()) >>> 0; b.add(16); return d;
+    }
+  };
+  const addVMCode = (first, code) => {
+    const cb = new Uint8Array(code.length + 8); cb.set(code); let a = 0, bt = 0;
+    const B = { get16: () => (((cb[a] << 16) | (cb[a + 1] << 8) | cb[a + 2]) >>> (8 - bt)) & 0xffff, add: n => { bt += n; a += bt >> 3; bt &= 7; } };
+    let fp; if (first & 0x80) { fp = vmRead(B); if (fp === 0) { filters.length = 0; oldFilterLengths.length = 0; filterTypes.length = 0; pending.length = 0; } else fp--; } else fp = lastFilter;
+    if (fp > filterTypes.length || fp > oldFilterLengths.length) return false;
+    lastFilter = fp; const isNew = fp === filterTypes.length; if (isNew) { if (fp > 1024) return false; filterTypes.push(null); oldFilterLengths.push(0); }
+    let bs = vmRead(B); if (first & 0x40) bs += 258; const F = { start: ptr + bs, len: 0, type: null, R: new Uint32Array(7) };
+    if (first & 0x20) { F.len = vmRead(B); oldFilterLengths[fp] = F.len; } else F.len = fp < oldFilterLengths.length ? oldFilterLengths[fp] : 0;
+    F.R[3] = 0x3C000; F.R[4] = F.len;
+    if (first & 0x10) { const m = B.get16() >>> 9; B.add(7); for (let i = 0; i < 7; i++) if (m & (1 << i)) F.R[i] = vmRead(B); }
+    if (isNew) {
+      const sz = vmRead(B); if (sz >= 0x10000 || sz === 0) return false; const vc = new Uint8Array(sz);
+      for (let i = 0; i < sz; i++) { if (a > cb.length - 3) return false; vc[i] = B.get16() >>> 8; B.add(8); }
+      const crc = rar4Crc32(vc), std = R4_STD.find(x => x[0] === sz && x[1] === crc); filterTypes[fp] = std ? std[2] : 'VM';
+    }
+    F.type = filterTypes[fp]; pending.push(F); return true;
+  };
+  const readVMCode = () => {
+    const first = getbits() >>> 8; addbits(8); let len = (first & 7) + 1;
+    if (len === 7) { len = (getbits() >>> 8) + 7; addbits(8); } else if (len === 8) { len = getbits(); addbits(16); }
+    const c = new Uint8Array(len); for (let i = 0; i < len; i++) { if (ia > inLen + 8) return false; c[i] = getbits() >>> 8; addbits(8); }
+    return addVMCode(first, c);
+  };
+  const readVMCodePPM = () => {
+    const first = ppm.decodeChar(); if (first === -1) return false; let len = (first & 7) + 1;
+    if (len === 7) { const b1 = ppm.decodeChar(); if (b1 === -1) return false; len = b1 + 7; } else if (len === 8) { const b1 = ppm.decodeChar(); if (b1 === -1) return false; const b2 = ppm.decodeChar(); if (b2 === -1) return false; len = b1 * 256 + b2; }
+    const c = new Uint8Array(len); for (let i = 0; i < len; i++) { const ch = ppm.decodeChar(); if (ch === -1) return false; c[i] = ch; }
+    return addVMCode(first, c);
+  };
+  const decodeFile = (data, solid, fileEnd) => {
+    inb = new Uint8Array(data.length + 64); inb.set(data); inLen = data.length; ia = 0; ib = 0; pending.length = 0;
+    if (!solid) { TablesRead = false; OldDist.fill(0); LastDist = LastLength = 0; OldTable.fill(0); esc.esc = 2; blockPPM = false; filters.length = 0; oldFilterLengths.length = 0; filterTypes.length = 0; lastFilter = 0; }
+    if ((!solid || !TablesRead) && !readTables()) throw new Error('RAR4: jadvallar o‘qilmadi (arxiv buzilgan)');
+    const lim = fileEnd + 0x400000;
+    for (;;) {
+      if (ia > inLen || ptr >= lim) break;
+      if (ptr - wr >= R4_FLUSH) flush();
+      if (blockPPM) {
+        const ch = ppm.decodeChar();
+        if (ch === -1) { ppm.cleanUp(); blockPPM = false; throw new Error('RAR4 (PPMd): ma’lumot buzilgan'); }
+        if (ch === esc.esc) {
+          const nx = ppm.decodeChar();
+          if (nx === 0) { if (!readTables()) break; continue; }
+          if (nx === 2 || nx === -1) break;
+          if (nx === 3) { if (!readVMCodePPM()) break; continue; }
+          if (nx === 4) { let dist = 0, len = 0, fail = false; for (let i = 0; i < 4 && !fail; i++) { const c = ppm.decodeChar(); if (c === -1) fail = true; else if (i === 3) len = c & 255; else dist = (dist << 8) + (c & 255); } if (fail) break; copy(len + 32, dist + 2); continue; }
+          if (nx === 5) { const len = ppm.decodeChar(); if (len === -1) break; copy(len + 4, 1); continue; }
+        }
+        W[ptr++ & R4_WM] = ch; continue;
+      }
+      const n = decNum(LD);
+      if (n < 256) { W[ptr++ & R4_WM] = n; continue; }
+      if (n >= 271) {
+        const ln = n - 271; let len = R4_LDecode[ln] + 3, bits; if ((bits = R4_LBits[ln]) > 0) { len += getbits() >>> (16 - bits); addbits(bits); }
+        const dn = decNum(DD); let dist = R4_DDecode[dn] + 1;
+        if ((bits = R4_DBits[dn]) > 0) {
+          if (dn > 9) {
+            if (bits > 4) { dist += (getbits() >>> (20 - bits)) << 4; addbits(bits - 4); }
+            if (LowDistRepCount > 0) { LowDistRepCount--; dist += PrevLowDist; }
+            else { const ld = decNum(LDD); if (ld === 16) { LowDistRepCount = 15; dist += PrevLowDist; } else { dist += ld; PrevLowDist = ld; } }
+          } else { dist += getbits() >>> (16 - bits); addbits(bits); }
+        }
+        if (dist >= 0x2000) { len++; if (dist >= 0x40000) len++; }
+        OldDist[3] = OldDist[2]; OldDist[2] = OldDist[1]; OldDist[1] = OldDist[0]; OldDist[0] = dist; LastDist = dist; LastLength = len; copy(len, dist); continue;
+      }
+      if (n === 256) {
+        const bf = getbits(); let newTable, newFile = false;
+        if (bf & 0x8000) { newTable = true; addbits(1); } else { newFile = true; newTable = (bf & 0x4000) !== 0; addbits(2); }
+        TablesRead = !newTable; if (newFile) break; if (!readTables()) break; continue;
+      }
+      if (n === 257) { if (!readVMCode()) break; continue; }
+      if (n === 258) { if (LastLength !== 0) copy(LastLength, LastDist); continue; }
+      if (n < 263) {
+        const k = n - 259, dist = OldDist[k]; for (let i = k; i > 0; i--) OldDist[i] = OldDist[i - 1]; OldDist[0] = dist;
+        const lnum = decNum(RD); let len = R4_LDecode[lnum] + 2, bits; if ((bits = R4_LBits[lnum]) > 0) { len += getbits() >>> (16 - bits); addbits(bits); }
+        LastDist = dist; LastLength = len; copy(len, dist); continue;
+      }
+      { const k = n - 263; let dist = R4_SDDecode[k] + 1, bits; if ((bits = R4_SDBits[k]) > 0) { dist += getbits() >>> (16 - bits); addbits(bits); }
+        OldDist[3] = OldDist[2]; OldDist[2] = OldDist[1]; OldDist[1] = OldDist[0]; OldDist[0] = dist; LastDist = dist; LastLength = 2; copy(2, dist); }
+    }
+  };
+  const applyFilters = (out, fs) => { // fs: fayl boshining oynadagi o'rni
+    for (const F of pending) {
+      const s = F.start - fs, L = F.len; if (s < 0 || L <= 0 || s >= out.length) continue; if (s + L > out.length) continue;
+      const d = out.subarray(s, s + L), R = F.R;
+      switch (F.type) {
+        case 'E8': case 'E8E9': {
+          if (L > 0x40000 || L < 4) break; const fo = s, c2 = F.type === 'E8E9' ? 0xe9 : 0xe8, FS = 0x1000000;
+          for (let cp = 0; cp < L - 4;) { const b = d[cp++]; if (b === 0xe8 || b === c2) { const off = cp + fo, ad = d[cp] | d[cp + 1] << 8 | d[cp + 2] << 16 | d[cp + 3] << 24; let w = null; if (ad < 0) { if (ad + off >= 0) w = ad + FS; } else if (ad < FS) w = ad - off; if (w !== null) { d[cp] = w; d[cp + 1] = w >> 8; d[cp + 2] = w >> 16; d[cp + 3] = w >> 24; } cp += 4; } }
+          break; }
+        case 'ITANIUM': {
+          if (L > 0x40000 || L < 21) break; let fo = s >>> 4; const M = [4, 4, 6, 6, 0, 0, 7, 7, 4, 4, 0, 0, 4, 4, 0, 0];
+          const gb = (o, bp, bc) => { const ia2 = o + (bp >> 3), ib2 = bp & 7; const v = (d[ia2] | d[ia2 + 1] << 8 | d[ia2 + 2] << 16 | d[ia2 + 3] << 24) >>> ib2; return v & (0xffffffff >>> (32 - bc)); };
+          const sb = (o, v, bp, bc) => { const ia2 = o + (bp >> 3), ib2 = bp & 7; let am = 0xffffffff >>> (32 - bc); am = ~(am << ib2); v = v << ib2; for (let i = 0; i < 4; i++) { d[ia2 + i] &= am; d[ia2 + i] |= v; am = (am >>> 8) | 0xff000000; v >>>= 8; } };
+          for (let cp = 0; cp < L - 21; cp += 16, fo++) { const by = (d[cp] & 0x1f) - 0x10; if (by >= 0) { const cm = M[by]; if (cm) for (let i = 0; i <= 2; i++) if (cm & (1 << i)) { const sp = i * 41 + 5; if (gb(cp, sp + 37, 4) === 5) { const off = gb(cp, sp + 13, 20); sb(cp, (off - fo) & 0xfffff, sp + 13, 20); } } } }
+          break; }
+        case 'DELTA': { const ch = R[0]; if (L > 0x20000 || ch === 0 || ch > 1024) break; const o = new Uint8Array(L); let src = 0; for (let c = 0; c < ch; c++) { let pb = 0; for (let dp = c; dp < L; dp += ch) { pb = (pb - d[src++]) & 255; o[dp] = pb; } } d.set(o); break; }
+        case 'RGB': {
+          const Wd = R[0] - 3, PosR = R[1]; if (L > 0x20000 || L < 3 || Wd < 0 || Wd > L || PosR > 2) break; const o = new Uint8Array(L); let src = 0;
+          for (let c = 0; c < 3; c++) { let pb = 0; for (let i = c; i < L; i += 3) { let pr; const up = i - Wd; if (up >= 3) { const u = o[up], ul = o[up - 3]; pr = pb + u - ul; const pa = Math.abs(pr - pb), pB = Math.abs(pr - u), pc = Math.abs(pr - ul); pr = (pa <= pB && pa <= pc) ? pb : (pB <= pc ? u : ul); } else pr = pb; o[i] = pb = (pr - d[src++]) & 255; } }
+          for (let i = PosR, br = L - 2; i < br; i += 3) { const g = o[i + 1]; o[i] = (o[i] + g) & 255; o[i + 2] = (o[i + 2] + g) & 255; }
+          d.set(o); break; }
+        case 'AUDIO': {
+          const ch = R[0]; if (L > 0x20000 || ch === 0 || ch > 128) break; const o = new Uint8Array(L); let src = 0;
+          for (let c = 0; c < ch; c++) {
+            let pb = 0, pd = 0, D1 = 0, D2 = 0, D3, K1 = 0, K2 = 0, K3 = 0; const Dif = new Float64Array(7);
+            for (let i = c, bc = 0; i < L; i += ch, bc++) {
+              D3 = D2; D2 = pd - D1; D1 = pd; let pr = ((8 * pb + K1 * D1 + K2 * D2 + K3 * D3) >>> 3) & 0xff; const cur = d[src++]; pr = (pr - cur) & 0xffffffff;
+              o[i] = pr & 255; pd = ((pr - pb) << 24) >> 24; pb = pr & 255;
+              const D = ((cur << 24) >> 24) << 3; Dif[0] += Math.abs(D); Dif[1] += Math.abs(D - D1); Dif[2] += Math.abs(D + D1); Dif[3] += Math.abs(D - D2); Dif[4] += Math.abs(D + D2); Dif[5] += Math.abs(D - D3); Dif[6] += Math.abs(D + D3);
+              if ((bc & 0x1f) === 0) { let mn = Dif[0], nm = 0; Dif[0] = 0; for (let j = 1; j < 7; j++) { if (Dif[j] < mn) { mn = Dif[j]; nm = j; } Dif[j] = 0; }
+                switch (nm) { case 1: if (K1 >= -16) K1--; break; case 2: if (K1 < 16) K1++; break; case 3: if (K2 >= -16) K2--; break; case 4: if (K2 < 16) K2++; break; case 5: if (K3 >= -16) K3--; break; case 6: if (K3 < 16) K3++; break; } }
+            }
+          }
+          d.set(o); break; }
+        default: throw new Error('RAR4: qo‘llab-quvvatlanmaydigan filtr (' + F.type + ')');
+      }
+    }
+    pending.length = 0;
+  };
+  return {
+    file(data, solid, size, want) {
+      if (!solid) ptr = 0; fs = wr = ptr; fend = fs + size; out = want === false ? null : new Uint8Array(size);
+      try { decodeFile(data, solid, fend); flush(); } catch (err) { out = null; throw err; }
+      if (ptr < fend) { out = null; throw new Error('RAR4: fayl oxirigacha ochilmadi (arxiv buzilgan)'); }
+      const o = out; out = null; if (o) applyFilters(o, fs); else pending.length = 0; ptr = wr = fend; return o;
+    }
+  };
+}
+/* RAR 2.0 ochuvchi (unpack20: LZ + ko'p kanalli audio) */
+const R2_NC = 298, R2_DC = 48, R2_RC = 28, R2_BC = 19, R2_MC = 257;
+const R2_DDecode = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896, 786432, 851968, 917504, 983040];
+const R2_DBits = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+function R2Unpack() {
+  const W = new Uint8Array(R4_WSZ); let ptr = 0, wr = 0, out = null, fs = 0, fend = 0, inb = null, inLen = 0, ia = 0, ib = 0;
+  const flush = () => { if (out) { const end = Math.min(ptr, fend); while (wr < end) { const a = wr & R4_WM, n = Math.min(end - wr, R4_WSZ - a); out.set(W.subarray(a, a + n), wr - fs); wr += n; } } if (ptr > wr) wr = ptr; };
+  const getbits = () => (((inb[ia] << 16) | (inb[ia + 1] << 8) | inb[ia + 2]) >>> (8 - ib)) & 0xffff;
+  const addbits = n => { ib += n; ia += ib >> 3; ib &= 7; };
+  const LD = r4MkDec(R2_NC), DD = r4MkDec(R2_DC), RD = r4MkDec(R2_RC), BD = r4MkDec(R2_BC), MD = [0, 1, 2, 3].map(() => r4MkDec(R2_MC));
+  LD.qb = 10; MD.forEach(d => d.qb = 7);
+  const Old = new Uint8Array(R2_MC * 4), Table = new Uint8Array(R2_MC * 4), OldDist = new Int32Array(4);
+  let OldDistPtr = 0, LastDist = 0, LastLength = 0, TablesRead = false, Audio = false, Channels = 1, CurCh = 0, ChDelta = 0, remain = 0;
+  const AV = () => ({ K1: 0, K2: 0, K3: 0, K4: 0, K5: 0, D1: 0, D2: 0, D3: 0, D4: 0, LastDelta: 0, Dif: new Int32Array(11), ByteCount: 0, LastChar: 0 });
+  let AudV = [AV(), AV(), AV(), AV()];
+  const decNum = D => {
+    const bf = getbits() & 0xfffe;
+    if (bf < D.len[D.qb]) { const c = bf >> (16 - D.qb); addbits(D.ql[c]); return D.qn[c]; }
+    let bits = 15; for (let i = D.qb + 1; i < 15; i++) if (bf < D.len[i]) { bits = i; break; }
+    addbits(bits); let pos = D.pos[bits] + ((bf - D.len[bits - 1]) >>> (16 - bits)); if (pos >= D.n) pos = 0; return D.num[pos];
+  };
+  const copy = (len, dist) => { LastDist = OldDist[OldDistPtr++ & 3] = dist; LastLength = len; remain -= len; let s = ptr - dist; for (; len > 0; len--, s++) W[ptr++ & R4_WM] = s >= 0 ? W[s & R4_WM] : 0; };
+  const readTables = () => {
+    const bf = getbits(); Audio = (bf & 0x8000) !== 0; if (!(bf & 0x4000)) Old.fill(0); addbits(2);
+    let size; if (Audio) { Channels = ((bf >> 12) & 3) + 1; if (CurCh >= Channels) CurCh = 0; addbits(2); size = R2_MC * Channels; } else size = R2_NC + R2_DC + R2_RC;
+    const BL = new Uint8Array(R2_BC); for (let i = 0; i < R2_BC; i++) { BL[i] = getbits() >>> 12; addbits(4); } r4MakeTab(BL, 0, BD);
+    for (let i = 0; i < size;) {
+      if (ia > inLen + 8) return false;
+      const n = decNum(BD);
+      if (n < 16) { Table[i] = (n + Old[i]) & 15; i++; }
+      else if (n === 16) { let N = (getbits() >>> 14) + 3; addbits(2); if (i === 0) return false; while (N-- > 0 && i < size) { Table[i] = Table[i - 1]; i++; } }
+      else { let N; if (n === 17) { N = (getbits() >>> 13) + 3; addbits(3); } else { N = (getbits() >>> 9) + 11; addbits(7); } while (N-- > 0 && i < size) Table[i++] = 0; }
+    }
+    TablesRead = true; if (ia > inLen) return true;
+    if (Audio) for (let c = 0; c < Channels; c++) r4MakeTab(Table, c * R2_MC, MD[c]);
+    else { r4MakeTab(Table, 0, LD); r4MakeTab(Table, R2_NC, DD); r4MakeTab(Table, R2_NC + R2_DC, RD); }
+    Old.set(Table.subarray(0, size)); return true;
+  };
+  const decodeAudio = delta => {
+    const V = AudV[CurCh]; V.ByteCount++; V.D4 = V.D3; V.D3 = V.D2; V.D2 = V.LastDelta - V.D1; V.D1 = V.LastDelta;
+    let PCh = 8 * V.LastChar + V.K1 * V.D1 + V.K2 * V.D2 + V.K3 * V.D3 + V.K4 * V.D4 + V.K5 * ChDelta; PCh = (PCh >> 3) & 0xff;
+    const Ch = PCh - delta; const D = ((delta << 24) >> 24) * 8;
+    const Df = V.Dif; Df[0] += Math.abs(D); Df[1] += Math.abs(D - V.D1); Df[2] += Math.abs(D + V.D1); Df[3] += Math.abs(D - V.D2); Df[4] += Math.abs(D + V.D2); Df[5] += Math.abs(D - V.D3); Df[6] += Math.abs(D + V.D3); Df[7] += Math.abs(D - V.D4); Df[8] += Math.abs(D + V.D4); Df[9] += Math.abs(D - ChDelta); Df[10] += Math.abs(D + ChDelta);
+    ChDelta = V.LastDelta = (((Ch - V.LastChar) & 0xff) << 24) >> 24; V.LastChar = Ch;
+    if ((V.ByteCount & 0x1f) === 0) {
+      let mn = Df[0] >>> 0, nm = 0; Df[0] = 0; for (let i = 1; i < 11; i++) { if ((Df[i] >>> 0) < mn) { mn = Df[i] >>> 0; nm = i; } Df[i] = 0; }
+      switch (nm) { case 1: if (V.K1 >= -16) V.K1--; break; case 2: if (V.K1 < 16) V.K1++; break; case 3: if (V.K2 >= -16) V.K2--; break; case 4: if (V.K2 < 16) V.K2++; break; case 5: if (V.K3 >= -16) V.K3--; break; case 6: if (V.K3 < 16) V.K3++; break; case 7: if (V.K4 >= -16) V.K4--; break; case 8: if (V.K4 < 16) V.K4++; break; case 9: if (V.K5 >= -16) V.K5--; break; case 10: if (V.K5 < 16) V.K5++; break; }
+    }
+    return Ch & 0xff;
+  };
+  return {
+    file(data, solid, size, want) {
+      inb = new Uint8Array(data.length + 64); inb.set(data); inLen = data.length; ia = 0; ib = 0;
+      if (!solid) ptr = 0; fs = wr = ptr; fend = fs + size; out = want === false ? null : new Uint8Array(size);
+      if (!solid) { TablesRead = false; Audio = false; ChDelta = 0; CurCh = 0; Channels = 1; AudV = [AV(), AV(), AV(), AV()]; Old.fill(0); MD.forEach(d => d.num.fill(0)); OldDist.fill(0); OldDistPtr = 0; LastDist = LastLength = 0; }
+      remain = size;
+      if ((!solid || !TablesRead) && !readTables()) throw new Error('RAR2: jadvallar o‘qilmadi (arxiv buzilgan)');
+      remain--;
+      while (remain >= 0) {
+        if (ia > inLen || ptr >= fend + 0x400000) break;
+        if (ptr - wr >= R4_FLUSH) flush();
+        if (Audio) { const an = decNum(MD[CurCh]); if (an === 256) { if (!readTables()) break; continue; } W[ptr++ & R4_WM] = decodeAudio(an); if (++CurCh === Channels) CurCh = 0; remain--; continue; }
+        const n = decNum(LD);
+        if (n < 256) { W[ptr++ & R4_WM] = n; remain--; continue; }
+        if (n > 269) { const k = n - 270; let len = R4_LDecode[k] + 3, bits; if ((bits = R4_LBits[k]) > 0) { len += getbits() >>> (16 - bits); addbits(bits); }
+          const dn = decNum(DD); let dist = R2_DDecode[dn] + 1; if ((bits = R2_DBits[dn]) > 0) { dist += getbits() >>> (16 - bits); addbits(bits); }
+          if (dist >= 0x2000) { len++; if (dist >= 0x40000) len++; } copy(len, dist); continue; }
+        if (n === 269) { if (!readTables()) break; continue; }
+        if (n === 256) { copy(LastLength, LastDist); continue; }
+        if (n < 261) { const dist = OldDist[(OldDistPtr - (n - 256)) & 3], ln = decNum(RD); let len = R4_LDecode[ln] + 2, bits; if ((bits = R4_LBits[ln]) > 0) { len += getbits() >>> (16 - bits); addbits(bits); }
+          if (dist >= 0x101) { len++; if (dist >= 0x2000) { len++; if (dist >= 0x40000) len++; } } copy(len, dist); continue; }
+        { const k = n - 261; let dist = R4_SDDecode[k] + 1, bits; if ((bits = R4_SDBits[k]) > 0) { dist += getbits() >>> (16 - bits); addbits(bits); } copy(2, dist); }
+      }
+      if (inLen >= ia + 5) { if (Audio) { if (decNum(MD[CurCh]) === 256) readTables(); } else if (decNum(LD) === 269) readTables(); }
+      flush(); const o = out; out = null;
+      if (ptr < fend) throw new Error('RAR2: fayl oxirigacha ochilmadi (arxiv buzilgan)');
+      return o;
+    }
+  };
+}
+const R4_CACHE = new WeakMap(), R4_KEEP = 192 << 20;
+function rar4Extract(u8, e) {
+  if (e.enc) throw new Error(e.name + ': parol bilan shifrlangan — avval WinRAR da oching');
+  if (e.split) throw new Error(e.name + ': ko‘p tomli (multi-volume) RAR — barcha qismlarni WinRAR da birlashtiring');
+  let C = R4_CACHE.get(u8); if (!C) { C = { list: rar4List(u8), keep: new Map(), kb: 0, r4: null, r2: null, sd: null, g: -1, next: -1 }; R4_CACHE.set(u8, C); }
+  const L = C.list, ent = L[e.i]; if (!ent || ent.name !== e.name) throw new Error('RAR4: fayl topilmadi: ' + e.name);
+  if (ent.dir) return new Uint8Array(0);
+  const chk = (x, o) => { if (rar4Crc32(o) !== x.crc) throw new Error(x.name + ': CRC mos kelmadi (arxiv buzilgan)'); return o; };
+  const put = (j, o) => { if (o && !C.keep.has(j) && C.kb + o.length <= R4_KEEP) { C.keep.set(j, o); C.kb += o.length; } };
+  if (C.keep.has(e.i)) return chk(ent, C.keep.get(e.i));
+  if (ent.method === 0x30) return chk(ent, u8.slice(ent.dataPos, ent.dataPos + ent.packed));
+  const v2 = v => v === 20 || v === 26, okVer = v => v === 29 || v === 36 || v2(v);
+  if (!okVer(ent.unpVer)) throw new Error(ent.name + ': juda eski RAR siqish turi (versiya ' + (ent.unpVer / 10) + ') — WinRAR da ochib ZIP ga joylang');
+  const src = x => u8.subarray(x.dataPos, x.dataPos + x.packed);
+  if (!ent.solid) { // mustaqil fayl: alohida ochuvchi (solid zanjir holatiga tegmaydi)
+    const D = v2(ent.unpVer) ? (C.r2 || (C.r2 = R2Unpack())) : (C.r4 || (C.r4 = R4Unpack()));
+    return chk(ent, D.file(src(ent), false, ent.size, true));
+  }
+  // solid: guruh boshi -- oldingi eng yaqin "solid emas" siqilgan fayl; undan boshlab ketma-ket ochiladi
+  const comp = x => !x.dir && x.method !== 0x30;
+  let g = e.i; while (g > 0 && L[g].solid) { g--; while (g > 0 && !comp(L[g])) g--; if (!comp(L[g])) break; if (!L[g].solid) break; }
+  const gv2 = v2(L[g].unpVer) || (!comp(L[g]) && v2(ent.unpVer));
+  if (!(C.sd && C.g === g && C.next <= e.i)) { C.sd = gv2 ? R2Unpack() : R4Unpack(); C.g = g; C.next = g; }
+  for (let j = C.next; j <= e.i; j++) {
+    const x = L[j]; if (!comp(x)) { C.next = j + 1; continue; }
+    if (!okVer(x.unpVer) || v2(x.unpVer) !== gv2) { C.sd = null; throw new Error(x.name + ': RAR siqish versiyasi ' + (x.unpVer / 10) + ' qo‘llab-quvvatlanmaydi'); }
+    const isT = j === e.i, want = isT || (!C.keep.has(j) && C.kb + x.size <= R4_KEEP);
+    let o; try { o = C.sd.file(src(x), j !== g, x.size, want); } catch (err) { C.sd = null; throw err; }
+    C.next = j + 1;
+    if (isT) { chk(x, o); put(j, o); return o; }
+    put(j, o);
+  }
+  throw new Error('RAR4: fayl topilmadi: ' + e.name);
+}
 function rar5List(u8){
   const sig=[0x52,0x61,0x72,0x21,0x1a,0x07,0x01,0x00];
   for(let i=0;i<8;i++)if(u8[i]!==sig[i]){
-    if(u8[0]===0x52&&u8[1]===0x61&&u8[2]===0x72&&u8[3]===0x21&&u8[6]===0x00)throw new Error('Bu eski RAR4 (RAR 2.9–4.x) arxivi — uni WinRAR da ochib, fayllarni ZIP ga joylang yoki to‘g‘ridan-to‘g‘ri tanlang');
+    if(rar4IsSig(u8))return rar4List(u8);   // RAR 2.x–4.x arxivi
     throw new Error('RAR5 sarlavhasi topilmadi');}
   const vint=(o)=>{let r=0,s=1,x;do{x=u8[o++];if(x===undefined)throw new Error('RAR sarlavhasi uzilgan');r+=(x&0x7f)*s;s*=128;}while(x&0x80);return[r,o];};
   const u32=o=>(u8[o]|u8[o+1]<<8|u8[o+2]<<16|u8[o+3]<<24)>>>0;
@@ -26939,6 +27501,7 @@ function rar5List(u8){
   return out;
 }
 function rar5Extract(u8,e){
+  if(e&&e.r4)return rar4Extract(u8,e);
   if(e.enc)throw new Error(e.name+': shifrlangan');
   if(e.solid)throw new Error(e.name+': «solid» arxiv — WinRAR da oching');
   const src=u8.subarray(e.dataPos,e.dataPos+e.packed);
@@ -27496,10 +28059,10 @@ async function addFiles(list){
   let metaAdded=0;
   { const ex=[];
     const pushItem=async (f,fromZip)=>{
-      if(/\.zip$/i.test(f.name)){
+      if(/\.zip$/i.test(f.name)||(/\.rar$/i.test(f.name)&&G.rar5List&&G.rar5Extract)){
         try{
-          const u8=new Uint8Array(await f.arrayBuffer());
-          const zs=G.zipList(u8);
+          const u8=new Uint8Array(await f.arrayBuffer()),isRar=/\.rar$/i.test(f.name);
+          const zs=isRar?G.rar5List(u8):G.zipList(u8);
           for(const e of zs){
             if(e.dir||/^__macosx\//i.test(e.name))continue;
             const bn=e.name.split(/[\\/]/).pop();if(!bn||bn.startsWith('._'))continue;
@@ -27507,7 +28070,7 @@ async function addFiles(list){
             if(/\.(url|ini|pdf|md|exe|dll|asi|bat|cmd|oiv)$/i.test(bl))continue;
             if(/\/(pictures?|screenshots?|renders?)\//i.test('/'+low)&&/\.(jpe?g|png|webp)$/i.test(bl))continue;
             if(/\.(yft|ytd|ydr|ydd|dff|txd|dds|png|jpe?g|webp|meta|xml|txt|rpf)$/i.test(bl)){
-              const data=await G.zipExtract(u8,e);
+              const data=isRar?G.rar5Extract(u8,e):await G.zipExtract(u8,e);
               const sf=new File([data],bn);sf._fromZip=true;
               await pushItem(sf,true);
             }
