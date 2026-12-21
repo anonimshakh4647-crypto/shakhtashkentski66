@@ -20669,22 +20669,84 @@ G.subsetSpec=subsetSpec;
     if(/\.ytd$/i.test(low))return{kind:'ytd',ped:pfx||stem,slot:'',varId:'',texVar:'a',race:'',file:fn};
     return null;
   }
+  function pedClusterRaw(pos,nrm,uv,tris,skinIdx,skinW,materials,targetTris,keepUV){
+    const nV=pos.length/3,nT=tris.length/4;
+    if(!nV||!nT)return{pos,nrm,uv,tris,materials,skinIdx,skinW};
+    let x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9;
+    for(let i=0;i<nV;i++){const x=pos[i*3],y=pos[i*3+1],z=pos[i*3+2];if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(z<z0)z0=z;if(z>z1)z1=z;}
+    const dx=Math.max(1e-4,x1-x0),dy=Math.max(1e-4,y1-y0),dz=Math.max(1e-4,z1-z0);
+    const area=Math.max(1e-5,2*(dx*dy+dy*dz+dz*dx));
+    let cs=Math.max(1e-4,Math.sqrt(area/Math.max(4,targetTris*0.55))*0.65);
+    for(let att=0;att<8;att++){
+      const cMap=new Map(),vCell=new Int32Array(nV),rep=[],cPosSum=[],cNrmSum=[],cCnt=[];
+      const inv=1/cs,useUv=keepUV&&att<4;
+      for(let i=0;i<nV;i++){
+        const gx=Math.min(4095,Math.max(0,Math.floor((pos[i*3]-x0)*inv)));
+        const gy=Math.min(4095,Math.max(0,Math.floor((pos[i*3+1]-y0)*inv)));
+        const gz=Math.min(4095,Math.max(0,Math.floor((pos[i*3+2]-z0)*inv)));
+        const uvB=useUv?(Math.min(5,Math.max(0,Math.floor((((uv[i*2]%1)+1)%1)*6)))*6+Math.min(5,Math.max(0,Math.floor((((uv[i*2+1]%1)+1)%1)*6)))):0;
+        const ck=((gx*4096+gy)*4096+gz)*64+uvB;
+        let cid=cMap.get(ck);
+        if(cid===undefined){cid=rep.length;cMap.set(ck,cid);rep.push(i);cPosSum.push(0,0,0);cNrmSum.push(0,0,0);cCnt.push(0);}
+        vCell[i]=cid;const o3=cid*3;
+        cPosSum[o3]+=pos[i*3];cPosSum[o3+1]+=pos[i*3+1];cPosSum[o3+2]+=pos[i*3+2];
+        cNrmSum[o3]+=nrm[i*3];cNrmSum[o3+1]+=nrm[i*3+1];cNrmSum[o3+2]+=nrm[i*3+2];
+        cCnt[cid]++;
+      }
+      const nTris=[];
+      for(let t=0;t<nT;t++){
+        const a=vCell[tris[t*4]],b=vCell[tris[t*4+1]],cc=vCell[tris[t*4+2]];
+        if(a!==b&&b!==cc&&cc!==a)nTris.push(a,b,cc,tris[t*4+3]);
+      }
+      const nt2=nTris.length/4;
+      if(nt2===0&&att<7){cs*=0.5;continue;}
+      if((nt2>0&&nt2<=targetTris*1.12)||att===7){
+        if(nt2===0)return{pos,nrm,uv,tris,materials,skinIdx,skinW};
+        const rm=new Int32Array(rep.length).fill(-1),fTris=[];let fV=0;
+        for(let t=0;t<nt2;t++){
+          const a=nTris[t*4],b=nTris[t*4+1],cc=nTris[t*4+2];
+          for(const u of [a,b,cc])if(rm[u]<0)rm[u]=fV++;
+          fTris.push(rm[a],rm[b],rm[cc],nTris[t*4+3]);
+        }
+        const fP=new Float32Array(fV*3),fN=new Float32Array(fV*3),fU=new Float32Array(fV*2),fI=new Uint8Array(fV*4),fW=new Float32Array(fV*4);
+        for(let cid=0;cid<rep.length;cid++){
+          const r=rm[cid];if(r<0)continue;
+          const cnt=cCnt[cid],o3=cid*3,ri=rep[cid];
+          fP[r*3]=cPosSum[o3]/cnt;fP[r*3+1]=cPosSum[o3+1]/cnt;fP[r*3+2]=cPosSum[o3+2]/cnt;
+          const nl=Math.hypot(cNrmSum[o3],cNrmSum[o3+1],cNrmSum[o3+2])||1;
+          fN[r*3]=cNrmSum[o3]/nl;fN[r*3+1]=cNrmSum[o3+1]/nl;fN[r*3+2]=cNrmSum[o3+2]/nl;
+          fU[r*2]=uv[ri*2];fU[r*2+1]=uv[ri*2+1];
+          for(let s=0;s<4;s++){fI[r*4+s]=skinIdx[ri*4+s];fW[r*4+s]=skinW[ri*4+s];}
+        }
+        return{pos:fP,nrm:fN,uv:fU,tris:fTris,materials,skinIdx:fI,skinW:fW};
+      }
+      cs*=Math.max(1.22,Math.min(2.4,Math.sqrt(nt2/Math.max(4,targetTris))));
+    }
+    return{pos,nrm,uv,tris,materials,skinIdx,skinW};
+  }
   /* Skinned Garland-Heckbert QEM decimator preserving UVs, normals, seams & 4-bone weights */
   function pedDecimateSpec(spec,targetTris,biasOut){
-    const nV=spec.pos.length/3,rawT=spec.tris.length/4;
-    const liveTris=[];
+    const nV0=spec.pos.length/3,rawT=spec.tris.length/4;
+    const liveTris0=[];
     for(let t=0;t<rawT;t++){
       const a=spec.tris[t*4],b=spec.tris[t*4+1],c=spec.tris[t*4+2],m=spec.tris[t*4+3];
-      if(a!==b&&b!==c&&c!==a&&a>=0&&b>=0&&c>=0&&a<nV&&b<nV&&c<nV)liveTris.push(a,b,c,m);
+      if(a!==b&&b!==c&&c!==a&&a>=0&&b>=0&&c>=0&&a<nV0&&b<nV0&&c<nV0)liveTris0.push(a,b,c,m);
     }
-    const nT=liveTris.length/4;
+    let nV=nV0,nT=liveTris0.length/4,liveTris=liveTris0;
     if(nT<=targetTris&&nV<=64000){
       return nT===rawT?spec:{pos:spec.pos,nrm:spec.nrm,uv:spec.uv,tris:liveTris,materials:spec.materials,skinIdx:spec.skinIdx,skinW:spec.skinW};
     }
     targetTris=Math.max(4,Math.min(targetTris,nT));
-    const pos=new Float32Array(spec.pos),nrm=new Float32Array(spec.nrm||new Float32Array(nV*3)),uv=new Float32Array(spec.uv||new Float32Array(nV*2));
-    const sIdx=spec.skinIdx?new Uint8Array(spec.skinIdx):new Uint8Array(nV*4);
-    const sW=spec.skinW?new Float32Array(spec.skinW):(() => {const a=new Float32Array(nV*4);for(let i=0;i<nV;i++){sIdx[i*4]=1;a[i*4]=1;}return a;})();
+    let pos=new Float32Array(spec.pos),nrm=new Float32Array(spec.nrm||new Float32Array(nV*3)),uv=new Float32Array(spec.uv||new Float32Array(nV*2));
+    let sIdx=spec.skinIdx?new Uint8Array(spec.skinIdx):new Uint8Array(nV*4);
+    let sW=spec.skinW?new Float32Array(spec.skinW):(() => {const a=new Float32Array(nV*4);for(let i=0;i<nV;i++){sIdx[i*4]=1;a[i*4]=1;}return a;})();
+    if(nT>60000&&targetTris<nT*0.7){
+      const preT=Math.min(nT,Math.max(24000,Math.floor(targetTris*2.5)));
+      const pre=pedClusterRaw(pos,nrm,uv,liveTris,sIdx,sW,spec.materials,preT,true);
+      pos=pre.pos;nrm=pre.nrm;uv=pre.uv;sIdx=pre.skinIdx;sW=pre.skinW;liveTris=pre.tris;
+      nV=pos.length/3;nT=liveTris.length/4;
+      if(nT<=targetTris&&nV<=64000)return pre;
+    }
     const tris=Int32Array.from(liveTris);
     // Group coincident 3D vertices so UV/normal split seams simplify lockstep without tearing holes
     const keyOf=i=>Math.round(pos[i*3]*2000)+','+Math.round(pos[i*3+1]*2000)+','+Math.round(pos[i*3+2]*2000);
@@ -20742,7 +20804,7 @@ G.subsetSpec=subsetSpec;
       const du=uv[u*2]-uv[v*2],dv=uv[u*2+1]-uv[v*2+1],duv2=du*du+dv*dv;
       const nd=Math.max(0,nrm[u*3]*nrm[v*3]+nrm[u*3+1]*nrm[v*3+1]+nrm[u*3+2]*nrm[v*3+2]);
       const vSum=vTri[u].length+vTri[v].length-2,vMul=vSum>9?(1+(vSum-9)*(vSum-9)*0.25):1;
-      return(qErr+duv2*0.005+dPos2*0.02)*(1+2*(1-nd))*mult*vMul;
+      return(qErr+duv2*0.005+dPos2*0.18)*(1+2*(1-nd))*(1+dPos2*600)*mult*vMul;
     };
     // Strict half-edge endpoint selector: preserves exact mesh coordinates/UVs and outer/inner layer envelope
     const pickHalfEdge=(a,b)=>{
@@ -20818,10 +20880,13 @@ G.subsetSpec=subsetSpec;
         const ol=Math.hypot(ox,oy,oz),nl=Math.hypot(nx2,ny2,nz2);
         if(ol>1e-11){
           if(nl<=1e-12||(ox*nx2+oy*ny2+oz*nz2)<0.4*ol*nl)return true;
+          const oeMax=Math.max((p1x-p0x)**2+(p1y-p0y)**2+(p1z-p0z)**2,(p2x-p1x)**2+(p2y-p1y)**2+(p2z-p1z)**2,(p0x-p2x)**2+(p0y-p2y)**2+(p0z-p2z)**2);
+          const neMax=Math.max((q1x-q0x)**2+(q1y-q0y)**2+(q1z-q0z)**2,(q2x-q1x)**2+(q2y-q1y)**2+(q2z-q1z)**2,(q0x-q2x)**2+(q0y-q2y)**2+(q0z-q2z)**2);
+          if(neMax>0.095*0.095&&neMax>oeMax*1.12)return true;
           const os2=(p1x-p0x)**2+(p1y-p0y)**2+(p1z-p0z)**2+(p2x-p1x)**2+(p2y-p1y)**2+(p2z-p1z)**2+(p0x-p2x)**2+(p0y-p2y)**2+(p0z-p2z)**2;
           const ns2=(q1x-q0x)**2+(q1y-q0y)**2+(q1z-q0z)**2+(q2x-q1x)**2+(q2y-q1y)**2+(q2z-q1z)**2+(q0x-q2x)**2+(q0y-q2y)**2+(q0z-q2z)**2;
           const oq=ol/(os2+1e-12),nq=nl/(ns2+1e-12);
-          if(oq>0.1&&nq<0.2*oq)return true;
+          if(oq>0.08&&nq<0.32*oq)return true;
         }
       }
       return false;
@@ -20927,6 +20992,10 @@ G.subsetSpec=subsetSpec;
       oNrm[r*3]=nrm[v*3];oNrm[r*3+1]=nrm[v*3+1];oNrm[r*3+2]=nrm[v*3+2];
       oUv[r*2]=uv[v*2];oUv[r*2+1]=uv[v*2+1];
       for(let s=0;s<4;s++){oIdx[r*4+s]=sIdx[v*4+s];oW[r*4+s]=sW[v*4+s];}
+    }
+    const qemT=outTris.length/4;
+    if(qemT>targetTris*1.15&&outV>300&&targetTris<nT*0.9){
+      return pedClusterRaw(oPos,oNrm,oUv,outTris,oIdx,oW,spec.materials,targetTris,true);
     }
     return{pos:oPos,nrm:oNrm,uv:oUv,tris:outTris,materials:spec.materials,skinIdx:oIdx,skinW:oW};
   }
@@ -21038,8 +21107,9 @@ G.subsetSpec=subsetSpec;
     }
     return out;
   }
-  async function scanLibrary(rawFiles){
-    const comps=[],ytds=[],yfts=[];let pedName='',metaGender=null;
+  async function scanLibrary(rawFiles,opts){
+    opts=opts||{};
+    let comps=[],ytds=[],yfts=[];let pedName='',metaGender=null;
     const pedCounts=new Map(),compSeen=new Set(),ytdSeen=new Set();
     for(const f of rawFiles){
       const low=String(f.name||'').toLowerCase(),pth=String(f.path||f.name||'');
@@ -21168,6 +21238,31 @@ G.subsetSpec=subsetSpec;
         comps.push({key:yf.file,file:yf.file,label:yf.ped,ped:yf.ped,slot:'other',varId:yf.ped,race:'u',nV,nT,mn,mx,isDummy:nT===0,dupOf:null,skel:yf.skel,shaders:d.shaders||[],meshes,embedded:emb});
       }
     }
+    // Multi-ped isolation: if pack contains 2+ standalone peds (e.g., LSPD male + female), keep only one active ped
+    let pedOptions=[],activePed='';
+    {
+      const byPed=new Map();
+      for(const c of comps){
+        if(!c.ped||c.isDummy)continue;
+        let st=byPed.get(c.ped);if(!st){st={n:0,hasHead:false};byPed.set(c.ped,st);}
+        st.n++;if(c.slot==='head')st.hasHead=true;
+      }
+      for(const y of yfts){
+        if(!y.ped||!y.human)continue;
+        let st=byPed.get(y.ped);if(!st){st={n:0,hasHead:false};byPed.set(y.ped,st);}
+        st.hasHead=true;st.n+=2;
+      }
+      const cand=[...byPed.entries()].filter(([,st])=>st.hasHead).sort((a,b)=>(b[1].n-a[1].n)||a[0].localeCompare(b[0]));
+      if(cand.length>1){
+        pedOptions=cand.map(x=>x[0]).sort();
+        activePed=(opts&&opts.ped&&pedOptions.includes(opts.ped))?opts.ped:cand[0][0];
+        comps=comps.filter(c=>!c.ped||c.ped===activePed);
+        yfts=yfts.filter(y=>!y.ped||y.ped===activePed);
+        ytds=ytds.filter(y=>!y.ped||y.ped===activePed);
+        pedName=activePed;
+        metaGender=null;
+      }
+    }
     if(!pedName&&pedCounts.size)pedName=[...pedCounts.entries()].sort((a,b)=>b[1]-a[1])[0][0];
     if(!pedName){
       const first=comps.find(c=>!c.isDummy)||comps[0];
@@ -21205,10 +21300,10 @@ G.subsetSpec=subsetSpec;
       if(!list.length)continue;
       const nonDup=slot==='feet'?(list.find(c=>!c.dupOf&&c.varId!=='000')||list.find(c=>!c.dupOf)):list.find(c=>!c.dupOf);
       if(slot==='feet'&&!nonDup)continue; // don't stack feet_000 legs on top of lowr_000 legs
-      if(slot==='accs'||/^p_/.test(slot))continue; // optional overlays/props start off unless pack has ONLY those
+      if(/^p_/.test(slot))continue; // props start off unless pack has ONLY those
       const pick=nonDup||list[0];
       if(slot==='hand'&&!(pick&&pick.mn[0]<-0.32&&pick.mx[0]>0.32&&pick.mn[2]>-0.35&&pick.mx[2]<0.45))continue;
-      if((slot==='task'||slot==='decl'||slot==='berd')&&!list.some(c=>c.varId==='000'))continue;
+      if((slot==='accs'||slot==='task'||slot==='decl'||slot==='berd')&&!list.some(c=>c.varId==='000'))continue;
       defSel[slot]=pick.key;
     }
     // Smart pairing: match uppr to selected jbib by shader diffuse or bare-arms before avoiding conflicting standalone tops
@@ -21259,7 +21354,7 @@ G.subsetSpec=subsetSpec;
         gender=hasFeet?'female':'male';
       }
     }
-    return{pedName,gender,isFullPed,yfts,comps,ytds,bySlot,defSel,targetJoints};
+    return{pedName,gender,isFullPed,yfts,comps,ytds,bySlot,defSel,targetJoints,bestSkel,pedOptions,activePed};
   }
   function decodeTexRecord(t){
     if(!t)return null;
@@ -21326,7 +21421,9 @@ G.subsetSpec=subsetSpec;
     return out;
   }
   function buildComponentData(comp,texVar,lib,targetJoints){
-    const skel=comp.skel||((lib.yfts.find(y=>y.ped===comp.ped)||lib.yfts[0])&&((lib.yfts.find(y=>y.ped===comp.ped)||lib.yfts[0]).skel))||null;
+    const yft=lib.yfts.find(y=>y.ped===comp.ped)||lib.yfts[0];
+    const pedSkel=(comp.ped&&lib.comps.find(x=>x.ped===comp.ped&&x.skel&&isHumanSkel(x.skel))||{}).skel;
+    const skel=comp.skel||(yft&&yft.skel)||pedSkel||(lib.bestSkel&&isHumanSkel(lib.bestSkel)?lib.bestSkel:null);
     const chunks=[];
     for(let mi=0;mi<comp.meshes.length;mi++){
       const me=comp.meshes[mi],shIdx=me.shaderIndex!=null?me.shaderIndex:0,sh=comp.shaders[shIdx]||{name:'ped_default',diffuse:'',bucket:0};
@@ -21447,12 +21544,13 @@ G.subsetSpec=subsetSpec;
   function collectUnderClothMap(rawChunks){
     const res=new Map();
     const cs=0.036,inv=1/cs,key=(ix,iy,iz)=>((ix+512)<<20)|((iy+512)<<10)|(iz+512);
-    const opaqs=rawChunks.filter(c=>!c.isAlpha&&!c.isBackShell&&c.pos.length/3>=200);
+    const opaqs=rawChunks.filter(c=>!c.isAlpha&&!c.isBackShell&&c.pos.length/3>=200&&c.slot!=='hand'&&c.slot!=='feet');
     const n=opaqs.length;if(n<2)return res;
+    const tBB=opaqs.map(c=>{const p=c.pos,nv=p.length/3;let x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9;for(let v=0;v<nv;v++){const y=p[v*3+1];if(y<-0.55||y>0.46)continue;const x=p[v*3],z=p[v*3+2];if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(z<z0)z0=z;if(z>z1)z1=z;}return x0<=x1?[x0,y0,z0,x1,y1,z1]:null;});
     const covMat=Array.from({length:n},()=>new Int32Array(n));
     for(let j=0;j<n;j++){
       const oc=opaqs[j],p=oc.pos,tr=oc.tris;
-      if(tr.length/4<4000)continue;
+      if(tr.length/4<4000||!tBB[j])continue;
       const grid=new Map();
       for(let t=0;t<tr.length;t+=4){
         const a=tr[t]*3,b=tr[t+1]*3,c=tr[t+2]*3;
@@ -21470,10 +21568,12 @@ G.subsetSpec=subsetSpec;
       if(!grid.size)continue;
       for(let i=0;i<n;i++){
         if(i===j)continue;
-        const ic=opaqs[i];if(ic.slot!==oc.slot)continue;
-        const ip=ic.pos,inrm=ic.nrm,nv=ip.length/3;
+        const ic=opaqs[i];if(ic.slot!==oc.slot||!tBB[i])continue;
+        const aB=tBB[i],bB=tBB[j];
+        if(aB[3]+0.03<bB[0]||bB[3]+0.03<aB[0]||aB[4]+0.03<bB[1]||bB[4]+0.03<aB[1]||aB[5]+0.03<bB[2]||bB[5]+0.03<aB[2])continue;
+        const ip=ic.pos,inrm=ic.nrm,nv=ip.length/3,step=(n>24&&nv>3000)?Math.ceil(nv/1500):1;
         let cov=0;
-        for(let v=0;v<nv;v++){
+        for(let v=0;v<nv;v+=step){
           const vx=ip[v*3],vy=ip[v*3+1],vz=ip[v*3+2];if(vy<-0.55||vy>0.45)continue;
           const nx=inrm[v*3],ny=inrm[v*3+1],nz=inrm[v*3+2];
           const gx=Math.floor(vx*inv),gy=Math.floor(vy*inv),gz=Math.floor(vz*inv);
@@ -21491,7 +21591,7 @@ G.subsetSpec=subsetSpec;
               }
             }
           }
-          if(bestDp<0)cov++;
+          if(bestDp<0)cov+=step;
         }
         covMat[i][j]=cov;
       }
@@ -21564,12 +21664,34 @@ G.subsetSpec=subsetSpec;
     opts=opts||{};
     const gender=opts.gender||lib.gender||'female',scale=+opts.scale||1,maxTex=+opts.maxTex||1024;
     const compress=opts.compress||'auto',maxTris=opts.maxTris!=null?+opts.maxTris:45000,alignPose=opts.alignPose!==false;
-    const rawChunks=[];
+    const rawChunks0=[];
     for(const c of comps){
       const tv=(texSel&&texSel[c.key])||(c.texVariants&&c.texVariants[0])||'a';
-      rawChunks.push(...buildComponentData(c,tv,lib,lib.targetJoints));
+      rawChunks0.push(...buildComponentData(c,tv,lib,lib.targetJoints));
     }
-    if(!rawChunks.length)throw new Error('Konvertatsiya uchun geometriya topilmadi.');
+    if(!rawChunks0.length)throw new Error('Konvertatsiya uchun geometriya topilmadi.');
+    let rawChunks=rawChunks0;
+    if(rawChunks0.length>35){
+      const grp=new Map();
+      for(const ch of rawChunks0){
+        const k=ch.compKey+'|'+(ch.sh&&ch.sh.name||'')+'|'+(ch.tex&&ch.tex.srcKey||'')+'|'+(ch.isAlpha?1:0)+'|'+(ch.isBackShell?1:0);
+        let a=grp.get(k);if(!a){a=[];grp.set(k,a);}a.push(ch);
+      }
+      rawChunks=[];
+      for(const [,arr] of grp){
+        if(arr.length===1){rawChunks.push(arr[0]);continue;}
+        let tv=0;for(const x of arr)tv+=x.pos.length/3;
+        const pos=new Float32Array(tv*3),nrm=new Float32Array(tv*3),uv=new Float32Array(tv*2),skinIdx=new Uint8Array(tv*4),skinW=new Float32Array(tv*4),tris=[];
+        let vo=0;
+        for(const x of arr){
+          const nv=x.pos.length/3;
+          pos.set(x.pos,vo*3);nrm.set(x.nrm,vo*3);uv.set(x.uv,vo*2);skinIdx.set(x.skinIdx,vo*4);skinW.set(x.skinW,vo*4);
+          for(let t=0;t<x.tris.length;t+=4)tris.push(x.tris[t]+vo,x.tris[t+1]+vo,x.tris[t+2]+vo,x.tris[t+3]);
+          vo+=nv;
+        }
+        rawChunks.push(Object.assign({},arr[0],{pos,nrm,uv,skinIdx,skinW,tris}));
+      }
+    }
     // Apply scale to positions
     for(const ch of rawChunks)if(scale!==1)for(let i=0;i<ch.pos.length;i++)ch.pos[i]*=scale;
     // Clone and scale target joints
@@ -21584,18 +21706,20 @@ G.subsetSpec=subsetSpec;
       for(const k of Object.keys(tj))tj[k]=[tj[k][0],tj[k][1]+dy,tj[k][2]];
     }
     const underMap=collectUnderClothMap(rawChunks);
+    const outerSet=new Set();if(underMap)for(const arr of underMap.values())for(const oc of arr)outerSet.add(oc);
     const hasJbib=rawChunks.some(c=>c.slot==='jbib'),hasAccs=rawChunks.some(c=>c.slot==='accs');
-    const biasOf=c=>(c.slot==='jbib'||c.slot==='accs')?1:((c.slot==='uppr'&&hasJbib)||(c.slot==='lowr'&&hasAccs)?-1:0);
+    const biasOf=c=>(c.slot==='jbib'||c.slot==='accs'||outerSet.has(c))?1:((underMap&&underMap.has(c))||(c.slot==='uppr'&&hasJbib)||(c.slot==='lowr'&&hasAccs)?-1:0);
     const isHeadCh=c=>{let mn=1e9,mx=-1e9;for(let i=1;i<c.pos.length;i+=3){if(c.pos[i]<mn)mn=c.pos[i];if(c.pos[i]>mx)mx=c.pos[i];}return (c.slot==='head'&&mn>-0.1)||(mn>0.35&&mx>0.65);};
     const totTris0=rawChunks.reduce((s,c)=>s+c.tris.length/4,0),totVerts0=rawChunks.reduce((s,c)=>s+c.pos.length/3,0);
     const triLimit=(maxTris>0)?maxTris:Math.max(1000,Math.floor(totTris0*(60000/Math.max(60000,totVerts0))));
     if(totTris0>triLimit||totVerts0>62000){
       const tgtTotal=Math.min(triLimit,Math.floor(totTris0*(58000/Math.max(58000,totVerts0))));
       // Protect head, outer clothing/pants, and small decals so inner body never pokes through
-      const wts=rawChunks.map(c=>isHeadCh(c)?3.0:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?2.0:(c.slot==='accs'||c.slot==='lowr'?1.55:(c.slot==='hair'?1.3:(c.slot==='uppr'&&hasJbib?0.65:1.15))))));
+      const wts=rawChunks.map(c=>isHeadCh(c)?3.0:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?2.0:(c.slot==='accs'||c.slot==='lowr'?1.55:(c.slot==='hair'?1.10:(c.slot==='hand'&&totTris0>300000?0.35:(rawChunks.length>40&&c.slot==='hand'?0.45:(c.slot==='uppr'&&hasJbib?0.65:1.50))))))));
       const caps=rawChunks.map(c=>c.tris.length/4);
-      const keeps=rawChunks.map((c,i)=>isHeadCh(c)?Math.min(caps[i],11500):(caps[i]<=1500?Math.min(caps[i],Math.floor(caps[i]*0.9)):Math.min(caps[i],900)));
-      const rawW=caps.map((nt,i)=>Math.pow(Math.max(1,nt),0.75)*wts[i]);
+      const kBase=rawChunks.length>24?Math.max(40,Math.floor((tgtTotal*0.45)/rawChunks.length)):900;
+      const keeps=rawChunks.map((c,i)=>isHeadCh(c)?Math.min(caps[i],rawChunks.length>24?2500:11500):(caps[i]<=1500?Math.min(caps[i],Math.min(kBase,Math.floor(caps[i]*0.9))):Math.min(caps[i],kBase)));
+      const rawW=caps.map((nt,i)=>Math.pow(Math.max(1,nt),0.90)*wts[i]);
       const shares=caps.slice();
       let rem=tgtTotal;
       for(let i=0;i<caps.length;i++){if(caps[i]<=keeps[i]){shares[i]=caps[i];rem-=caps[i];}else shares[i]=-1;}
@@ -21618,7 +21742,7 @@ G.subsetSpec=subsetSpec;
       for(let i=0;i<rawChunks.length;i++){
         const ch=rawChunks[i],nt=ch.tris.length/4,share=shares[i];
         if(share<nt||ch.pos.length/3>24000){
-          const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},Math.min(share,Math.floor(nt*(58000/Math.max(58000,totVerts0)))),biasOf(ch));
+          const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},share,biasOf(ch));
           ch.pos=res.pos;ch.nrm=res.nrm;ch.uv=res.uv;ch.tris=res.tris;ch.skinIdx=res.skinIdx;ch.skinW=res.skinW;
         }
       }
@@ -21627,8 +21751,8 @@ G.subsetSpec=subsetSpec;
         const r=56000/curV;
         for(const ch of rawChunks){
           const nt=ch.tris.length/4,nv=ch.pos.length/3;
-          if(nt>600&&nv>1200){
-            const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},Math.max(400,Math.floor(nt*r)),biasOf(ch));
+          if(nt>80&&nv>120){
+            const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},Math.max(40,Math.floor(nt*r)),biasOf(ch));
             ch.pos=res.pos;ch.nrm=res.nrm;ch.uv=res.uv;ch.tris=res.tris;ch.skinIdx=res.skinIdx;ch.skinW=res.skinW;
           }
         }
@@ -39275,18 +39399,31 @@ function skRebuildPreview(){
   K.viewModel=G.PED.buildViewerModel(K.lib,K.sel,K.tex);
   skSyncViewerTex(K.viewModel);
 }
-async function skRescan(switchTab){
+async function skRescan(switchTab,pedPick){
   const K=skState();if(!K.raw.length)return;
   setBusy(true,'Skin tahlil qilinmoqda…');await tick();
   try{
-    const lib=await G.PED.scanLibrary(K.raw);
-    K.lib=lib;K.sel=Object.assign({},lib.defSel);K.tex={};
+    const lib=await G.PED.scanLibrary(K.raw,{ped:pedPick!==undefined?pedPick:(switchTab?'':K.ped)});
+    K.lib=lib;K.ped=lib.activePed||'';K.sel=Object.assign({},lib.defSel);K.tex={};
     K.gender=lib.gender;K.name=lib.pedName||'ped';K.res=null;K.err='';
     for(const c of lib.comps)if(c.texVariants&&c.texVariants.length)K.tex[c.key]=c.texVariants[0];
     skRebuildPreview();
     if(switchTab)S.tab='skin';
     S.view='orig';
     log('Skin tahlil qilindi: '+K.name+' ('+lib.comps.filter(c=>!c.isDummy).length+' faol qism, '+lib.ytds.length+' YTD)','o');
+    if(switchTab&&pedPick===undefined&&lib.pedOptions&&lib.pedOptions.length>1){
+      const ov=el('div',{style:'position:fixed;inset:0;z-index:55;background:rgba(5,8,14,.8);display:flex;align-items:center;justify-content:center;padding:16px'});
+      const box=el('div',{class:'card',style:'width:min(460px,100%);display:flex;flex-direction:column;gap:8px;margin:0;padding:14px'});
+      box.appendChild(el('h3',{text:'Arxivda bir nechta personaj topildi — qaysini ochamiz?',style:'margin:0'}));
+      box.appendChild(el('div',{class:'note',text:'Keyinroq o‘ng paneldagi «Personaj» ro‘yxatidan ham almashtirishingiz mumkin.'}));
+      for(const opt of lib.pedOptions){
+        box.appendChild(el('button',{class:'btn'+(opt===K.ped?' pri':''),type:'button',style:'width:100%;justify-content:space-between',onclick:()=>{ov.remove();if(opt!==K.ped)skRescan(false,opt);}},[
+          el('span',{text:opt}),el('span',{text:opt===K.ped?'(ochiq)':'tanlash',style:'color:var(--dim)'})
+        ]));
+      }
+      box.appendChild(el('div',{class:'row'},[el('span',{style:'flex:1'}),el('button',{class:'btn',type:'button',onclick:()=>ov.remove()},['Yopish'])]));
+      ov.appendChild(box);document.body.appendChild(ov);
+    }
   }catch(e){K.err=e.message;log('Skin tahlil xatosi: '+e.message,'e');}
   setBusy(false);refresh();
 }
@@ -39349,6 +39486,11 @@ function paneSkin(p){
   const lib=K.lib,realCount=lib.comps.filter(c=>!c.isDummy).length,dumCount=lib.comps.length-realCount;
   const cInfo=el('div',{class:'card'});
   cInfo.appendChild(el('div',{html:'<b>'+(lib.isFullPed?'To‘liq Ped to‘plami':'Kiyim / qismlar to‘plami')+'</b> · '+realCount+' ta faol qism'+(dumCount?' ('+dumCount+' bo‘sh dummy yashirildi)':'')+' · '+lib.ytds.length+' ta YTD'}));
+  if(lib.pedOptions&&lib.pedOptions.length>1){
+    const pedSel=el('select',{},lib.pedOptions.map(op=>el('option',{value:op,text:op,selected:op===(lib.activePed||K.ped)})));
+    pedSel.onchange=()=>skRescan(false,pedSel.value);
+    cInfo.appendChild(el('div',{class:'row',style:'margin-top:6px'},[el('span',{style:'min-width:86px',text:'Personaj:'}),pedSel]));
+  }
   const nmIn=el('input',{type:'text',value:K.name||lib.pedName,style:'width:100%'});
   nmIn.oninput=()=>{K.name=nmIn.value;};
   const genSel=el('select',{},[
@@ -39546,11 +39688,14 @@ addFiles=async function(list){
         const u8=f.data?new Uint8Array(f.data):new Uint8Array(await f.arrayBuffer());
         const ents=isRar?G.rar5List(u8):G.zipList(u8);
         const hasLoose=ents.some(e=>!e.dir&&/\.(ydd|yft|ydr)$/i.test(e.name));
+        const hasVehArch=ents.some(e=>!e.dir&&/(vehicles|handling|carvariations|carcols)\.meta$|_hi\.yft$/i.test(e.name));
+        const hasPedArch=!hasVehArch&&(ents.some(e=>!e.dir&&(isPedCompName(e.name)||/peds\.meta$/i.test(e.name)))||hasLoose);
         let archHasPed=false;
         const subFiles=[];
         for(const e of ents){
           if(e.dir)continue;
           if(hasLoose&&/\.rpf$/i.test(e.name))continue;
+          if(hasPedArch&&/\.(png|jpe?g)$/i.test(e.name))continue;
           if(!/\.(ydd|ytd|yft|ydr|rpf|xml|meta|dff|txd|dds|png|jpg|jpeg)$/i.test(e.name))continue;
           const d=isRar?G.rar5Extract(u8,e):await G.zipExtract(u8,e);
           const bn=e.name.replace(/^.*[\\/]/,'');
@@ -39623,7 +39768,7 @@ function init(){
     }
     di.value='';
   };
-  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;SK_SA_TEX=null;SK_TEX_MAP.clear();if(S.skin){S.skin={raw:[],lib:null,sel:{},tex:{},gender:'',name:'',maxTris:45000,maxTex:1024,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};}if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}S.vc={src:-1,useSaRes:false,preset:'infernus',name:'infernus',mode:'auto',maxTris:60000,maxTex:512,compress:'auto',mips:true,vlo:true,scale:1.0,rot180:false,matfx:false,keepDam:false,keepMissingTex:false,res:null,err:'',busy:false};S.v4={sa:-1,name:'',mode:'synth',donorName:'',donorBytes:null,imgEntries:null,imgFile:null,imgPick:-1,mass:1650,emiss:3.5,res:null,err:'',busy:false};S.v5={mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
+  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;SK_SA_TEX=null;SK_TEX_MAP.clear();if(S.skin){S.skin={raw:[],lib:null,ped:'',sel:{},tex:{},gender:'',name:'',maxTris:45000,maxTex:1024,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};}if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}S.vc={src:-1,useSaRes:false,preset:'infernus',name:'infernus',mode:'auto',maxTris:60000,maxTex:512,compress:'auto',mips:true,vlo:true,scale:1.0,rot180:false,matfx:false,keepDam:false,keepMissingTex:false,res:null,err:'',busy:false};S.v4={sa:-1,name:'',mode:'synth',donorName:'',donorBytes:null,imgEntries:null,imgFile:null,imgPick:-1,mass:1650,emiss:3.5,res:null,err:'',busy:false};S.v5={mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
   const emp=$('#empty');
   ['dragenter','dragover'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();emp.classList.add('over');}));
   ['dragleave','drop'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();if(ev==='drop'||e.target===document.documentElement||!e.relatedTarget)emp.classList.remove('over');}));
@@ -39639,7 +39784,7 @@ function init(){
   $('#vSA').onclick=()=>{if(S.result||(S.tab==='skin'&&S.skin&&S.skin.res)){S.view='sa';refresh();}};
   refresh();
 }
-G.APP={S,addFiles,runConvert,vcRun,vcView,get viewer(){return viewer;},log,kpCfg,kpPlay,kpStop,tvCfg,tvPlay,tvStop,paneTv,tvVidDllBytes,tvZipFiles,hlTexRender,hlTexDecals,paneHeadTex,GL_CATS,GL_STYLES,glTexRender,glTexDecals,paneGirlTex,glLoadMasters,glAddPreset,vinylRender,textRender,VS_STYLES,vinylDecals,renderPane,paneSkin,paneWheel,paneRealAntennas,paneDoorsCleo,doorsCleoCfg,paneDanceCleo,danceCleoCfg,paneBeatLightsCleo,beatLightsCfg,beatLightsStop,paneCameraCleo,camCleoCfg};
+G.APP={S,addFiles,skRescan,runConvert,vcRun,vcView,get viewer(){return viewer;},log,kpCfg,kpPlay,kpStop,tvCfg,tvPlay,tvStop,paneTv,tvVidDllBytes,tvZipFiles,hlTexRender,hlTexDecals,paneHeadTex,GL_CATS,GL_STYLES,glTexRender,glTexDecals,paneGirlTex,glLoadMasters,glAddPreset,vinylRender,textRender,VS_STYLES,vinylDecals,renderPane,paneSkin,paneWheel,paneRealAntennas,paneDoorsCleo,doorsCleoCfg,paneDanceCleo,danceCleoCfg,paneBeatLightsCleo,beatLightsCfg,beatLightsStop,paneCameraCleo,camCleoCfg};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })(GV);
 
