@@ -20932,6 +20932,112 @@ G.subsetSpec=subsetSpec;
   }
   function isNormalOrSpec(name){return /(?:^|[_-])(?:n|nrm|norm|normal|s|spec|specular|bump|cloth_n|cloth_s)$|_normal_|_spec_|normalmap/i.test(String(name||''));}
   function isPlaceholderDiff(name){const s=String(name||'').toLowerCase().trim();return !s||s==='none'||s==='null'||s==='2'||/^long_hair_noise$/i.test(s)||/smoothbodypremade|backup_before/i.test(s);}
+  let _pedHashMap=null;
+  function getPedHashMap(){
+    if(_pedHashMap)return _pedHashMap;
+    const m=new Map(),SL=PED_SLOTS.map(x=>x[0]).filter(x=>x!=='other');
+    const joaat=s=>{let h=0;for(let i=0;i<s.length;i++){h=(h+s.charCodeAt(i))|0;h=(h+(h<<10))|0;h^=h>>>6;}h=(h+(h<<3))|0;h^=h>>>11;h=(h+(h<<15))|0;return h>>>0;};
+    for(const sl of SL)for(let i=0;i<100;i++){
+      const v=String(i).padStart(3,'0');
+      for(const sf of ['_u','_r','']){const nm=sl+'_'+v+sf;m.set(joaat(nm),{slot:sl,varId:v,race:sf?sf.slice(1):'u'});}
+    }
+    _pedHashMap=m;return m;
+  }
+  function dedupCompMeshes(meshes,shaders,slot){
+    if(!meshes||meshes.length<2)return meshes;
+    const shDiff=mi=>{
+      const sh=shaders[meshes[mi].shaderIndex||0]||{};
+      const df=(sh.diffuse||'').toLowerCase().trim();
+      return (df&&!isPlaceholderDiff(df))?df:('__sh_'+(meshes[mi].shaderIndex||0));
+    };
+    const isShAlpha=mi=>{
+      const sh=shaders[meshes[mi].shaderIndex||0]||{};
+      return !!(/cutout|alpha|decal|hair/i.test(sh.name||'')||sh.bucket>=2);
+    };
+    const pk=(pos,vi)=>Math.round(pos[vi*3]*2500)+','+Math.round(pos[vi*3+1]*2500)+','+Math.round(pos[vi*3+2]*2500);
+    const triMap=new Map(),allTris=[];
+    for(let mi=0;mi<meshes.length;mi++){
+      const me=meshes[mi],ix=me.idx||[],p=me.pos,nv=p.length/3,dk=shDiff(mi),alp=isShAlpha(mi);
+      for(let t=0;t+2<ix.length;t+=3){
+        const a=ix[t],b=ix[t+1],c=ix[t+2];
+        if(a>=nv||b>=nv||c>=nv||a===b||b===c||c===a)continue;
+        const ax=p[b*3]-p[a*3],ay=p[b*3+1]-p[a*3+1],az=p[b*3+2]-p[a*3+2];
+        const bx=p[c*3]-p[a*3],by=p[c*3+1]-p[a*3+1],bz=p[c*3+2]-p[a*3+2];
+        const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
+        if(nx*nx+ny*ny+nz*nz<1e-20)continue;
+        const cx=(p[a*3]+p[b*3]+p[c*3])/3,cy=(p[a*3+1]+p[b*3+1]+p[c*3+1])/3;
+        const uk=dk+'\0'+[pk(p,a),pk(p,b),pk(p,c)].sort().join('|');
+        const ti=t/3,rec={mi,ti,a,b,c,nx,ny,nz,rad:cx*nx+cy*ny,alp,drop:false,back:false};
+        allTris.push(rec);
+        let arr=triMap.get(uk);if(!arr){arr=[];triMap.set(uk,arr);}
+        arr.push(rec);
+      }
+    }
+    const perMesh=Array.from({length:meshes.length},()=>[]);
+    for(const rec of allTris)perMesh[rec.mi].push(rec);
+    const pairRad=new Map();
+    const sameWinners=[];
+    for(const arr of triMap.values()){
+      if(arr.length<2)continue;
+      const r0=arr[0],same=[r0],opp=[];
+      for(let i=1;i<arr.length;i++){
+        const r=arr[i],dot=r0.nx*r.nx+r0.ny*r.ny+r0.nz*r.nz;
+        if(dot>=0)same.push(r);else opp.push(r);
+      }
+      const pickBest=xs=>{
+        let best=xs[0];
+        for(let i=1;i<xs.length;i++){if(xs[i].alp&&!best.alp)best=xs[i];else if(xs[i].alp===best.alp&&xs[i].mi<best.mi)best=xs[i];}
+        for(const x of xs)if(x!==best)x.drop=true;
+        return best;
+      };
+      const wA=pickBest(same),wB=opp.length?pickBest(opp):null;
+      if(wB){
+        sameWinners.push([wA,wB]);
+        const key=wA.mi<wB.mi?(wA.mi+'|'+wB.mi):(wB.mi+'|'+wA.mi);
+        let st=pairRad.get(key);if(!st){st={a:Math.min(wA.mi,wB.mi),b:Math.max(wA.mi,wB.mi),rA:0,rB:0};pairRad.set(key,st);}
+        if(wA.mi===st.a){st.rA+=wA.rad;st.rB+=wB.rad;}else{st.rA+=wB.rad;st.rB+=wA.rad;}
+      }
+    }
+    if(!sameWinners.length&&!allTris.some(r=>r.drop))return meshes;
+    for(const [wA,wB] of sameWinners){
+      if(wA.mi===wB.mi){
+        if(wA.rad>=wB.rad)wB.back=true;else wA.back=true;
+      }else{
+        const key=wA.mi<wB.mi?(wA.mi+'|'+wB.mi):(wB.mi+'|'+wA.mi);
+        const st=pairRad.get(key);
+        const backMi=(st.rA>=st.rB)?st.b:st.a;
+        if(wA.mi===backMi)wA.back=true;else wB.back=true;
+      }
+    }
+    const emitSub=(me,tris,isBack)=>{
+      if(!tris.length)return null;
+      const nv=me.pos.length/3,remap=new Int32Array(nv).fill(-1);let uCnt=0;
+      for(const r of tris)for(const v of [r.a,r.b,r.c])if(remap[v]<0)remap[v]=uCnt++;
+      const pos=new Float32Array(uCnt*3),nrm=me.nrm?new Float32Array(uCnt*3):null,uv=me.uv?new Float32Array(uCnt*2):null;
+      const bi=me.bi?new Uint8Array(uCnt*4):null,bw=me.bw?new Float32Array(uCnt*4):null,vbone=me.vbone?new Int16Array(uCnt):null;
+      for(let v=0;v<nv;v++){
+        const d=remap[v];if(d<0)continue;
+        pos[d*3]=me.pos[v*3];pos[d*3+1]=me.pos[v*3+1];pos[d*3+2]=me.pos[v*3+2];
+        if(nrm){nrm[d*3]=me.nrm[v*3];nrm[d*3+1]=me.nrm[v*3+1];nrm[d*3+2]=me.nrm[v*3+2];}
+        if(uv){uv[d*2]=me.uv[v*2];uv[d*2+1]=me.uv[v*2+1];}
+        if(bi){for(let s=0;s<4;s++)bi[d*4+s]=me.bi[v*4+s];}
+        if(bw){for(let s=0;s<4;s++)bw[d*4+s]=me.bw[v*4+s];}
+        if(vbone)vbone[d]=me.vbone[v];
+      }
+      const idx=new Uint32Array(tris.length*3);
+      for(let i=0;i<tris.length;i++){idx[i*3]=remap[tris[i].a];idx[i*3+1]=remap[tris[i].b];idx[i*3+2]=remap[tris[i].c];}
+      return{pos,nrm,uv,idx,bi,bw,vbone,rigidBone:me.rigidBone,shaderIndex:me.shaderIndex,mask:me.mask,bones:me.bones,isBackShell:isBack};
+    };
+    const out=[];
+    for(let mi=0;mi<meshes.length;mi++){
+      const me=meshes[mi],recs=perMesh[mi];
+      if(!recs.some(r=>r.drop||r.back)){out.push(me);continue;}
+      const front=recs.filter(r=>!r.drop&&!r.back),back=recs.filter(r=>!r.drop&&r.back);
+      if(front.length)out.push(emitSub(me,front,false));
+      if(back.length)out.push(emitSub(me,back,true));
+    }
+    return out;
+  }
   async function scanLibrary(rawFiles){
     const comps=[],ytds=[],yfts=[];let pedName='',metaGender=null;
     const pedCounts=new Map(),compSeen=new Set(),ytdSeen=new Set();
@@ -20952,42 +21058,69 @@ G.subsetSpec=subsetSpec;
       const pushDrawable=(d,di,dsLen,slotHint)=>{
         if(!d||d.error)return;
         const ms=(d.lods&&(d.lods.high&&d.lods.high.length?d.lods.high:(d.lods.med||d.lods.low||[])))||[];
-        const meshes=G.meshesFromModels(ms,d.shaders||[],p.file);
+        let meshes=G.meshesFromModels(ms,d.shaders||[],p.file);
         if(!meshes.length)return;
+        const mn0=[1e9,1e9,1e9],mx0=[-1e9,-1e9,-1e9];
+        for(const me of meshes){
+          const nv=me.pos.length/3,ix=me.idx||[],used=new Uint8Array(nv);
+          for(let i=0;i+2<ix.length;i+=3){const a=ix[i],b=ix[i+1],c=ix[i+2];if(a!==b&&b!==c&&c!==a&&a<nv&&b<nv&&c<nv)used[a]=used[b]=used[c]=1;}
+          for(let vi=0;vi<nv;vi++){if(!used[vi])continue;const i=vi*3;if(me.pos[i]<mn0[0])mn0[0]=me.pos[i];if(me.pos[i]>mx0[0])mx0[0]=me.pos[i];if(me.pos[i+1]<mn0[1])mn0[1]=me.pos[i+1];if(me.pos[i+1]>mx0[1])mx0[1]=me.pos[i+1];if(me.pos[i+2]<mn0[2])mn0[2]=me.pos[i+2];if(me.pos[i+2]>mx0[2])mx0[2]=me.pos[i+2];}
+        }
+        const hmMatch=p.slot==='other'&&typeof d.name==='string'&&d.name.match(/^drawable_([0-9a-f]+)$/i);
+        const hm=hmMatch?getPedHashMap().get(parseInt(hmMatch[1],16)>>>0):null;
+        const diffHint=(d.shaders||[]).map(s=>s.diffuse||'').filter(s=>s&&!isPlaceholderDiff(s)).join(' ').toLowerCase();
+        const shOnlyHint=(d.shaders||[]).map(s=>s.name||'').join(' ').toLowerCase();
+        const dm=p.slot==='other'&&!hm&&diffHint.match(/(?:^|[^a-z])(p_head|p_eyes|p_ears|p_lwrist|p_rwrist|head|berd|hair|uppr|lowr|hand|feet|teef|accs|task|decl|jbib)_diff_(\d{3})(?:_([a-z0-9]+))?/i);
+        let slot=slotHint||(p.slot!=='other'?p.slot:(hm?hm.slot:(dm?dm[1].toLowerCase():'other')));
+        const varId=p.slot!=='other'?p.varId:(hm?hm.varId:(dm?dm[2]:(p.varId||p.ped)));
+        const race=p.slot!=='other'?(p.race||'u'):(hm?hm.race:(p.race||'u'));
+        if(slot==='other'&&dsLen>1){
+          if(/accs/i.test(diffHint))slot='accs';
+          else if(/teef/i.test(diffHint))slot='teef';
+          else if(/berd/i.test(diffHint))slot='berd';
+          else if(/task/i.test(diffHint))slot='task';
+          else if(/decl/i.test(diffHint))slot='decl';
+          else if(/jbib|jacket|coat|shirt|top/i.test(diffHint))slot='jbib';
+          else if(/lowr|pant|jean|leg|skirt/i.test(diffHint))slot='lowr';
+          else if(/feet|shoe|boot|sneaker/i.test(diffHint))slot='feet';
+          else if(/uppr|arm|torso|skin|body/i.test(diffHint))slot='uppr';
+          else if(/hair/i.test(diffHint))slot='hair';
+          else if(/head|face|eye|brow/i.test(diffHint))slot='head';
+          else if(/head|face|eye|brow/i.test(shOnlyHint))slot='head';
+          else if(/hair/i.test(shOnlyHint)&&mn0[2]>0.25)slot='hair';
+          else if(/jbib|jacket|coat|shirt|top/i.test(shOnlyHint))slot='jbib';
+          else if(/lowr|pant|jean|leg|skirt/i.test(shOnlyHint))slot='lowr';
+          else if(/feet|shoe|boot|sneaker/i.test(shOnlyHint))slot='feet';
+          else if(/uppr|arm|torso|skin|body/i.test(shOnlyHint))slot='uppr';
+          else if(mn0[2]>0.48)slot='head';
+          else if(mx0[2]<-0.75)slot='feet';
+          else if(mx0[2]<0.12&&mn0[2]<-0.5)slot='lowr';
+        }
+        meshes=dedupCompMeshes(meshes,d.shaders||[],slot);
         let nV=0,nT=0;const mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];
         for(const me of meshes){
           const nv=me.pos.length/3,ix=me.idx||[],used=new Uint8Array(nv);
+          let mt=0;
           for(let i=0;i+2<ix.length;i+=3){
             const a=ix[i],b=ix[i+1],c=ix[i+2];
-            if(a!==b&&b!==c&&c!==a&&a<nv&&b<nv&&c<nv){nT++;used[a]=used[b]=used[c]=1;}
+            if(a!==b&&b!==c&&c!==a&&a<nv&&b<nv&&c<nv){mt++;used[a]=used[b]=used[c]=1;}
           }
+          const isOpaqueBack=me.isBackShell&&slot!=='hair'&&!(/cutout|alpha|decal|hair/i.test((d.shaders[me.shaderIndex||0]||{}).name||'')||(d.shaders[me.shaderIndex||0]||{}).bucket>=2);
+          if(!isOpaqueBack)nT+=mt;
           for(let vi=0;vi<nv;vi++){
             if(!used[vi])continue;
-            nV++;const i=vi*3;
+            if(!isOpaqueBack)nV++;const i=vi*3;
             if(me.pos[i]<mn[0])mn[0]=me.pos[i];if(me.pos[i]>mx[0])mx[0]=me.pos[i];
             if(me.pos[i+1]<mn[1])mn[1]=me.pos[i+1];if(me.pos[i+1]>mx[1])mx[1]=me.pos[i+1];
             if(me.pos[i+2]<mn[2])mn[2]=me.pos[i+2];if(me.pos[i+2]>mx[2])mx[2]=me.pos[i+2];
           }
         }
         const ext=Math.max(mx[0]-mn[0],mx[1]-mn[1],mx[2]-mn[2]);
-        const isDummy=ext<0.025||nT===0;
+        const isDummy=nT===0||ext<0.025||(nT<=12&&ext<0.08);
         const emb=(d.embedded||[]).map(t=>({name:t.name||'',w:t.width,h:t.height,fmt:t.fmt,mips:t.mips||1,data:t.data,rgba:null}));
         const key=p.file+(dsLen>1?'#'+di:'');
-        const label=(p.slot==='other'?p.file.replace(/\.(ydd|ydr|yft)$/i,''):p.varId+'_'+p.race)+(dsLen>1?' #'+(di+1):'');
-        const shHint=(d.shaders||[]).map(s=>(s.name||'')+' '+(s.diffuse||'')).join(' ').toLowerCase();
-        let slot=slotHint||p.slot;
-        if(slot==='other'&&dsLen>1){
-          if(/head|face|eye|brow/i.test(shHint))slot='head';
-          else if(/hair/i.test(shHint))slot='hair';
-          else if(/jbib|jacket|coat|shirt|top/i.test(shHint))slot='jbib';
-          else if(/lowr|pant|jean|leg|skirt/i.test(shHint))slot='lowr';
-          else if(/feet|shoe|boot|sneaker/i.test(shHint))slot='feet';
-          else if(/uppr|arm|torso|skin|body/i.test(shHint))slot='uppr';
-          else if(mn[2]>0.48)slot='head';
-          else if(mx[2]<-0.75)slot='feet';
-          else if(mx[2]<0.12&&mn[2]<-0.5)slot='lowr';
-        }
-        comps.push({key,file:p.file,label,ped:p.ped,slot,varId:p.varId||p.ped,race:p.race||'u',nV,nT,mn,mx,isDummy,dupOf:null,skel:d.skeleton,shaders:d.shaders||[],meshes,embedded:emb});
+        const label=p.slot!=='other'?(varId+'_'+race+(dsLen>1?' #'+(di+1):'')):((hm||dm)?(slot+'_'+varId+(race?'_'+race:'')):(p.file.replace(/\.(ydd|ydr|yft)$/i,'')+(dsLen>1?' #'+(di+1):'')));
+        comps.push({key,file:p.file,label,ped:p.ped,slot,varId,race,nV,nT,mn,mx,isDummy,dupOf:null,skel:d.skeleton,shaders:d.shaders||[],meshes,embedded:emb});
         if(p.ped)pedCounts.set(p.ped,(pedCounts.get(p.ped)||0)+2);
       };
       if(p.kind==='yft'){
@@ -21063,6 +21196,8 @@ G.subsetSpec=subsetSpec;
     }
     const bySlot=new Map();for(const [k] of PED_SLOTS)bySlot.set(k,[]);
     for(const c of comps)(bySlot.get(c.slot)||bySlot.get('other')).push(c);
+    const varNum=v=>/^\d+$/.test(String(v||''))?parseInt(v,10):999999;
+    for(const [,arr] of bySlot)arr.sort((a,b)=>(a.isDummy-b.isDummy)||(varNum(a.varId)-varNum(b.varId))||String(a.label||'').localeCompare(String(b.label||'')));
     // Pick smart initial selection (one non-dummy item per slot, preferring real shoes feet_001+ over dup feet_000)
     const defSel={};
     for(const [slot] of PED_SLOTS){
@@ -21071,6 +21206,7 @@ G.subsetSpec=subsetSpec;
       const nonDup=slot==='feet'?(list.find(c=>!c.dupOf&&c.varId!=='000')||list.find(c=>!c.dupOf)):list.find(c=>!c.dupOf);
       if(slot==='feet'&&!nonDup)continue; // don't stack feet_000 legs on top of lowr_000 legs
       if(slot==='accs'||slot==='hand'||/^p_/.test(slot))continue; // optional overlays/props start off unless pack has ONLY those
+      if((slot==='task'||slot==='decl'||slot==='berd')&&!list.some(c=>c.varId==='000'))continue;
       defSel[slot]=(nonDup||list[0]).key;
     }
     // Smart pairing: match uppr to selected jbib by shader diffuse or bare-arms before avoiding conflicting standalone tops
@@ -21098,23 +21234,29 @@ G.subsetSpec=subsetSpec;
       const firstReal=comps.find(c=>!c.isDummy);
       if(firstReal)defSel[firstReal.slot]=firstReal.key;
     }
-    // Gender auto-detection
-    let gender=metaGender;
-    if(!gender){
-      const nmAll=(pedName+' '+comps.map(c=>c.ped+' '+c.file).join(' ')).toLowerCase();
-      if(/sophia|girl|woman|female|_f_|mp_f_|^f_|a_f_/i.test(nmAll))gender='female';
-      else if(/dre|man|male|boy|_m_|mp_m_|^m_|a_m_/i.test(nmAll))gender='male';
-      else{
-        const hasFeet=bySlot.get('feet').some(c=>!c.isDummy);
-        gender=hasFeet?'female':'male';
-      }
-    }
     // Find best skeleton (prefer YFT, else largest non-partial skeleton)
     let bestSkel=(yfts[0]&&yfts[0].skel)||null;
     if(!bestSkel){
       for(const c of comps)if(c.skel&&c.skel.bones&&(!bestSkel||c.skel.bones.length>bestSkel.bones.length))bestSkel=c.skel;
     }
     const targetJoints=extractJointsSA(bestSkel);
+    // Gender auto-detection (meta -> filename -> 3D skeleton female traits -> feet slot)
+    let gender=metaGender;
+    if(!gender){
+      const nmAll=(pedName+' '+comps.map(c=>c.ped+' '+c.file).join(' ')).toLowerCase();
+      if(/sophia|honoka|misaki|girl|woman|female|_f_|mp_f_|^f_|a_f_/i.test(nmAll))gender='female';
+      else if(/dre|man|male|boy|_m_|mp_m_|^m_|a_m_/i.test(nmAll))gender='male';
+      else if(bestSkel&&bestSkel.bones&&bestSkel.bones.some(b=>/skirtroll|breast|boob/i.test(b.name||'')))gender='female';
+      else if(bestSkel&&targetJoints[32]&&targetJoints[33]&&targetJoints[22]){
+        const lu=targetJoints[32],lf=targetJoints[33],ru=targetJoints[22];
+        const sw=Math.hypot(lu[0]-ru[0],lu[1]-ru[1]);
+        const armDeg=Math.atan2(lf[0]-lu[0],-(lf[1]-lu[1]))*180/Math.PI;
+        gender=(sw<0.35||armDeg>35.5)?'female':'male';
+      }else{
+        const hasFeet=bySlot.get('feet').some(c=>!c.isDummy);
+        gender=hasFeet?'female':'male';
+      }
+    }
     return{pedName,gender,isFullPed,yfts,comps,ytds,bySlot,defSel,targetJoints};
   }
   function decodeTexRecord(t){
@@ -21164,7 +21306,8 @@ G.subsetSpec=subsetSpec;
     return null;
   }
   function makeUniqueTexName(comp,shName,isAlpha,usedNames){
-    let base=(comp.slot==='other'?comp.varId:comp.slot+'_'+parseInt(comp.varId||'0',10))+(isAlpha&&comp.slot==='head'?'_dec':'');
+    const vn=/^\d+$/.test(String(comp.varId||''))?parseInt(comp.varId,10):String(comp.varId||'0');
+    let base=(comp.slot==='other'?comp.varId:comp.slot+'_'+vn)+(isAlpha&&comp.slot==='head'?'_dec':'');
     base=base.toLowerCase().replace(/[^a-z0-9_]/g,'').slice(0,13)||'ped_tex';
     let nm=base,k=1;
     while(usedNames.has(nm)){nm=(base.slice(0,12)+'_'+(k++)).slice(0,16);}
@@ -21257,7 +21400,8 @@ G.subsetSpec=subsetSpec;
       }
       const tex=resolveShaderTex(comp,sh,shIdx,texVar,lib);
       const isAlpha=!!((tex&&tex.isAlpha)||/cutout|alpha|decal|hair/i.test(sh.name||'')||sh.bucket>=2);
-      chunks.push({pos:outPos,nrm:outNrm,uv:outUv,tris,skinIdx:outSIdx,skinW:outSW,tex,sh,isAlpha,slot:comp.slot});
+      if(me.isBackShell&&!isAlpha&&comp.slot!=='hair')continue;
+      chunks.push({pos:outPos,nrm:outNrm,uv:outUv,tris,skinIdx:outSIdx,skinW:outSW,tex,sh,isAlpha,slot:comp.slot,varId:comp.varId,compKey:comp.key,isBackShell:!!me.isBackShell});
     }
     return chunks;
   }
@@ -21298,9 +21442,70 @@ G.subsetSpec=subsetSpec;
     for(const id of [23,24,25])out[id]=rotPt(out[id],ruS,delta);
     return out;
   }
-  function pushCoveredInnerVertices(rawChunks){
-    const pushPair=(innerSlots,outerSlots)=>{
-      const outCh=rawChunks.filter(c=>outerSlots.includes(c.slot)),inCh=rawChunks.filter(c=>innerSlots.includes(c.slot));
+  function collectUnderClothMap(rawChunks){
+    const res=new Map();
+    const cs=0.036,inv=1/cs,key=(ix,iy,iz)=>((ix+512)<<20)|((iy+512)<<10)|(iz+512);
+    const opaqs=rawChunks.filter(c=>!c.isAlpha&&!c.isBackShell&&c.pos.length/3>=200);
+    const n=opaqs.length;if(n<2)return res;
+    const covMat=Array.from({length:n},()=>new Int32Array(n));
+    for(let j=0;j<n;j++){
+      const oc=opaqs[j],p=oc.pos,tr=oc.tris;
+      if(tr.length/4<4000)continue;
+      const grid=new Map();
+      for(let t=0;t<tr.length;t+=4){
+        const a=tr[t]*3,b=tr[t+1]*3,c=tr[t+2]*3;
+        const my=(p[a+1]+p[b+1]+p[c+1])/3;if(my<-0.55||my>0.46)continue;
+        let fnx=(p[b+1]-p[a+1])*(p[c+2]-p[a+2])-(p[b+2]-p[a+2])*(p[c+1]-p[a+1]);
+        let fny=(p[b+2]-p[a+2])*(p[c]-p[a])-(p[b]-p[a])*(p[c+2]-p[a+2]);
+        let fnz=(p[b]-p[a])*(p[c+1]-p[a+1])-(p[b+1]-p[a+1])*(p[c]-p[a]);
+        const fl=Math.hypot(fnx,fny,fnz);if(fl<1e-9)continue;
+        fnx/=fl;fny/=fl;fnz/=fl;
+        const mx=(p[a]+p[b]+p[c])/3,mz=(p[a+2]+p[b+2]+p[c+2])/3;
+        const k=key(Math.floor(mx*inv),Math.floor(my*inv),Math.floor(mz*inv));
+        let arr=grid.get(k);if(!arr){arr=[];grid.set(k,arr);}
+        arr.push(mx,my,mz,fnx,fny,fnz);
+      }
+      if(!grid.size)continue;
+      for(let i=0;i<n;i++){
+        if(i===j)continue;
+        const ic=opaqs[i];if(ic.slot!==oc.slot)continue;
+        const ip=ic.pos,inrm=ic.nrm,nv=ip.length/3;
+        let cov=0;
+        for(let v=0;v<nv;v++){
+          const vx=ip[v*3],vy=ip[v*3+1],vz=ip[v*3+2];if(vy<-0.55||vy>0.45)continue;
+          const nx=inrm[v*3],ny=inrm[v*3+1],nz=inrm[v*3+2];
+          const gx=Math.floor(vx*inv),gy=Math.floor(vy*inv),gz=Math.floor(vz*inv);
+          let bestDp=9;
+          for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+            const arr=grid.get(key(gx+dx,gy+dy,gz+dz));if(!arr)continue;
+            for(let q=0;q<arr.length;q+=6){
+              const fx=arr[q+3],fy=arr[q+4],fz=arr[q+5];
+              if(nx*fx+ny*fy+nz*fz<0.55)continue;
+              const rx=vx-arr[q],ry=vy-arr[q+1],rz=vz-arr[q+2];
+              const dp=rx*fx+ry*fy+rz*fz;
+              if(dp>-0.008&&dp<-0.0006){
+                const px=rx-dp*fx,py=ry-dp*fy,pz=rz-dp*fz;
+                if(px*px+py*py+pz*pz<=0.025*0.025&&Math.abs(dp)<Math.abs(bestDp))bestDp=dp;
+              }
+            }
+          }
+          if(bestDp<0)cov++;
+        }
+        covMat[i][j]=cov;
+      }
+    }
+    for(let i=0;i<n;i++){
+      for(let j=0;j<n;j++){
+        if(i===j)continue;
+        if(covMat[i][j]>=120&&covMat[i][j]>=covMat[j][i]*2.2&&opaqs[i].pos.length<=opaqs[j].pos.length*1.1){
+          let s=res.get(opaqs[i]);if(!s){s=[];res.set(opaqs[i],s);}s.push(opaqs[j]);
+        }
+      }
+    }
+    return res;
+  }
+  function pushCoveredInnerVertices(rawChunks,underMap){
+    const pushPair=(inCh,outCh,minPush,maxPos,yLo,yHi)=>{
       if(!outCh.length||!inCh.length)return;
       const cs=0.036,inv=1/cs,grid=new Map();
       const key=(ix,iy,iz)=>((ix+512)<<20)|((iy+512)<<10)|(iz+512);
@@ -21322,7 +21527,9 @@ G.subsetSpec=subsetSpec;
       for(const ic of inCh){
         const p=ic.pos,n=ic.nrm,nv=p.length/3;
         for(let i=0;i<nv;i++){
-          const vx=p[i*3],vy=p[i*3+1],vz=p[i*3+2],nx=n[i*3],ny=n[i*3+1],nz=n[i*3+2];
+          const vx=p[i*3],vy=p[i*3+1],vz=p[i*3+2];
+          if(vy<yLo||vy>yHi)continue;
+          const nx=n[i*3],ny=n[i*3+1],nz=n[i*3+2];
           const gx=Math.floor(vx*inv),gy=Math.floor(vy*inv),gz=Math.floor(vz*inv);
           let bestDp=-9,bfx=0,bfy=0,bfz=0;
           for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
@@ -21332,21 +21539,24 @@ G.subsetSpec=subsetSpec;
               if(nx*fx+ny*fy+nz*fz<0.32)continue;
               const rx=vx-arr[j],ry=vy-arr[j+1],rz=vz-arr[j+2];
               const dp=rx*fx+ry*fy+rz*fz;
-              if(dp<=-0.018||dp>=0.018)continue;
+              if(dp<=-maxPos||dp>=maxPos)continue;
               const px=rx-dp*fx,py=ry-dp*fy,pz=rz-dp*fz;
               if(px*px+py*py+pz*pz>0.032*0.032)continue;
               if(dp>bestDp){bestDp=dp;bfx=fx;bfy=fy;bfz=fz;}
             }
           }
-          if(bestDp>-0.008&&bestDp<0.018){
-            const sh=Math.min(0.018,bestDp+0.0085);
+          if(bestDp>-minPush&&bestDp<maxPos){
+            const sh=Math.min(maxPos,bestDp+minPush+0.0005);
             p[i*3]-=bfx*sh;p[i*3+1]-=bfy*sh;p[i*3+2]-=bfz*sh;
           }
         }
       }
     };
-    pushPair(['uppr'],['jbib']);
-    pushPair(['lowr'],['accs']);
+    pushPair(rawChunks.filter(c=>c.slot==='uppr'),rawChunks.filter(c=>c.slot==='jbib'),0.008,0.018,-9,9);
+    pushPair(rawChunks.filter(c=>c.slot==='lowr'),rawChunks.filter(c=>c.slot==='accs'),0.008,0.018,-9,9);
+    if(underMap&&underMap.size){
+      for(const [ic,ocs] of underMap)pushPair([ic],ocs,0.0065,0.0055,-0.55,0.44);
+    }
   }
   async function convertComponentsToSA(comps,lib,texSel,opts){
     opts=opts||{};
@@ -21371,19 +21581,40 @@ G.subsetSpec=subsetSpec;
       for(const ch of rawChunks)for(let i=1;i<ch.pos.length;i+=3)ch.pos[i]+=dy;
       for(const k of Object.keys(tj))tj[k]=[tj[k][0],tj[k][1]+dy,tj[k][2]];
     }
+    const underMap=collectUnderClothMap(rawChunks);
     const hasJbib=rawChunks.some(c=>c.slot==='jbib'),hasAccs=rawChunks.some(c=>c.slot==='accs');
     const biasOf=c=>(c.slot==='jbib'||c.slot==='accs')?1:((c.slot==='uppr'&&hasJbib)||(c.slot==='lowr'&&hasAccs)?-1:0);
+    const isHeadCh=c=>{let mn=1e9,mx=-1e9;for(let i=1;i<c.pos.length;i+=3){if(c.pos[i]<mn)mn=c.pos[i];if(c.pos[i]>mx)mx=c.pos[i];}return (c.slot==='head'&&mn>-0.1)||(mn>0.35&&mx>0.65);};
     const totTris0=rawChunks.reduce((s,c)=>s+c.tris.length/4,0),totVerts0=rawChunks.reduce((s,c)=>s+c.pos.length/3,0);
     const triLimit=(maxTris>0)?maxTris:Math.max(1000,Math.floor(totTris0*(60000/Math.max(60000,totVerts0))));
     if(totTris0>triLimit||totVerts0>62000){
       const tgtTotal=Math.min(triLimit,Math.floor(totTris0*(58000/Math.max(58000,totVerts0))));
       // Protect head, outer clothing/pants, and small decals so inner body never pokes through
-      const wts=rawChunks.map(c=>c.slot==='head'?3.0:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?2.0:(c.slot==='accs'||c.slot==='lowr'?1.55:(c.slot==='hair'?1.3:(c.slot==='uppr'&&hasJbib?0.65:1.15))))));
-      const scores=rawChunks.map((c,i)=>Math.pow(Math.max(1,c.tris.length/4),0.75)*wts[i]);
-      const wSum=scores.reduce((s,x)=>s+x,0)||1;
+      const wts=rawChunks.map(c=>isHeadCh(c)?3.0:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?2.0:(c.slot==='accs'||c.slot==='lowr'?1.55:(c.slot==='hair'?1.3:(c.slot==='uppr'&&hasJbib?0.65:1.15))))));
+      const caps=rawChunks.map(c=>c.tris.length/4);
+      const keeps=rawChunks.map((c,i)=>isHeadCh(c)?Math.min(caps[i],11500):(caps[i]<=1500?Math.min(caps[i],Math.floor(caps[i]*0.9)):Math.min(caps[i],900)));
+      const rawW=caps.map((nt,i)=>Math.pow(Math.max(1,nt),0.75)*wts[i]);
+      const shares=caps.slice();
+      let rem=tgtTotal;
+      for(let i=0;i<caps.length;i++){if(caps[i]<=keeps[i]){shares[i]=caps[i];rem-=caps[i];}else shares[i]=-1;}
+      for(let it=0;it<6&&rem>0;it++){
+        let ws=0;for(let i=0;i<caps.length;i++)if(shares[i]<0)ws+=rawW[i];
+        if(!(ws>0))break;
+        let locked=false;
+        for(let i=0;i<caps.length;i++){
+          if(shares[i]>=0)continue;
+          const prop=Math.floor(rem*(rawW[i]/ws));
+          if(prop>=caps[i]){shares[i]=caps[i];rem-=caps[i];locked=true;}
+          else if(prop<=keeps[i]){shares[i]=keeps[i];rem-=keeps[i];locked=true;}
+        }
+        if(!locked){
+          for(let i=0;i<caps.length;i++)if(shares[i]<0)shares[i]=Math.max(keeps[i],Math.min(caps[i],Math.floor(rem*(rawW[i]/ws))));
+          break;
+        }
+      }
+      for(let i=0;i<rawChunks.length;i++)if(shares[i]<0)shares[i]=keeps[i];
       for(let i=0;i<rawChunks.length;i++){
-        const ch=rawChunks[i],nt=ch.tris.length/4,minKeep=ch.slot==='head'?Math.min(nt,11500):(nt<=1500?Math.min(nt,Math.floor(nt*0.9)):Math.min(nt,900));
-        const share=Math.max(minKeep,Math.floor(tgtTotal*(scores[i]/wSum)));
+        const ch=rawChunks[i],nt=ch.tris.length/4,share=shares[i];
         if(share<nt||ch.pos.length/3>24000){
           const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},Math.min(share,Math.floor(nt*(58000/Math.max(58000,totVerts0)))),biasOf(ch));
           ch.pos=res.pos;ch.nrm=res.nrm;ch.uv=res.uv;ch.tris=res.tris;ch.skinIdx=res.skinIdx;ch.skinW=res.skinW;
@@ -21402,7 +21633,8 @@ G.subsetSpec=subsetSpec;
         curV=rawChunks.reduce((s,c)=>s+c.pos.length/3,0);
       }
     }
-    pushCoveredInnerVertices(rawChunks);
+    pushCoveredInnerVertices(rawChunks,underMap);
+    for(const ch of rawChunks)if(ch.isBackShell)for(let i=0;i<ch.pos.length;i++)ch.pos[i]+=ch.nrm[i]*0.0006;
     // Sort chunks so opaque draw first, alpha/cutout/decal draw last
     rawChunks.sort((a,b)=>(a.isAlpha?1:0)-(b.isAlpha?1:0));
     // Assign unique SA TXD texture entries
@@ -21414,7 +21646,7 @@ G.subsetSpec=subsetSpec;
         const k=ch.tex.srcKey+'|'+(ch.isAlpha?'A':'O');
         let rec=texByKey.get(k);
         if(!rec){
-          const compMeta={slot:ch.slot,varId:(comps.find(x=>x.slot===ch.slot)||{}).varId||'0'};
+          const compMeta={slot:ch.slot,varId:ch.varId||(comps.find(x=>x.slot===ch.slot)||{}).varId||'0'};
           const saName=makeUniqueTexName(compMeta,ch.sh.name,ch.isAlpha,usedNames);
           let rgba=ch.tex.rgba;
           if(!ch.isAlpha){
@@ -21469,6 +21701,7 @@ G.subsetSpec=subsetSpec;
       const tv=(texSel&&texSel[c.key])||(c.texVariants&&c.texVariants[0])||'a';
       const meshes=[];
       for(const me of c.meshes){
+        if(me.isBackShell)continue;
         const shIdx=me.shaderIndex!=null?me.shaderIndex:0,sh=c.shaders[shIdx]||{name:'ped_default',diffuse:'',bucket:0};
         const tex=resolveShaderTex(c,sh,shIdx,tv,lib);
         let embName=(tex?tex.name:(sh.diffuse||'')).toLowerCase();
