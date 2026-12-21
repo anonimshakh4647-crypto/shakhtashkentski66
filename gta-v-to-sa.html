@@ -568,26 +568,33 @@ function makeMips(rgba,w,h,maxLevels){
   return lv;
 }
 /* ---- DXT encode ---- */
-function enc565(r,g,b){return((r>>3)<<11)|((g>>2)<<5)|(b>>3);}
+function enc565(r,g,b){return(Math.max(0,Math.min(31,Math.round(r*31/255)))<<11)|(Math.max(0,Math.min(63,Math.round(g*63/255)))<<5)|Math.max(0,Math.min(31,Math.round(b*31/255)));}
+function encNeutral565(lum){const rb=Math.max(0,Math.min(31,Math.round(lum*31/255))),g=Math.max(0,Math.min(63,Math.round(rb*63/31)));return(rb<<11)|(g<<5)|rb;}
 function encodeColorBlock(px,out,o,allowAlpha){ // px: Uint8Array(64) RGBA of the 4x4 block
-  let minR=255,minG=255,minB=255,maxR=0,maxG=0,maxB=0,anyA=false;
-  for(let i=0;i<16;i++){const r=px[i*4],g=px[i*4+1],b=px[i*4+2];if(r<minR)minR=r;if(g<minG)minG=g;if(b<minB)minB=b;if(r>maxR)maxR=r;if(g>maxG)maxG=g;if(b>maxB)maxB=b;if(allowAlpha&&px[i*4+3]<128)anyA=true;}
-  if(maxR===minR&&maxG===minG&&maxB===minB&&!anyA){let c=enc565(minR,minG,minB);let c1=c;out[o]=c&255;out[o+1]=c>>8;out[o+2]=c1&255;out[o+3]=c1>>8;out[o+4]=out[o+5]=out[o+6]=out[o+7]=0;return;}
-  // principal axis (via covariance, power iteration)
-  let mr=0,mg=0,mb=0,n=0;for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;mr+=px[i*4];mg+=px[i*4+1];mb+=px[i*4+2];n++;}
-  mr/=n;mg/=n;mb/=n;let cxx=0,cxy=0,cxz=0,cyy=0,cyz=0,czz=0;
-  for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;const r=px[i*4]-mr,g=px[i*4+1]-mg,b=px[i*4+2]-mb;cxx+=r*r;cxy+=r*g;cxz+=r*b;cyy+=g*g;cyz+=g*b;czz+=b*b;}
-  let vx=maxR-minR,vy=maxG-minG,vz=maxB-minB;
-  for(let it=0;it<4;it++){const nx=cxx*vx+cxy*vy+cxz*vz,ny=cxy*vx+cyy*vy+cyz*vz,nz=cxz*vx+cyz*vy+czz*vz;const l=Math.max(Math.abs(nx),Math.abs(ny),Math.abs(nz))||1;vx=nx/l;vy=ny/l;vz=nz/l;}
-  let dmin=1e9,dmax=-1e9;for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;const d=px[i*4]*vx+px[i*4+1]*vy+px[i*4+2]*vz;if(d<dmin){dmin=d;}if(d>dmax){dmax=d;}}
-  const vl=vx*vx+vy*vy+vz*vz||1;
-  const proj=(d)=>[mr+vx*((d-(mr*vx+mg*vy+mb*vz))/vl),mg+vy*((d-(mr*vx+mg*vy+mb*vz))/vl),mb+vz*((d-(mr*vx+mg*vy+mb*vz))/vl)];
-  const cl=v=>Math.max(0,Math.min(255,Math.round(v)));
-  let p0=proj(dmax),p1=proj(dmin);
-  // inset slightly
-  let e0=[cl(p0[0]-(p0[0]-p1[0])/16),cl(p0[1]-(p0[1]-p1[1])/16),cl(p0[2]-(p0[2]-p1[2])/16)],e1=[cl(p1[0]+(p0[0]-p1[0])/16),cl(p1[1]+(p0[1]-p1[1])/16),cl(p1[2]+(p0[2]-p1[2])/16)];
-  let c0=enc565(e0[0],e0[1],e0[2]),c1=enc565(e1[0],e1[1],e1[2]);
-  if(anyA){if(c0>c1){const t=c0;c0=c1;c1=t;}}else{if(c0<c1){const t=c0;c0=c1;c1=t;}if(c0===c1){/* make distinct */ if(c0<0xFFFF)c0++;else c1--;}}
+  let minR=255,minG=255,minB=255,maxR=0,maxG=0,maxB=0,anyA=false,maxChr=0,minLum=255,maxLum=0;
+  for(let i=0;i<16;i++){const r=px[i*4],g=px[i*4+1],b=px[i*4+2];if(r<minR)minR=r;if(g<minG)minG=g;if(b<minB)minB=b;if(r>maxR)maxR=r;if(g>maxG)maxG=g;if(b>maxB)maxB=b;if(allowAlpha&&px[i*4+3]<128)anyA=true;else{const lm=(r*3+g*6+b)/10,ch=Math.max(Math.abs(r-g),Math.abs(g-b),Math.abs(r-b));if(lm<minLum)minLum=lm;if(lm>maxLum)maxLum=lm;if(ch>maxChr)maxChr=ch;}}
+  if(maxR===minR&&maxG===minG&&maxB===minB&&!anyA){let c=maxChr<=8?encNeutral565((minR+minG+minB)/3):enc565(minR,minG,minB);out[o]=c&255;out[o+1]=c>>8;out[o+2]=c&255;out[o+3]=c>>8;out[o+4]=out[o+5]=out[o+6]=out[o+7]=0;return;}
+  let c0,c1;
+  if(!anyA&&maxChr<=10){
+    const pad=(maxLum-minLum)/16;
+    c0=encNeutral565(maxLum-pad);c1=encNeutral565(minLum+pad);
+    if(c0<c1){const t=c0;c0=c1;c1=t;}
+  }else{
+    // principal axis (via covariance, power iteration)
+    let mr=0,mg=0,mb=0,n=0;for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;mr+=px[i*4];mg+=px[i*4+1];mb+=px[i*4+2];n++;}
+    mr/=n;mg/=n;mb/=n;let cxx=0,cxy=0,cxz=0,cyy=0,cyz=0,czz=0;
+    for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;const r=px[i*4]-mr,g=px[i*4+1]-mg,b=px[i*4+2]-mb;cxx+=r*r;cxy+=r*g;cxz+=r*b;cyy+=g*g;cyz+=g*b;czz+=b*b;}
+    let vx=maxR-minR,vy=maxG-minG,vz=maxB-minB;
+    for(let it=0;it<4;it++){const nx=cxx*vx+cxy*vy+cxz*vz,ny=cxy*vx+cyy*vy+cyz*vz,nz=cxz*vx+cyz*vy+czz*vz;const l=Math.max(Math.abs(nx),Math.abs(ny),Math.abs(nz))||1;vx=nx/l;vy=ny/l;vz=nz/l;}
+    let dmin=1e9,dmax=-1e9;for(let i=0;i<16;i++){if(anyA&&px[i*4+3]<128)continue;const d=px[i*4]*vx+px[i*4+1]*vy+px[i*4+2]*vz;if(d<dmin){dmin=d;}if(d>dmax){dmax=d;}}
+    const vl=vx*vx+vy*vy+vz*vz||1;
+    const proj=(d)=>[mr+vx*((d-(mr*vx+mg*vy+mb*vz))/vl),mg+vy*((d-(mr*vx+mg*vy+mb*vz))/vl),mb+vz*((d-(mr*vx+mg*vy+mb*vz))/vl)];
+    const cl=v=>Math.max(0,Math.min(255,Math.round(v)));
+    let p0=proj(dmax),p1=proj(dmin);
+    let e0=[cl(p0[0]-(p0[0]-p1[0])/16),cl(p0[1]-(p0[1]-p1[1])/16),cl(p0[2]-(p0[2]-p1[2])/16)],e1=[cl(p1[0]+(p0[0]-p1[0])/16),cl(p1[1]+(p0[1]-p1[1])/16),cl(p1[2]+(p0[2]-p1[2])/16)];
+    c0=enc565(e0[0],e0[1],e0[2]);c1=enc565(e1[0],e1[1],e1[2]);
+    if(anyA){if(c0>c1){const t=c0;c0=c1;c1=t;}}else if(c0<c1){const t=c0;c0=c1;c1=t;}
+  }
   const pal=[[0,0,0],[0,0,0],[0,0,0],[0,0,0]];c565(c0,pal[0]);c565(c1,pal[1]);
   if(c0>c1){for(let i=0;i<3;i++){pal[2][i]=((2*pal[0][i]+pal[1][i])/3)|0;pal[3][i]=((pal[0][i]+2*pal[1][i])/3)|0;}}
   else{for(let i=0;i<3;i++)pal[2][i]=(pal[0][i]+pal[1][i])>>1;}
@@ -595,6 +602,7 @@ function encodeColorBlock(px,out,o,allowAlpha){ // px: Uint8Array(64) RGBA of th
   for(let i=0;i<16;i++){
     let best=0;
     if(anyA&&px[i*4+3]<128)best=3;
+    else if(!anyA&&c0===c1)best=0;
     else{let bd=1e9;const lim=c0>c1?4:3;for(let k=0;k<lim;k++){const dr=px[i*4]-pal[k][0],dg=px[i*4+1]-pal[k][1],db=px[i*4+2]-pal[k][2],dd=dr*dr+dg*dg+db*db;if(dd<bd){bd=dd;best=k;}}}
     bits|=best<<(2*i);
   }
@@ -20767,8 +20775,10 @@ G.subsetSpec=subsetSpec;
         return{mode:2,u:p.u,v:p.v,t:0,c:scorePair(p.u,p.v,p.qErr,1.8)};
       }
       if(!sa&&!sb&&ba&&bb&&edgeTriCount(a,b)===1){
+        const elen2=(pos[a*3]-pos[b*3])**2+(pos[a*3+1]-pos[b*3+1])**2+(pos[a*3+2]-pos[b*3+2])**2;
+        if(elen2>0.035*0.035)return null;
         const p=pickHalfEdge(a,b);
-        return{mode:3,u:p.u,v:p.v,t:0,c:scorePair(p.u,p.v,p.qErr,16)};
+        return{mode:3,u:p.u,v:p.v,t:0,c:scorePair(p.u,p.v,p.qErr,18)};
       }
       return null;
     };
@@ -20866,7 +20876,7 @@ G.subsetSpec=subsetSpec;
         const nx=pos[u*3],ny=pos[u*3+1],nz=pos[u*3+2];
         for(const [ui,vi] of pairs){
           const ecCnt=edgeTriCount(ui,vi);
-          if((ecCnt!==1&&ecCnt!==2)||!linkValid(ui,vi,ecCnt)||checkFlipV(ui,ui,vi,nx,ny,nz)||checkFlipV(vi,ui,vi,nx,ny,nz)){ok=false;break;}
+          if((ecCnt!==1&&ecCnt!==2)||vTri[ui].length>=13||vTri[vi].length>=13||!linkValid(ui,vi,ecCnt)||checkFlipV(ui,ui,vi,nx,ny,nz)||checkFlipV(vi,ui,vi,nx,ny,nz)){ok=false;break;}
           if(Math.hypot(uv[ui*2]-uv[vi*2],uv[ui*2+1]-uv[vi*2+1])>0.2){ok=false;break;}
         }
         if(!ok)continue;
@@ -21063,8 +21073,27 @@ G.subsetSpec=subsetSpec;
       if(slot==='accs'||slot==='hand'||/^p_/.test(slot))continue; // optional overlays/props start off unless pack has ONLY those
       defSel[slot]=(nonDup||list[0]).key;
     }
-    // Clothing/partial pack (no head & no yft, like Dre): enable default or first clothing slot
+    // Smart pairing: match uppr to selected jbib by shader diffuse or bare-arms before avoiding conflicting standalone tops
     const isFullPed=!!(bySlot.get('head').some(c=>!c.isDummy)||yfts.length);
+    if(defSel.jbib&&bySlot.get('uppr').some(c=>!c.isDummy)){
+      const jb=comps.find(c=>c.key===defSel.jbib);
+      const uList=bySlot.get('uppr').filter(c=>!c.isDummy&&!c.dupOf);
+      const diffOf=c=>new Set([...(c.shaders||[]).map(s=>(s.diffuse||'').toLowerCase()),...(c.ytds||[]).flatMap(y=>y.texs.map(t=>t.name.toLowerCase()))].filter(s=>s&&!isPlaceholderDiff(s)&&!isNormalOrSpec(s)));
+      const jDiff=jb?diffOf(jb):new Set();
+      let matchedU=uList.find(u=>{const ud=diffOf(u);for(const x of ud)if(jDiff.has(x))return true;return false;});
+      if(!matchedU&&uList.length>1){
+        matchedU=uList.find(u=>u.varId==='000'||(u.shaders||[]).some(s=>/smoothbody|arms/i.test(s.diffuse||'')));
+      }
+      if(matchedU){
+        defSel.uppr=matchedU.key;
+      }else if(!isFullPed&&jb){
+        const uCur=uList.find(u=>u.key===defSel.uppr)||uList[0];
+        const jW=(jb.mx[0]-jb.mn[0]),uW=(uCur.mx[0]-uCur.mn[0]);
+        if(uW>0.65&&jW>0.65)delete defSel.uppr;
+        else if(uW>0.65&&uCur.nT>1500)delete defSel.jbib;
+      }
+    }
+    // Clothing/partial pack (no head & no yft, like Dre): enable default or first clothing slot
     if(!isFullPed&&!Object.keys(defSel).length){
       const firstReal=comps.find(c=>!c.isDummy);
       if(firstReal)defSel[firstReal.slot]=firstReal.key;
@@ -21171,12 +21200,25 @@ G.subsetSpec=subsetSpec;
         if(MP_IDX_TO_SA[bIdx]!=null)return MP_IDX_TO_SA[bIdx];
         return slotFromPosSA(x,y,z);
       };
+      let srcNrm=me.nrm;
+      if(!srcNrm){
+        srcNrm=new Float32Array(nV*3);
+        for(let t=0;t+2<me.idx.length;t+=3){
+          const i0=me.idx[t],i1=me.idx[t+1],i2=me.idx[t+2];
+          if(i0>=nV||i1>=nV||i2>=nV||i0===i1||i1===i2||i2===i0)continue;
+          const ax=me.pos[i1*3]-me.pos[i0*3],ay=me.pos[i1*3+1]-me.pos[i0*3+1],az=me.pos[i1*3+2]-me.pos[i0*3+2];
+          const bx=me.pos[i2*3]-me.pos[i0*3],by=me.pos[i2*3+1]-me.pos[i0*3+1],bz=me.pos[i2*3+2]-me.pos[i0*3+2];
+          const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
+          for(const vi of [i0,i1,i2]){srcNrm[vi*3]+=nx;srcNrm[vi*3+1]+=ny;srcNrm[vi*3+2]+=nz;}
+        }
+        for(let i=0;i<nV;i++){const l=Math.hypot(srcNrm[i*3],srcNrm[i*3+1],srcNrm[i*3+2]);if(l>1e-8){srcNrm[i*3]/=l;srcNrm[i*3+1]/=l;srcNrm[i*3+2]/=l;}else srcNrm[i*3+1]=-1;}
+      }
       for(let i=0;i<nV;i++){
         // GTA V (x, y, z) -> GTA SA (x, z, -y) (det = +1)
         const vx=me.pos[i*3],vy=me.pos[i*3+1],vz=me.pos[i*3+2];
         const sx=vx,sy=vz,sz=-vy;
         pos[i*3]=sx;pos[i*3+1]=sy;pos[i*3+2]=sz;
-        const nx=me.nrm?me.nrm[i*3]:0,ny=me.nrm?me.nrm[i*3+1]:-1,nz=me.nrm?me.nrm[i*3+2]:0;
+        const nx=srcNrm[i*3],ny=srcNrm[i*3+1],nz=srcNrm[i*3+2];
         nrm[i*3]=nx;nrm[i*3+1]=nz;nrm[i*3+2]=-ny;
         uv[i*2]=me.uv?me.uv[i*2]:0;uv[i*2+1]=me.uv?me.uv[i*2+1]:0;
         if(me.bw&&me.bi){
@@ -21256,10 +21298,60 @@ G.subsetSpec=subsetSpec;
     for(const id of [23,24,25])out[id]=rotPt(out[id],ruS,delta);
     return out;
   }
+  function pushCoveredInnerVertices(rawChunks){
+    const pushPair=(innerSlots,outerSlots)=>{
+      const outCh=rawChunks.filter(c=>outerSlots.includes(c.slot)),inCh=rawChunks.filter(c=>innerSlots.includes(c.slot));
+      if(!outCh.length||!inCh.length)return;
+      const cs=0.036,inv=1/cs,grid=new Map();
+      const key=(ix,iy,iz)=>((ix+512)<<20)|((iy+512)<<10)|(iz+512);
+      for(const oc of outCh){
+        const p=oc.pos,tr=oc.tris;
+        for(let t=0;t<tr.length;t+=4){
+          const a=tr[t]*3,b=tr[t+1]*3,c=tr[t+2]*3;
+          const ax=p[a],ay=p[a+1],az=p[a+2],bx=p[b],by=p[b+1],bz=p[b+2],cx2=p[c],cy2=p[c+1],cz2=p[c+2];
+          let fnx=(by-ay)*(cz2-az)-(bz-az)*(cy2-ay),fny=(bz-az)*(cx2-ax)-(bx-ax)*(cz2-az),fnz=(bx-ax)*(cy2-ay)-(by-ay)*(cx2-ax);
+          const fl=Math.hypot(fnx,fny,fnz);if(fl<1e-9)continue;
+          fnx/=fl;fny/=fl;fnz/=fl;
+          const mx=(ax+bx+cx2)/3,my=(ay+by+cy2)/3,mz=(az+bz+cz2)/3;
+          const k=key(Math.floor(mx*inv),Math.floor(my*inv),Math.floor(mz*inv));
+          let arr=grid.get(k);if(!arr){arr=[];grid.set(k,arr);}
+          arr.push(mx,my,mz,fnx,fny,fnz);
+        }
+      }
+      if(!grid.size)return;
+      for(const ic of inCh){
+        const p=ic.pos,n=ic.nrm,nv=p.length/3;
+        for(let i=0;i<nv;i++){
+          const vx=p[i*3],vy=p[i*3+1],vz=p[i*3+2],nx=n[i*3],ny=n[i*3+1],nz=n[i*3+2];
+          const gx=Math.floor(vx*inv),gy=Math.floor(vy*inv),gz=Math.floor(vz*inv);
+          let bestDp=-9,bfx=0,bfy=0,bfz=0;
+          for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+            const arr=grid.get(key(gx+dx,gy+dy,gz+dz));if(!arr)continue;
+            for(let j=0;j<arr.length;j+=6){
+              const fx=arr[j+3],fy=arr[j+4],fz=arr[j+5];
+              if(nx*fx+ny*fy+nz*fz<0.32)continue;
+              const rx=vx-arr[j],ry=vy-arr[j+1],rz=vz-arr[j+2];
+              const dp=rx*fx+ry*fy+rz*fz;
+              if(dp<=-0.018||dp>=0.018)continue;
+              const px=rx-dp*fx,py=ry-dp*fy,pz=rz-dp*fz;
+              if(px*px+py*py+pz*pz>0.032*0.032)continue;
+              if(dp>bestDp){bestDp=dp;bfx=fx;bfy=fy;bfz=fz;}
+            }
+          }
+          if(bestDp>-0.008&&bestDp<0.018){
+            const sh=Math.min(0.018,bestDp+0.0085);
+            p[i*3]-=bfx*sh;p[i*3+1]-=bfy*sh;p[i*3+2]-=bfz*sh;
+          }
+        }
+      }
+    };
+    pushPair(['uppr'],['jbib']);
+    pushPair(['lowr'],['accs']);
+  }
   async function convertComponentsToSA(comps,lib,texSel,opts){
     opts=opts||{};
-    const gender=opts.gender||lib.gender||'female',scale=+opts.scale||1,maxTex=+opts.maxTex||512;
-    const compress=opts.compress||'auto',maxTris=opts.maxTris!=null?+opts.maxTris:28000,alignPose=opts.alignPose!==false;
+    const gender=opts.gender||lib.gender||'female',scale=+opts.scale||1,maxTex=+opts.maxTex||1024;
+    const compress=opts.compress||'auto',maxTris=opts.maxTris!=null?+opts.maxTris:45000,alignPose=opts.alignPose!==false;
     const rawChunks=[];
     for(const c of comps){
       const tv=(texSel&&texSel[c.key])||(c.texVariants&&c.texVariants[0])||'a';
@@ -21286,7 +21378,7 @@ G.subsetSpec=subsetSpec;
     if(totTris0>triLimit||totVerts0>62000){
       const tgtTotal=Math.min(triLimit,Math.floor(totTris0*(58000/Math.max(58000,totVerts0))));
       // Protect head, outer clothing/pants, and small decals so inner body never pokes through
-      const wts=rawChunks.map(c=>c.slot==='head'?3.2:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?1.85:(c.slot==='accs'||c.slot==='lowr'?1.4:(c.slot==='uppr'&&hasJbib?0.85:1.1)))));
+      const wts=rawChunks.map(c=>c.slot==='head'?3.0:(c.tris.length/4<=1500?1.8:(c.slot==='jbib'?2.0:(c.slot==='accs'||c.slot==='lowr'?1.55:(c.slot==='hair'?1.3:(c.slot==='uppr'&&hasJbib?0.65:1.15))))));
       const scores=rawChunks.map((c,i)=>Math.pow(Math.max(1,c.tris.length/4),0.75)*wts[i]);
       const wSum=scores.reduce((s,x)=>s+x,0)||1;
       for(let i=0;i<rawChunks.length;i++){
@@ -21298,17 +21390,19 @@ G.subsetSpec=subsetSpec;
         }
       }
       let curV=rawChunks.reduce((s,c)=>s+c.pos.length/3,0);
-      if(curV>64000){
-        const r=60000/curV;
+      for(let pass=0;pass<3&&curV>63500;pass++){
+        const r=56000/curV;
         for(const ch of rawChunks){
-          const nt=ch.tris.length/4;
-          if(nt>600){
+          const nt=ch.tris.length/4,nv=ch.pos.length/3;
+          if(nt>600&&nv>1200){
             const res=pedDecimateSpec({pos:ch.pos,nrm:ch.nrm,uv:ch.uv,tris:ch.tris,materials:[{}],skinIdx:ch.skinIdx,skinW:ch.skinW},Math.max(400,Math.floor(nt*r)),biasOf(ch));
             ch.pos=res.pos;ch.nrm=res.nrm;ch.uv=res.uv;ch.tris=res.tris;ch.skinIdx=res.skinIdx;ch.skinW=res.skinW;
           }
         }
+        curV=rawChunks.reduce((s,c)=>s+c.pos.length/3,0);
       }
     }
+    pushCoveredInnerVertices(rawChunks);
     // Sort chunks so opaque draw first, alpha/cutout/decal draw last
     rawChunks.sort((a,b)=>(a.isAlpha?1:0)-(b.isAlpha?1:0));
     // Assign unique SA TXD texture entries
@@ -23614,7 +23708,7 @@ void main(){vec4 w=uM*vec4(aPos,1.0);vec3 wn0=mat3(uM)*aNrm;if(uFlagAmp>0.0){flo
 const FS=`precision mediump float;varying vec3 vN;varying vec2 vUV;varying vec3 vP;varying vec3 vW;uniform vec3 uXD[4];uniform vec3 uXC[4];uniform float uNight;uniform sampler2D uTex;uniform float uUseTex;uniform vec4 uCol;uniform float uLit;uniform vec3 uTint;uniform float uShine;
 void main(){vec4 c=uCol;if(uUseTex>0.5){vec4 t=texture2D(uTex,vUV);c.rgb*=t.rgb;c.a*=t.a;}
  vec3 base=c.rgb;
- if(uLit>0.5){vec3 n=normalize(vN);float d=abs(dot(n,normalize(vec3(-0.4,0.5,0.8))));float h=0.5+0.5*n.z;float l=0.28+0.62*d+0.10*h;c.rgb*=l*(1.0-0.72*uNight);
+ if(uLit>0.5){vec3 n=normalize(vN);float k1=max(dot(n,normalize(vec3(-0.45,0.55,0.75))),0.0);float k2=max(dot(n,normalize(vec3(0.65,0.35,0.55))),0.0);float d=0.68*k1+0.30*k2+0.24*abs(dot(n,normalize(vec3(-0.4,0.5,0.8))));float h=0.5+0.5*n.z;float l=clamp(0.32+0.56*d+0.14*h,0.0,1.22);c.rgb*=l*(1.0-0.72*uNight);
   if(uShine>1.05){vec3 nn=n*sign(n.z+1e-4);float m=clamp((uShine-1.0)/1.4,0.2,1.0);vec3 r=reflect(vec3(0.0,0.0,-1.0),nn);
    vec3 goldTint=base/max(max(base.r,max(base.g,base.b)),0.08);
    float wv=0.075*sin(r.x*4.2+0.5)+0.04*cos(r.x*9.0-r.y*4.5);float hy=-r.y+wv;
@@ -38909,7 +39003,7 @@ async function v5ReadDrop(dt){
 }
 /* ===== Skin -> SA UI & RAR5/ZIP + Hook Wrapper ===== */
 function skState(){
-  if(!S.skin)S.skin={raw:[],lib:null,sel:{},tex:{},gender:'',name:'',maxTris:28000,maxTex:512,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};
+  if(!S.skin)S.skin={raw:[],lib:null,sel:{},tex:{},gender:'',name:'',maxTris:45000,maxTex:1024,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};
   return S.skin;
 }
 const SK_TEX_MAP=new Map();
@@ -39103,6 +39197,13 @@ showModel=function(){
     if(m&&viewer&&viewer.ok){
       viewer.setModel(m);viewer.opt.lod='high';viewer.opt.hidden=new Set();viewer.opt.hl=null;viewer.fit();
       const vb=$('#vBar');if(vb)vb.style.display='';
+      $('#hud').classList.remove('hide');$('#empty').classList.add('hide');
+      $('#viewSw').classList.toggle('hide',!(K.res&&K.res.model));
+      $('#vOrig').classList.toggle('on',!sa);$('#vSA').classList.toggle('on',sa);
+      const ls=$('#lodSel');if(ls){ls.innerHTML='<option value="high">Yuqori (HD)</option>';ls.value='high';ls.disabled=true;}
+      const st=G.modelStats?G.modelStats(m,'high'):null;
+      const sm=$('#stModel');if(sm&&st)sm.textContent='Model: '+m.name+' · '+st.meshes+' mesh · '+st.tris.toLocaleString()+' poligon · '+st.verts.toLocaleString()+' vertex'+(sa?' · SA natija':'');
+      const txEl=$('#stTex');if(txEl)txEl.textContent='Teksturalar: '+(sa&&SK_SA_TEX?SK_SA_TEX.size:(K.viewModel&&K.viewModel.embedded?K.viewModel.embedded.length:0));
       return;
     }
   }else{SK_SA_TEX=null;}
@@ -39287,7 +39388,7 @@ function init(){
     }
     di.value='';
   };
-  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;SK_SA_TEX=null;SK_TEX_MAP.clear();if(S.skin){S.skin={raw:[],lib:null,sel:{},tex:{},gender:'',name:'',maxTris:28000,maxTex:512,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};}if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}S.vc={src:-1,useSaRes:false,preset:'infernus',name:'infernus',mode:'auto',maxTris:60000,maxTex:512,compress:'auto',mips:true,vlo:true,scale:1.0,rot180:false,matfx:false,keepDam:false,keepMissingTex:false,res:null,err:'',busy:false};S.v4={sa:-1,name:'',mode:'synth',donorName:'',donorBytes:null,imgEntries:null,imgFile:null,imgPick:-1,mass:1650,emiss:3.5,res:null,err:'',busy:false};S.v5={mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
+  $('#btnClear').onclick=()=>{S.items=[];S.cur=-1;S.result=null;S.view='orig';S.hidden=new Set();S.hiddenSa=new Set();S.removed=new Set();S.hl=null;SK_SA_TEX=null;SK_TEX_MAP.clear();if(S.skin){S.skin={raw:[],lib:null,sel:{},tex:{},gender:'',name:'',maxTris:45000,maxTex:1024,compress:'auto',scale:1.0,alignPose:true,ground:true,res:null,err:'',busy:false,viewModel:null};}if(S.hlTex){S.hlTex.scan=null;S.hlTex.scanFor=null;}S.vc={src:-1,useSaRes:false,preset:'infernus',name:'infernus',mode:'auto',maxTris:60000,maxTex:512,compress:'auto',mips:true,vlo:true,scale:1.0,rot180:false,matfx:false,keepDam:false,keepMissingTex:false,res:null,err:'',busy:false};S.v4={sa:-1,name:'',mode:'synth',donorName:'',donorBytes:null,imgEntries:null,imgFile:null,imgPick:-1,mass:1650,emiss:3.5,res:null,err:'',busy:false};S.v5={mode:'',sa:-1,donor:-1,name:'',res:null,err:'',busy:false,repStem:'',repName:'',repBase:'',repGame:'',repUseMeta:true,repAd:null,repErr:'',repBusy:false,metas:{vehicles:[],carvariations:[],handling:[],carcols:[],els:[]},dlclistFile:null};G.poolClear();if(viewer.ok)viewer.invalidateTextures();S.logs=[];refresh();};
   const emp=$('#empty');
   ['dragenter','dragover'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();emp.classList.add('over');}));
   ['dragleave','drop'].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();if(ev==='drop'||e.target===document.documentElement||!e.relatedTarget)emp.classList.remove('over');}));
