@@ -860,7 +860,7 @@ const LA_FILLN={orig:0,white:1,pal:2};
 function laMakeR(T,def,st,W,H,o){
   const pp=LA.pp,sizeH=H*(o.size/100),s=Math.min(sizeH/pp.ih,W*.86/pp.iw,H*.9/pp.ih);
   const C=laColsOf(def).map(hexRgb);let fill=P.laFill!=='auto'?P.laFill:(def.fill||'orig');if(fill==='smart')fill=pp.mono?'pal':'orig';
-  const R={T,def,o:def.o||{},W,H,pp,s,cx:W*o.x/100,cy:H*o.y/100,u:(H/1080)/s,t:st.t,p:st.p,ph:st.ph,lt:st.lt,dur:st.dur,
+  const R={T,def,o:def.o||{},W,H,pp,s,cx:W*o.x/100,cy:H*o.y/100,u:(H/1080)/s,t:st.t,p:st.p,ph:st.ph,lt:st.lt,dur:st.dur,rev:!!st.rev,
     L:T.L,E:T.E,C,fill,tk:o.thumb?clamp(540/H,1,3):1,fillN:LA_FILLN[fill]!=null?LA_FILLN[fill]:0,au:o.aud,thumb:!!o.thumb,glow:1,seed:(def.seed||0)};
   if(R.tk>1)R.u*=R.tk;R.lvl=o.thumb?0:musLvl()*R.au;R.beat=o.thumb?0:beat*R.au;
   R.c=(i,a)=>{const c=C[Math.min(C.length-1,Math.max(0,i|0))];return'rgba('+c[0]+','+c[1]+','+c[2]+','+(a==null?1:a)+')';};
@@ -1698,14 +1698,14 @@ const LA_BY=new Map(LA_LIST.map(d=>[d.id,d]));
    xrom / oltin / shisha / neon qirrali metall va h.k. Kamera logoga juda yaqin uchib, sirpanib,
    keyin orqaga chekinadi; studiya yorug'ligi yuzada aks etadi. 50 ta tayyor animatsiya.
    ===================================================================== */
-const L3={cv:null,gl:null,ok:false,tried:false,prog:null,u:{},tS:null,tI:null,ver:-1,vao:null,rw:0,rh:0,bgp:{},q:1,lastMs:0};
+const L3={cv:null,gl:null,ok:false,tried:false,prog:null,u:{},tS:null,tI:null,tH:null,det:0,kkI:1,ver:-1,vao:null,rw:0,rh:0,bgp:{},q:1,lastMs:0};
 const L3_VS=`#version 300 es
 in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 const L3_FS=`#version 300 es
 precision highp float;
 uniform vec2 uRes,uVp,uCen;uniform float uFoc;
 uniform vec3 uCam;uniform mat3 uCR,uOR;uniform vec3 uOP;uniform float uOS;
-uniform sampler2D uSdf,uImg;uniform vec4 uMap,uBnd;
+uniform sampler2D uSdf,uImg,uHgt;uniform vec4 uMap,uBnd;uniform float uBump,uEng,uDecal,uKK,uKKi;
 uniform float uH,uBev,uBevT,uT,uEm,uFade,uFloorY,uFloorK,uRough,uEdge,uEnv,uExpo,uSat,uEps;
 uniform int uMat;uniform vec3 uC1,uC2,uC3,uKey,uEdgeC;uniform vec4 uSw;
 out vec4 fragColor;
@@ -1748,47 +1748,61 @@ vec3 env(vec3 d,float r){
   float fa=1.-smoothstep(.45,1.15,abs(a));c+=w3*fa*k*(.62*smoothstep(.03+s,-.03-s,e+.01)*(1.-.55*smoothstep(-.02,-.25,e))+.07*smoothstep(.0,.5,e));
   return c;}
 vec3 film(float x){return .5+.5*cos(6.2831*(x+vec3(0.,.33,.67)));}
-vec3 shade(vec3 p,vec3 rdO,out float em){
-  vec3 n=nrm(p),nW=uOR*n,rd=uOR*rdO,rf=reflect(rd,nW),L=normalize(uKey);
-  float ndv=max(dot(nW,-rd),0.),fr=pow(1.-ndv,5.),ao=aoF(p,n),d2=sd2(p.xy);
+vec4 gDec; // old yuzadagi asl rang (displey fazosida) va uning og'irligi
+vec3 tone(vec3 c);
+vec3 shade(vec3 p,vec3 rdO,float fp,out float em){
+  vec3 n0=nrm(p),n=n0;float d2=sd2(p.xy),sz=p.z<0.?-1.:1.;gDec=vec4(0.);
+  vec2 uvL=p.xy*uMap.xy+uMap.zw;float ffm=0.,hv=.5;
+  if(uBump>0.||uEng>0.||uDecal>0.){ // logo ichidagi detallar: yorqinlik xaritasidan bo'rtma (bump) normal
+    ffm=smoothstep(.93,.995,abs(n0.z))*smoothstep(uBev*.55,uBev*.55+.025,-d2);
+    if(ffm>0.){float e=max(1.3/uKK,fp*.9),lod=log2(max(1.,e*uKK));vec2 ex=vec2(e*uMap.x,0.),ey=vec2(0.,e*uMap.y);
+      hv=textureLod(uHgt,uvL,lod).r;
+      if(uBump>0.){vec2 g=vec2(textureLod(uHgt,uvL+ex,lod).r-textureLod(uHgt,uvL-ex,lod).r,textureLod(uHgt,uvL+ey,lod).r-textureLod(uHgt,uvL-ey,lod).r)/(2.*e);
+        n=normalize(mix(n0,normalize(vec3(-g*uBump,sz)),ffm));}}}
+  vec3 nW=uOR*n,rd=uOR*rdO,rf=reflect(rd,nW),L=normalize(uKey);
+  float ndv=max(dot(nW,-rd),0.),fr=pow(1.-ndv,5.),ao=aoF(p,n0);
   float spec=pow(max(dot(rf,L),0.),140.)*4.+pow(max(dot(rf,L),0.),18.)*.25;
-  bool front=abs(n.z)>.985&&d2<-uBev*.6;
+  bool front=abs(n0.z)>.985&&d2<-uBev*.6;
   float edge=1.-smoothstep(0.,uBev*2.+.008,-d2);em=0.;
+  float eg=mix(1.,mix(.26,1.,hv),uEng*ffm); // o'yma: logoning qorong'i joylari to'qroq metall
   vec3 c;float r=front?uRough:max(uRough,.09);
-  if(uMat==8&&front&&p.z>0.){
-    vec2 uv=p.xy*uMap.xy+uMap.zw;vec4 tc=texture(uImg,uv);vec3 b=pow(tc.rgb/max(tc.a,.001),vec3(2.2));
-    float dif=.42+.58*max(dot(nW,L),0.);
-    c=b*dif*ao+env(rf,.03)*(.05+.95*fr)*.9+spec*.35;
-  }else if(uMat==4){c=vec3(.012)*(.3+.7*max(dot(nW,L),0.))+env(rf,r*.4)*(.05+.95*fr)*1.1+spec*.6;c*=ao;}
+  if(uMat==4){c=vec3(.012)*(.3+.7*max(dot(nW,L),0.))+env(rf,r*.4)*(.05+.95*fr)*1.1*mix(1.,eg,.7)+spec*.6*eg;c*=ao;}
   else if(uMat==5){vec3 rr=refract(rd,nW,.68);vec3 tint=mix(vec3(.85,.95,1.),uC1,.35);
-    c=env(rr,.08)*tint*.55+env(rf,.02)*(.08+.92*fr)+spec*.8;c+=tint*.05*(1.-ao);em=edge*.25;}
-  else if(uMat==9){vec3 b=vec3(.86);float dif=max(dot(nW,L),0.);c=b*(.18+.9*dif)*ao+env(rf,.5)*.05+spec*.05;}
+    c=env(rr,.08)*tint*.55*mix(1.,eg,.5)+env(rf,.02)*(.08+.92*fr)+spec*.8;c+=tint*.05*(1.-ao);em=edge*.25;}
+  else if(uMat==9){vec3 b=vec3(.86)*mix(1.,eg,.8);float dif=max(dot(nW,L),0.);c=b*(.18+.9*dif)*ao+env(rf,.5)*.05+spec*.05;}
   else{
     vec3 F0=vec3(.96,.965,.98);
     if(uMat==1)F0=vec3(1.,.74,.32);else if(uMat==2)F0=vec3(.98,.64,.55);else if(uMat==3)F0=vec3(.96,.52,.33);
     else if(uMat==6){F0=vec3(.86,.87,.9);r=max(r,.32);}else if(uMat==7)F0=vec3(.18,.19,.22);
     else if(uMat==10)F0=mix(film(ndv*1.6+p.x*.3+uT*.05),vec3(1.),.25);else if(uMat==11)F0=mix(uC1,vec3(1.),.18);
     else if(uMat==8)F0=vec3(.8,.82,.86);
-    vec3 F=F0+(1.-F0)*fr;c=env(rf,r)*F*ao+spec*F0;
+    F0*=eg;vec3 F=F0+(1.-F0)*fr*mix(1.,eg,.6);c=env(rf,r)*F*ao+spec*F0;
     if(uMat==7){em=edge*.9;c+=uEdgeC*edge*1.1;}
   }
-  if(uSw.z>0.){float sb=dot(p.xy,vec2(cos(uSw.w),sin(uSw.w)))-uSw.x;float band=exp(-sb*sb/max(uSw.y*uSw.y,1e-4));
-    vec3 tint=(uMat<=3||uMat==6||uMat==10||uMat==11)?mix(vec3(1.),c/(max(max(c.r,c.g),c.b)+.001),.35):vec3(1.);c+=vec3(1.,.97,.92)*tint*band*uSw.z*(.45+.55*fr+.8*edge)*(uMat==9?.25:1.);}
+  vec3 band=vec3(0.);
+  if(uSw.z>0.){float sb=dot(p.xy,vec2(cos(uSw.w),sin(uSw.w)))-uSw.x;float bd=exp(-sb*sb/max(uSw.y*uSw.y,1e-4));
+    vec3 tint=(uMat<=3||uMat==6||uMat==10||uMat==11)?mix(vec3(1.),c/(max(max(c.r,c.g),c.b)+.001),.35):vec3(1.);band=vec3(1.,.97,.92)*tint*bd*uSw.z*(.45+.55*fr+.8*edge)*(uMat==9?.25:1.)*mix(1.,eg,.5);c+=band;}
   if(uEdge>0.){c+=uEdgeC*edge*uEdge*1.5;em=max(em,edge*uEdge);}
+  if(uDecal>0.&&ffm>0.){ // logoning asl rasmi (yuqori aniqlikda) + lak yaltirog'i
+    vec4 tc=textureLod(uImg,uvL,log2(max(1.,fp*uKKi)));float w=uDecal*ffm*clamp(tc.a*1.4-.2,0.,1.);
+    if(w>0.){vec3 base=tc.rgb/max(tc.a,.002);vec3 nWf=uOR*vec3(0.,0.,sz);
+      float lf=clamp(.97+.55*(dot(nW,L)-dot(nWf,L))+.12*(dot(nW,-rd)-dot(nWf,-rd)),.55,1.25);
+      vec3 hl=env(rf,.03)*(.02+.55*fr)+spec*.32+band*.55;vec3 hd=tone(hl);
+      gDec=vec4(1.-(1.-clamp(base*lf,0.,1.))*(1.-hd),w);}}
   return c;}
 vec3 tone(vec3 c){c*=uExpo;c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);c=clamp(c,0.,1.);float l=dot(c,vec3(.299,.587,.114));c=mix(vec3(l),c,uSat);return pow(c,vec3(1./2.2));}
 void main(){
   vec2 fc=gl_FragCoord.xy-uVp;vec2 px=vec2(fc.x,uRes.y-fc.y);
   vec3 rd=uCR*normalize(vec3(px.x-uCen.x,-(px.y-uCen.y),-uFoc)),ro=uCam;
   mat3 iR=transpose(uOR);vec3 roO=iR*(ro-uOP)/uOS,rdO=iR*rd;
-  float tm,dm,em=0.,em2=0.;float t=march(roO,rdO,tm,dm);vec4 col=vec4(0.);vec3 hc=vec3(0.);
-  if(t>0.){hc=shade(roO+rdO*t,rdO,em);col=vec4(tone(hc),1.);}
-  else if(dm<1.){hc=shade(roO+rdO*tm,rdO,em);float a=1.-dm;col=vec4(tone(hc),1.)*a;hc*=a;em*=a;}
+  float tm,dm,em=0.,em2=0.;float t=march(roO,rdO,tm,dm);vec4 col=vec4(0.);vec3 hc=vec3(0.);float dw=0.;
+  if(t>0.){hc=shade(roO+rdO*t,rdO,t/uFoc,em);col=vec4(mix(tone(hc),gDec.rgb,gDec.a),1.);dw=gDec.a;}
+  else if(dm<1.){hc=shade(roO+rdO*tm,rdO,tm/uFoc,em);float a=1.-dm;col=vec4(mix(tone(hc),gDec.rgb,gDec.a),1.)*a;dw=gDec.a;hc*=a;em*=a;}
   if(uFloorK>0.&&rd.y<0.){float tf=(uFloorY-ro.y)/rd.y,tw=t>0.?t*uOS:1e9;
     if(tf>0.&&tf<tw){vec3 fp=ro+rd*tf,rr=reflect(rd,vec3(0.,1.,0.)),fo=iR*(fp-uOP)/uOS,rO=iR*rr;float tm2,dm2;float t2=march(fo,rO,tm2,dm2);
-      vec4 rc=vec4(0.);float dd=0.;if(t2>0.){rc=vec4(tone(shade(fo+rO*t2,rO,em2)),1.);dd=t2*uOS;}else if(dm2<1.){rc=vec4(tone(shade(fo+rO*tm2,rO,em2)),1.)*(1.-dm2);dd=tm2*uOS;}
+      vec4 rc=vec4(0.);float dd=0.,fp0=tf/uOS/uFoc;if(t2>0.){vec3 h2=shade(fo+rO*t2,rO,fp0+t2/uFoc,em2);rc=vec4(mix(tone(h2),gDec.rgb,gDec.a),1.);dd=t2*uOS;}else if(dm2<1.){vec3 h2=shade(fo+rO*tm2,rO,fp0+tm2/uFoc,em2);rc=vec4(mix(tone(h2),gDec.rgb,gDec.a),1.)*(1.-dm2);dd=tm2*uOS;}
       rc*=uFloorK*exp(-dd*1.1/max(uOS,1e-3));col+=rc*(1.-col.a);}}
-  if(uEm>.5){vec3 g=max(hc*uExpo-vec3(1.6),0.)*.5+uEdgeC*em*.9;float l=clamp(max(max(g.r,g.g),g.b),0.,1.);fragColor=vec4(min(g,vec3(1.)),l)*uFade;return;}
+  if(uEm>.5){vec3 g=(max(hc*uExpo-vec3(1.6),0.)*.5+uEdgeC*em*.9)*(1.-dw*.85);float l=clamp(max(max(g.r,g.g),g.b),0.,1.);fragColor=vec4(min(g,vec3(1.)),l)*uFade;return;}
   fragColor=col*uFade;}`;
 function l3Shader(gl,type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const m=gl.getShaderInfoLog(s);gl.deleteShader(s);throw new Error(m);}return s;}
 function l3Prog(gl,fs){const pr=gl.createProgram();gl.attachShader(pr,l3Shader(gl,gl.VERTEX_SHADER,L3_VS));gl.attachShader(pr,l3Shader(gl,gl.FRAGMENT_SHADER,fs));gl.bindAttribLocation(pr,0,'p');gl.linkProgram(pr);
@@ -1801,10 +1815,10 @@ function l3Init(){
     const pr=l3Prog(gl,L3_FS);
     const vao=gl.createVertexArray();gl.bindVertexArray(vao);const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-    ['uRes','uVp','uCen','uFoc','uCam','uCR','uOR','uOP','uOS','uSdf','uImg','uMap','uBnd','uH','uBev','uBevT','uT','uEm','uFade','uFloorY','uFloorK','uRough','uEdge','uEnv','uExpo','uSat','uMat','uC1','uC2','uC3','uKey','uEdgeC','uSw','uEps'].forEach(n=>L3.u[n]=gl.getUniformLocation(pr,n));
+    ['uRes','uVp','uCen','uFoc','uCam','uCR','uOR','uOP','uOS','uSdf','uImg','uMap','uBnd','uH','uBev','uBevT','uT','uEm','uFade','uFloorY','uFloorK','uRough','uEdge','uEnv','uExpo','uSat','uMat','uC1','uC2','uC3','uKey','uEdgeC','uSw','uEps','uHgt','uBump','uEng','uDecal','uKK','uKKi'].forEach(n=>L3.u[n]=gl.getUniformLocation(pr,n));
     const mkT=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);return t;};
-    L3.tS=mkT();L3.tI=mkT();
+    L3.tS=mkT();L3.tI=mkT();L3.tH=mkT();
     cv.addEventListener('webglcontextlost',e=>{e.preventDefault();L3.ok=false;});
     Object.assign(L3,{cv,gl,prog:pr,vao,ok:true});
   }catch(e){console.warn('3D logo WebGL2:',e);L3.ok=false;L3.err=String(e&&e.message||e);}
@@ -1817,9 +1831,37 @@ function l3Upload(pp){
     for(let y=0;y<H;y++){const o=y*W;for(let x=0;x<W;x++){const a=f[o+Math.max(0,x-2)],b=f[o+Math.max(0,x-1)],c=f[o+x],d=f[o+Math.min(W-1,x+1)],e=f[o+Math.min(W-1,x+2)];tmp[o+x]=(a+4*b+6*c+4*d+e)/16;}}
     for(let y=0;y<H;y++){const y0=Math.max(0,y-2)*W,y1=Math.max(0,y-1)*W,y2=y*W,y3=Math.min(H-1,y+1)*W,y4=Math.min(H-1,y+2)*W;for(let x=0;x<W;x++)f[y2+x]=(tmp[y0+x]+4*tmp[y1+x]+6*tmp[y2+x]+4*tmp[y3+x]+tmp[y4+x])/16;}}
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,L3.tS);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,pp.W,pp.H,0,gl.RED,gl.FLOAT,f);
-  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,L3.tI);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,pp.img);
-  L3.ver=pp.ver;L3.k=k;
+  // logoning asl rasmi — manbadan yuqori aniqlikda (yaqin kadr va 4K'da ham tiniq), mipmap bilan
+  let hi=pp.img,m=1;const src=pp.src,sb=pp.sb,mt=Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)||4096);
+  if(src&&sb){m=clamp(Math.max(sb[2],sb[3])/Math.max(pp.iw,pp.ih),1,Math.min(2.4,mt/Math.max(W,H)));
+    if(m>1.05){try{const c=document.createElement('canvas');c.width=Math.round(W*m);c.height=Math.round(H*m);const x=c.getContext('2d');x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';
+      x.drawImage(src,sb[0],sb[1],sb[2],sb[3],pp.pad*m,pp.pad*m,pp.iw*m,pp.ih*m);hi=c;m=c.width/W;}catch(e){hi=pp.img;m=1;}}else m=1;}
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,L3.tI);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,hi);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+  const an=hasAniso(gl);if(an)gl.texParameterf(gl.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,8);
+  // ichki detal xaritasi (bo'rtma uchun)
+  const dt=l3Detail(pp);gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,L3.tH);gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,W,H,0,gl.RED,gl.UNSIGNED_BYTE,dt.u8);
+  gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.activeTexture(gl.TEXTURE0);
+  L3.ver=pp.ver;L3.k=k;L3.kkI=k*m;L3.det=dt.det;L3.sd=dt.sd;
 }
+function hasAniso(gl){return gl.getExtension('EXT_texture_filter_anisotropic')||gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');}
+/* Logo ichidagi detal: yorqinlik → 0..1 bo'rtma xaritasi; "det" — logoda ichki rasm/detal qanchalik ko'p (0 = bir rangli siluet) */
+function l3Detail(pp){
+  const W=pp.W,H=pp.H,N=W*H,S=pp.S;let D;try{D=pp.img.getContext('2d',{willReadFrequently:true}).getImageData(0,0,W,H).data;}catch(e){return{u8:new Uint8Array(N).fill(128),det:0,sd:0};}
+  const L=new Float32Array(N),hist=new Float64Array(256);let n=0,s1=0,s2=0,nI=0;
+  for(let i=0;i<N;i++){const a=D[i*4+3];if(a<10){L[i]=-1;continue;}const l=(.2126*D[i*4]+.7152*D[i*4+1]+.0722*D[i*4+2])/255;L[i]=l;
+    if(a>=128){hist[Math.min(255,Math.round(l*255))]++;n++;}if(S[i]<-3){s1+=l;s2+=l*l;nI++;}}
+  const pc=q=>{let c=0;const t=q*n;for(let j=0;j<256;j++){c+=hist[j];if(c>=t)return j/255;}return 1;};
+  const lo=pc(.02),hi=pc(.98),rg=Math.max(.08,hi-lo),mean=nI?s1/nI:0,sd=nI?Math.sqrt(Math.max(0,s2/nI-mean*mean)):0;
+  let h=new Float32Array(N),mm=0,cc=0;for(let i=0;i<N;i++){if(L[i]<0)continue;const v=clamp((L[i]-lo)/rg,0,1);h[i]=v;mm+=v;cc++;}mm=cc?mm/cc:.5;for(let i=0;i<N;i++)if(L[i]<0)h[i]=mm;
+  const tmp=new Float32Array(N);for(let rep=0;rep<2;rep++){
+    for(let y=0;y<H;y++){const o=y*W;for(let x=0;x<W;x++){tmp[o+x]=(h[o+Math.max(0,x-2)]+4*h[o+Math.max(0,x-1)]+6*h[o+x]+4*h[o+Math.min(W-1,x+1)]+h[o+Math.min(W-1,x+2)])/16;}}
+    for(let y=0;y<H;y++){const y0=Math.max(0,y-2)*W,y1=Math.max(0,y-1)*W,y2=y*W,y3=Math.min(H-1,y+1)*W,y4=Math.min(H-1,y+2)*W;for(let x=0;x<W;x++)h[y2+x]=(tmp[y0+x]+4*tmp[y1+x]+6*tmp[y2+x]+4*tmp[y3+x]+tmp[y4+x])/16;}}
+  const u8=new Uint8Array(N);for(let i=0;i<N;i++)u8[i]=Math.round(clamp(h[i],0,1)*255);
+  return{u8,det:laSm(.03,.1,sd),sd};
+}
+/* sifat: eksportda va pauzada har doim to'liq aniqlik; ijroda kompyuter tezligiga moslashadi */
+function l3Q(R){if(R&&R.thumb)return 1;if(exporting||(typeof ST!=='undefined'&&(ST.exp||!ST.play)))return 1;return clamp(L3.q,.6,1);}
 /* ---- kichik vektor / matritsa yordamchilari (ustunli tartib, WebGL uchun) ---- */
 const V3={add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],mul:(a,s)=>[a[0]*s,a[1]*s,a[2]*s],
   dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
@@ -1919,7 +1961,7 @@ function l3Draw(R,S,w,h,glow){
   const C3=i=>{const c=R.C[Math.min(i,R.C.length-1)];return[Math.pow(c[0]/255,2.2),Math.pow(c[1]/255,2.2),Math.pow(c[2]/255,2.2)];};
   gl.uniform2f(U.uRes,w,h);gl.uniform2f(U.uVp,0,CH-h);gl.uniform2f(U.uCen,R.cx*k,R.cy*k);gl.uniform1f(U.uFoc,foc);
   gl.uniform3fv(U.uCam,C);gl.uniformMatrix3fv(U.uCR,false,CR);gl.uniformMatrix3fv(U.uOR,false,OR);gl.uniform3fv(U.uOP,OP);gl.uniform1f(U.uOS,Math.max(.001,S.sc));
-  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,L3.tS);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,L3.tI);gl.uniform1i(U.uSdf,0);gl.uniform1i(U.uImg,1);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,L3.tS);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,L3.tI);gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,L3.tH);gl.uniform1i(U.uSdf,0);gl.uniform1i(U.uImg,1);gl.uniform1i(U.uHgt,2);
   gl.uniform4f(U.uMap,kk/pp.W,-kk/pp.H,pp.ox/pp.W,pp.oy/pp.H);gl.uniform4f(U.uBnd,-pp.ox/kk,(pp.W-pp.ox)/kk,-(pp.H-pp.oy)/kk,pp.oy/kk);
   gl.uniform1f(U.uH,dep);gl.uniform1f(U.uBev,bev);gl.uniform1f(U.uBevT,(P.d3BevT&&P.d3BevT!=='auto'?P.d3BevT==='chamfer':o.bt==='chamfer')?1:0);gl.uniform1f(U.uT,R.t);
   gl.uniform1f(U.uEm,glow?1:0);gl.uniform1f(U.uFade,S.fade);gl.uniform1f(U.uFloorY,-(pp.ih/2/kk)-.06);gl.uniform1f(U.uFloorK,fl?(o.fk||.42):0);
@@ -1927,6 +1969,10 @@ function l3Draw(R,S,w,h,glow){
   gl.uniform1i(U.uMat,l3Mat(R.def));gl.uniform3fv(U.uC1,C3(0));gl.uniform3fv(U.uC2,C3(1));gl.uniform3fv(U.uC3,C3(2));
   gl.uniform3fv(U.uKey,V3.norm(o.key||[-.45,.75,.55]));const ec=o.ec!=null?C3(o.ec):C3(0);gl.uniform3fv(U.uEdgeC,ec);
   gl.uniform4f(U.uSw,S.sw,S.swW,S.swI*(o.swk!=null?o.swk:1),(o.swa!=null?o.swa:68)*DEG);gl.uniform1f(U.uEps,4.5/kk);
+  // logo rasmi old yuzada: bo'rtma, o'yma va asl ranglar
+  const fm=P.d3Face||'auto',det=L3.det||0,mat=l3Mat(R.def),dK=fm==='off'?0:fm==='auto'?det:1;let dec=(mat===8&&fm!=='off')?1:fm==='color'?1:0;
+  if(fm==='auto'&&dec<1&&P.cleanLogo&&det>.25&&R.ph&&!(R.ph==='in'&&!R.rev)){const lt=R.ph==='in'?9:(R.lt||0);dec=Math.max(dec,det*LEZ.io(laSm(.15,1.25,lt)));}
+  gl.uniform1f(U.uBump,.0105*dK*(o.bumpK||1));gl.uniform1f(U.uEng,.85*dK);gl.uniform1f(U.uDecal,dec);gl.uniform1f(U.uKK,kk);gl.uniform1f(U.uKKi,L3.kkI||kk);
   gl.drawArrays(gl.TRIANGLE_STRIP,0,4);return L3.cv;
 }
 /* ekranga proyeksiya (JS'da, uchqunlar uchun) */
@@ -1936,7 +1982,7 @@ function l3Proj(R,p){const L=R.l3;if(!L)return null;const wv=V3.add(m3V(L.OR,V3.
 function f3D(R,o){
   if(!L3.ok&&!l3Init()){fFlip(R,{axis:'y',turns:2,idle:true});return;}
   const S=l3State(R.def,R);R.l3s=S;
-  const tq=R.thumb?1:clamp(L3.q,.5,1),w=Math.max(2,Math.round(R.W*tq)),h=Math.max(2,Math.round(R.H*tq));
+  const tq=l3Q(R),w=Math.max(2,Math.round(R.W*tq)),h=Math.max(2,Math.round(R.H*tq));
   const t0=performance.now();
   let cv=null;try{cv=l3Draw(R,S,w,h,false);}catch(e){console.warn(e);cv=null;}
   if(!cv){fFlip(R,{axis:'y',turns:2,idle:true});return;}
@@ -1944,7 +1990,7 @@ function f3D(R,o){
   if(!R.thumb){ // yorug'lik (bloom) qatlami
     const gw=Math.max(2,Math.round(R.W*.5*tq)),gh=Math.max(2,Math.round(R.H*.5*tq));
     try{l3Draw(R,S,gw,gh,true);R.sE();R.E.globalCompositeOperation='lighter';R.E.globalAlpha=clamp(o.gk!=null?o.gk:.9,0,2);R.E.drawImage(L3.cv,0,0,L3.rw,L3.rh,0,0,R.W,R.H);R.E.globalAlpha=1;R.E.globalCompositeOperation='source-over';}catch(e){}
-    if(!exporting&&!ST.exp){const ms=performance.now()-t0;L3.lastMs=lerp(L3.lastMs||ms,ms,.2);if(L3.lastMs>34)L3.q=Math.max(.5,L3.q-.05);else if(L3.lastMs<14)L3.q=Math.min(1,L3.q+.02);}
+    if(!exporting&&!ST.exp&&ST.play){const ms=performance.now()-t0;L3.lastMs=lerp(L3.lastMs||ms,ms,.2);if(L3.lastMs>34)L3.q=Math.max(.6,L3.q-.05);else if(L3.lastMs<14)L3.q=Math.min(1,L3.q+.02);}
   }
   l3Fx(R,o,S);
 }
@@ -2153,7 +2199,7 @@ function l3BgProg(id){
 /* 3D fonni g ga chizish; a — shaffoflik. Muvaffaqiyatsiz bo'lsa false. */
 function l3Bg(g,R,a,id,opt){
   if(!L3.ok&&!l3Init())return false;const bp=l3BgProg(id);if(!bp)return false;
-  const gl=L3.gl,W=R.W,H=R.H,q=R.thumb?1:clamp(L3.q,.5,1)*(opt&&opt.q||1),w=Math.max(2,Math.min(4096,Math.round(W*q))),h=Math.max(2,Math.min(4096,Math.round(H*q)));
+  const gl=L3.gl,W=R.W,H=R.H,q=l3Q(R)*(opt&&opt.q||1),w=Math.max(2,Math.min(4096,Math.round(W*q))),h=Math.max(2,Math.min(4096,Math.round(H*q)));
   if(L3.cv.width<w||L3.cv.height<h){L3.cv.width=Math.max(L3.cv.width,w);L3.cv.height=Math.max(L3.cv.height,h);}
   const CH=L3.cv.height;gl.useProgram(bp.pr);gl.bindVertexArray(L3.vao);gl.viewport(0,CH-h,w,h);gl.disable(gl.BLEND);
   const C=(R.C||[[255,255,255]]),C3=i=>{const c=C[Math.min(i,C.length-1)];return[Math.pow(c[0]/255,2.2),Math.pow(c[1]/255,2.2),Math.pow(c[2]/255,2.2)];};
@@ -2404,7 +2450,7 @@ if(typeof module!=='undefined')module.exports=MX;
    Hammasi brauzerda ishlaydi, fayllar hech qayerga yuborilmaydi.
    ===================================================================== */
 const SD={fmt:'16x9',fps:'30',qual:'high',bgMode:'anim',bgC1:'#05070d',bgC2:'#1a1038',txtName:'',txtSlogan:'',txtLayout:'below',txtFont:'Segoe UI',txtWeight:'800',
-  txtC1:'#ffffff',txtC2:'#9fb3c8',txtSize:100,txtSp:4,txtAnim:'fadeup',txtGlow:30,txtCaps:1,sfx:'auto',sfxVol:80,sfxOff:0,musStart:0,exFmt:'mp4',loop:1,cleanLogo:1,sv:3,d3Mat:'auto',d3Dep:50,d3Bev:50,d3BevT:'auto',bg3d:'studio'};
+  txtC1:'#ffffff',txtC2:'#9fb3c8',txtSize:100,txtSp:4,txtAnim:'fadeup',txtGlow:30,txtCaps:1,sfx:'auto',sfxVol:80,sfxOff:0,musStart:0,exFmt:'mp4',loop:1,cleanLogo:1,sv:3,d3Mat:'auto',d3Face:'auto',d3Dep:50,d3Bev:50,d3BevT:'auto',bg3d:'studio'};
 LA.IN=1100;   // logo yuqori aniqlikda tahlil qilinadi (4K eksportda ham tiniq)
 Object.assign(DEF,SD);Object.assign(P,SD);
 Object.assign(P,{laOn:1,laWhen:'loop',laSize:36,laAud:0,laId:'neon_pinkgold',laFill:'orig'});
@@ -2642,7 +2688,7 @@ function setP(k,v,silent){P[k]=v;const r=UIR[k];if(r){if(r.inp.type==='checkbox'
 function onParam(k){
   if(['laCol','laC1','laC2','laC3','laFill','laKey','laKeyT','laText','laFont','laSrc','laRefl'].includes(k)){clearTimeout(ST._tr);ST._tr=setTimeout(()=>{if(k==='laKey'||k==='laKeyT')laKeyProcess();else laThumbsReset();},k==='laText'?350:200);}
   if(['sfx','sfxVol','sfxOff','musStart','laId','laDur','laHold','laOut','d3Mat'].includes(k))auChanged();
-  if(['d3Mat','d3Dep','d3Bev','d3BevT'].includes(k)){clearTimeout(ST._t3);ST._t3=setTimeout(()=>{GAL.cards.forEach(c=>{if(c._def.d3)c._ok=false;});thumbKick();},250);}
+  if(['d3Mat','d3Face','d3Dep','d3Bev','d3BevT'].includes(k)){clearTimeout(ST._t3);ST._t3=setTimeout(()=>{GAL.cards.forEach(c=>{if(c._def.d3)c._ok=false;});thumbKick();},250);}
   if(k==='bg3d'||k==='bgMode')bgGalSync();
   if(k==='fmt')stageResize();
   if(k==='laText'&&P.laSrc!=='text')setP('laSrc','text');
@@ -2671,7 +2717,7 @@ function uiSync(){
   vis('laText',P.laSrc==='text');vis('laFont',P.laSrc==='text');vis('laKey',P.laSrc==='file');vis('laKeyT',P.laSrc==='file');
   ['laC1','laC2','laC3'].forEach(k=>vis(k,P.laCol==='custom'));vis('bgC1',P.bgMode==='color'||P.bgMode==='grad');vis('bgC2',P.bgMode==='grad');const bb=$('bgFileBox');if(bb)bb.style.display=P.bgMode==='image'?'':'none';
   const hasT=!!(String(P.txtName).trim()||String(P.txtSlogan).trim());['txtLayout','txtFont','txtWeight','txtC1','txtC2','txtSize','txtSp','txtAnim','txtGlow','txtCaps'].forEach(k=>vis(k,hasT));
-  const d3=!!laDefNow().d3;['d3Mat','d3Dep','d3Bev','d3BevT'].forEach(k=>vis(k,d3));const h3=$('d3Hint');if(h3)h3.style.display=d3?'':'none';const bgg=$('bg3dGal');if(bgg)bgg.style.display=P.bgMode==='3d'?'':'none';
+  const d3=!!laDefNow().d3;['d3Mat','d3Face','d3Dep','d3Bev','d3BevT'].forEach(k=>vis(k,d3));const h3=$('d3Hint');if(h3)h3.style.display=d3?'':'none';const bgg=$('bg3dGal');if(bgg)bgg.style.display=P.bgMode==='3d'?'':'none';
   vis('musStart',P.sfx==='file');const mb=$('musBox');if(mb)mb.style.display=P.sfx==='file'?'':'none';vis('sfxOff',P.sfx!=='file'&&P.sfx!=='none');vis('sfxVol',P.sfx!=='none');
   vis('laX',hasT?P.txtLayout==='none':true);vis('laY',hasT?P.txtLayout==='none':true);
   const fl=$('fmtLab');if(fl)fl.textContent=fmtDims()[2];
@@ -2820,9 +2866,9 @@ function buildUI(){
     {k:'txtGlow',l:'Matn yorug‘ligi',min:0,max:100,f:v=>Math.round(v)+'%'}],true));
   const bgFile=fileBtn('🖼 FON RASMI',LG_ACCEPT,loadBgFile,'bgName');bgFile.id='bgFileBox';
   pn.appendChild(sec('③ KO‘RINISH',[{k:'fmt',l:'Format',t:'s',w:1,o:Object.keys(FMT).map(k=>[k,FMT[k][2]])},
-    {k:'d3Mat',l:'3D material',t:'s',w:1,o:L3_MATN},{k:'d3Dep',l:'3D qalinlik',min:10,max:100,f:v=>Math.round(v*2)+'%'},{k:'d3Bev',l:'Qirra (bevel)',min:0,max:100,f:v=>Math.round(v*2)+'%'},
+    {k:'d3Mat',l:'3D material',t:'s',w:1,o:L3_MATN},{k:'d3Face',l:'Logo rasmi (old yuzada)',t:'s',w:1,o:[['auto','Avto — detallar metallda bo‘rtadi, oxirida asl ranglar'],['emboss','Bo‘rtma metall (oxirigacha metall)'],['color','Asl ranglar + metall yaltirog‘i (boshidan)'],['off','Faqat shakl (siluet)']]},{k:'d3Dep',l:'3D qalinlik',min:10,max:100,f:v=>Math.round(v*2)+'%'},{k:'d3Bev',l:'Qirra (bevel)',min:0,max:100,f:v=>Math.round(v*2)+'%'},
     {k:'d3BevT',l:'Qirra turi',t:'s',w:1,o:[['auto','Animatsiyaga qarab'],['round','Yumaloq qirra'],['chamfer','Kesik qirra (faska)']]},
-    el('p',{class:'hint',id:'d3Hint',html:'<b>3D animatsiya:</b> logo siluetidan haqiqiy 3D hajm yasaladi (chuqurlik + qirra), studiya yorug‘ligi xrom/oltin yuzada aks etadi. Logo qanchalik aniq (shaffof PNG/SVG) bo‘lsa, 3D shunchalik toza chiqadi. “Logoning asl ranglari” — old yuzada logo ranglari, yon tomonlar metall.'}),{k:'laSize',l:'Logo o‘lchami',min:12,max:80,f:v=>Math.round(v)+'%'},{k:'laGlow',l:'Yorug‘lik (bloom)',min:0,max:200,f:v=>Math.round(v)+'%'},
+    el('p',{class:'hint',id:'d3Hint',html:'<b>3D animatsiya:</b> logo siluetidan haqiqiy 3D hajm yasaladi (chuqurlik + qirra), studiya yorug‘ligi xrom/oltin yuzada aks etadi. Logo ichidagi rasm va detallar (yozuv, chiziqlar, gerb) old yuzada <b>bo‘rtib</b> chiqadi, “Yakunda logo aniq, asl holida” yoqilgan bo‘lsa oxirida logo <b>asl ranglarida</b> ko‘rinadi. Logo qanchalik aniq (shaffof PNG/SVG, katta o‘lcham) bo‘lsa, 3D shunchalik toza chiqadi.'}),{k:'laSize',l:'Logo o‘lchami',min:12,max:80,f:v=>Math.round(v)+'%'},{k:'laGlow',l:'Yorug‘lik (bloom)',min:0,max:200,f:v=>Math.round(v)+'%'},
     {k:'laX',l:'Gorizontal joy',min:10,max:90,f:v=>Math.round(v)+'%'},{k:'laY',l:'Vertikal joy',min:10,max:90,f:v=>Math.round(v)+'%'},
     {k:'laFill',l:'Yakuniy logo ko‘rinishi',t:'s',w:1,o:[['orig','Logoning asl ranglari (tavsiya)'],['auto','Animatsiyaga qarab'],['white','Oq'],['pal','Animatsiya ranglari (gradient)'],['gold','Oltin metall'],['chrome','Xrom (kumush)'],['outline','Faqat neon kontur']]},
     {k:'laCol',l:'Animatsiya ranglari',t:'s',w:1,o:[['auto','Animatsiyaning o‘z ranglari'],['logo','Logo ranglaridan (brend ranglari)'],['custom','O‘zim tanlayman']]},{k:'laC1',l:'1-rang',t:'col'},{k:'laC2',l:'2-rang',t:'col'},{k:'laC3',l:'3-rang',t:'col'},
